@@ -224,8 +224,13 @@ namespace TldModManager
             return new Asset(null, Digest(path), null, size, path);
         }
 
-        internal static void ValidateArchiveReplacement(ModRow row, string path, string version, List<ModRow> inventory) =>
-            VerifyIdentity(row, path, version ?? ManualAsset(path).Version, inventory);
+        internal static string ValidateArchiveReplacement(ModRow row, string path, string version, List<ModRow> inventory)
+        {
+            // Extracted DLLs use a .stage suffix. Validate their metadata independently of the picker.
+            string actualVersion = ReadModVersion(path);
+            VerifyIdentity(row, path, version ?? actualVersion, inventory);
+            return actualVersion;
+        }
 
         internal static object ReplaceArchiveOperation(ModRow row, ArchiveLayout oldPackage, ArchiveLayout package,
             string staged, string digest, string repository, string asset, string prefix, bool prereleases) =>

@@ -298,12 +298,17 @@ namespace TldModManager
                 throw new IOException("Choose an existing DLL file.");
             long size = new FileInfo(path).Length;
             if (size < 1 || size > Limit) throw new IOException("DLL size is outside the supported range.");
+            return new Asset(ReadModVersion(path), Digest(path), null, size, path);
+        }
+
+        private static string ReadModVersion(string path)
+        {
             using var assembly = AssemblyDefinition.ReadAssembly(path);
             foreach (var attribute in assembly.CustomAttributes)
                 if (attribute.AttributeType.FullName == "MelonLoader.MelonInfoAttribute" &&
                     attribute.ConstructorArguments.Count >= 3 &&
                     attribute.ConstructorArguments[2].Value is string version && ReleaseChecks.Parse(version) != null)
-                    return new Asset(version, Digest(path), null, size, path);
+                    return version;
             throw new IOException("The selected DLL has no supported MelonInfo version.");
         }
 

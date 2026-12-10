@@ -569,8 +569,7 @@ namespace TldModManager
                                 newPackage = extracted.Layout;
                                 newPackage.ArchiveHash = asset.Url == null ? null : asset.Digest;
                             }
-                            DllPackage.ValidateArchiveReplacement(row, path, asset.Version, inventory);
-                            newPackage.Version = DllPackage.ManualAsset(path).Version;
+                            newPackage.Version = DllPackage.ValidateArchiveReplacement(row, path, asset.Version, inventory);
                             digest = DllPackage.Digest(path);
                         }
                         catch
