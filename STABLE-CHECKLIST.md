@@ -86,7 +86,7 @@ Only actionable work is tracked. Evidence in parentheses applies to the complete
 ## 17. Architecture
 
 - **Partially Completed** — Identify external helper and isolated catalog classifier
-- **Not Started** — Audit hook failure isolation, runtime coupling and safe recovery
+- **Partially Completed** — Documented Unity/IL2CPP boundaries and added a session-scoped overlay drawing failure guard (ManagerMod.cs; commit 7ff15d6). Build and Steam DLL load passed. Injected GUI failure and visual tests remain open.
 
 ## 18. Regression suite
 
@@ -100,7 +100,7 @@ Only actionable work is tracked. Evidence in parentheses applies to the complete
 
 ## 20. Screenshots and badges
 
-- **Not Started** — Capture actual current UI, redact personal data and update release/download badges while retaining Stars and Watchers
+- **Not Started** — Capture actual current UI and update badge links while retaining Stars and Watchers. Foreground client capture produced a black frame during Steam startup and was not accepted as a screenshot. Gameplay-visible verification remains open.
 
 ## 21. Stable release
 
