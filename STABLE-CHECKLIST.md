@@ -58,7 +58,7 @@ Only actionable work is tracked. Evidence in parentheses applies to the complete
 
 - **Partially Completed** — Inspect v1.0.1 asset and existing package gate. GitHub lists one DLL with digest 9b37c8ae…; the live catalog declares 1.0.1 but points to v1.0.2 and a latest alias for the same filename. The multiple-URL gate is conservative; the version mismatch independently prevents treating this as a verified v1.0.1 recipe.
 - **Not Started** — Verify authoritative layout and hashes before permitting installation
-- **Partially Completed** — Current exit helper passed isolated Install, ReplacePackage, Uninstall and Restore operations. The fixture verified ownership receipt creation/removal and exact hashes of the companion file and saved JSON. Steam ZIP staging and live restart remain open. Two inert ZIP fixtures are prepared locally.
+- **Partially Completed** — Current exit helper passed isolated Install, ReplacePackage, Uninstall and Restore operations. The fixture verified ownership receipt creation/removal and exact hashes of the companion file and saved JSON. Stable ZIP QA v1.0.0 installed and loaded after restart in Steam, Enabled with Pending 0 (player report, MelonLoader and ownership receipt). Update from File initially rejected v1.1.0 ZIP with the DLL picker message. The new build normalizes relative loaded paths and restricts the managed-package picker to full ZIPs. It compiled and was installed for live retest; update, uninstall and restore are still open.
 
 ## 11. Repository bindings
 

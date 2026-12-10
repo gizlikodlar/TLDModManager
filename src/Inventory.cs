@@ -33,7 +33,11 @@ namespace TldModManager
             foreach (var melon in MelonBase.RegisteredMelons)
             {
                 var path = melon.MelonAssembly.Location;
-                if (!string.IsNullOrEmpty(path)) loaded.Add(Path.GetFullPath(path));
+                if (!string.IsNullOrEmpty(path))
+                {
+                    path = Path.GetFullPath(path, MelonEnvironment.GameRootDirectory);
+                    loaded.Add(path);
+                }
                 rows.Add(new ModRow(melon.Info.Name, melon.Info.Version, Path.GetFileName(path), ModState.Enabled, path));
             }
 

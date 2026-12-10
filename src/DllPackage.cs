@@ -307,17 +307,20 @@ namespace TldModManager
             throw new IOException("The selected DLL has no supported MelonInfo version.");
         }
 
-        internal static string PickDll(bool includeZip = false, CancellationToken cancellation = default)
+        internal static string PickDll(bool includeZip = false, CancellationToken cancellation = default, bool zipOnly = false)
         {
             var start = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe"))
             {
                 UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true,
                 StandardOutputEncoding = System.Text.Encoding.UTF8
             };
+            string filter = zipOnly ? "Mod ZIP (*.zip)|*.zip" :
+                includeZip ? "Mod files (*.dll;*.zip)|*.dll;*.zip" : "Mod DLL (*.dll)|*.dll";
+            string title = zipOnly ? "Choose a complete mod ZIP" : includeZip ? "Choose a mod file" : "Choose a mod DLL";
             string command = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; Add-Type -AssemblyName System.Windows.Forms; " +
-                "$dialog = New-Object Windows.Forms.OpenFileDialog; $dialog.Title = 'Choose a mod DLL'; $dialog.AutoUpgradeEnabled = $false; " +
-                " $dialog.Filter = '" + (includeZip ? "Mod files (*.dll;*.zip)|*.dll;*.zip" : "Mod DLL (*.dll)|*.dll") + "'; $dialog.RestoreDirectory = $true; " +
-                (!includeZip ? "try { $folder = (New-Object -ComObject Shell.Application).NameSpace('shell:Downloads'); if ($folder -and [IO.Directory]::Exists($folder.Self.Path)) { $dialog.InitialDirectory = $folder.Self.Path } } catch {} " : "") +
+                "$dialog = New-Object Windows.Forms.OpenFileDialog; $dialog.Title = '" + title + "'; $dialog.AutoUpgradeEnabled = $false; " +
+                " $dialog.Filter = '" + filter + "'; $dialog.RestoreDirectory = $true; " +
+                "try { $folder = (New-Object -ComObject Shell.Application).NameSpace('shell:Downloads'); if ($folder -and [IO.Directory]::Exists($folder.Self.Path)) { $dialog.InitialDirectory = $folder.Self.Path } } catch {} " +
                 "$owner = New-Object Windows.Forms.Form; $owner.TopMost = $true; " +
                 "try { if ($dialog.ShowDialog($owner) -eq 'OK') { [Console]::WriteLine($dialog.FileName) } } " +
                 "finally { $dialog.Dispose(); $owner.Dispose() }";

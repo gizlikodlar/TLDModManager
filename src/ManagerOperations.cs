@@ -289,7 +289,7 @@ namespace TldModManager
                 try
                 {
                     bool archive = DllPackage.OwnedArchive(row) != null;
-                    string selected = path ?? DllPackage.PickDll(includeZip: archive, cancellation: token);
+                    string selected = path ?? DllPackage.PickDll(cancellation: token, zipOnly: archive);
                     if (archive && selected.Length > 0 && !selected.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
                         throw new IOException("Choose a ZIP containing the complete installed package.");
                     var asset = selected.Length == 0 ? default : archive ? DllPackage.LocalArchive(selected) : DllPackage.ManualAsset(selected);

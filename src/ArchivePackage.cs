@@ -217,6 +217,8 @@ namespace TldModManager
 
         internal static Asset LocalArchive(string path)
         {
+            if (!File.Exists(path) || !path.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+                throw new IOException("Choose an existing ZIP file.");
             long size = new FileInfo(path).Length;
             if (size < 1 || size > Limit) throw new IOException("ZIP size is outside the supported range.");
             return new Asset(null, Digest(path), null, size, path);
@@ -234,19 +236,25 @@ namespace TldModManager
         internal static ArchiveLayout OwnedArchive(ModRow row)
         {
             if (string.IsNullOrEmpty(row.Path)) return null;
-            string parent = Path.GetDirectoryName(row.Path);
-            if (!string.Equals(Path.GetDirectoryName(parent), MelonEnvironment.ModsDirectory, StringComparison.OrdinalIgnoreCase))
-                return null;
-            string folder = Path.GetFileName(parent);
-            if (!SafeArchiveSegment(folder)) return null;
-            string manifest = Path.Combine(Root, "PackageInventory", folder + ".json");
-            if (!File.Exists(manifest)) return null;
             try
             {
+                string fullPath = Path.GetFullPath(row.Path, MelonEnvironment.GameRootDirectory);
+                string parent = Path.GetDirectoryName(fullPath);
+                if (parent == null) return null;
+                string mods = Path.TrimEndingDirectorySeparator(Path.GetFullPath(MelonEnvironment.ModsDirectory));
+                if (!string.Equals(Path.GetDirectoryName(parent), mods, StringComparison.OrdinalIgnoreCase))
+                    return null;
+                string folder = Path.GetFileName(parent);
+                if (!SafeArchiveSegment(folder)) return null;
+                string manifest = Path.Combine(Root, "PackageInventory", folder + ".json");
+                if (!File.Exists(manifest)) return null;
                 var layout = JsonSerializer.Deserialize<ArchiveLayout>(File.ReadAllText(manifest));
-                return layout?.Folder == folder && layout.Main == row.File && layout.Files != null ? layout : null;
+                return layout != null && string.Equals(layout.Folder, folder, StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(layout.Main, Path.GetFileName(fullPath), StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(layout.Main, row.File, StringComparison.OrdinalIgnoreCase) &&
+                    layout.Files != null ? layout : null;
             }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException) { return null; }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or ArgumentException) { return null; }
         }
     }
 }
