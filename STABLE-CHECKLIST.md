@@ -20,13 +20,15 @@ Only actionable work is tracked. Evidence in parentheses applies to the complete
 ## 4. Self-update
 
 - **Partially Completed** — Verify detection, review, download, identity, digest, staging, backup and restart (ReleaseChecks.cs, ApplyPackage.ps1 and historical self-restart.log)
-- **Partially Completed** — Verify offline recovery in Steam. Isolated recovery passed valid restore and corrupt backup rejection and preserved pre-recovery DLL and settings hashes (tools/Restore-ModManager.ps1 and RECOVERY.md).
-- **Blocked** — Verify real official-channel upgrade: no newer stable asset
+- **Completed** — Offline recovery passed on the actual Steam filesystem with the game closed. Previous DLL restored by hash, JSON settings hashes preserved, and the exact tested candidate was put back. Isolated corrupt backup rejection also passed (tools/Restore-ModManager.ps1).
+- **Blocked** — Verify real official-channel upgrade: no newer stable asset. Official v0.9.0 beta DLL download matched GitHub size and SHA-256 446f73eb619876cd541c2f76d21383565dead7c6622bc8d95693d3f7716ca285.
 
 ## 5. Startup
 
 - **Partially Completed** — Compare Steam startup with baseline, no Manager and candidate (MelonLoader logs and baseline visual result)
-- **Not Started** — Identify historical black-screen cause and verify candidate main and Survival menus
+- **Completed** — User verified normal startup and main menu on candidate CBF41644… . Black automated capture is not evidence of a startup failure.
+
+- **Not Started** — Verify manager visibility behavior when entering Survival and returning to the main menu.
 
 ## 6. Compatibility
 
@@ -44,6 +46,8 @@ Only actionable work is tracked. Evidence in parentheses applies to the complete
 - **Partially Completed** — Test current cooldown persistence across restart, expiry and stale cache fallbacks. In isolated .NET processes, current read/write source preserved an active cooldown across process restart and ignored expired or malformed records. Live MelonLoader restart remains open. Header simulation passed 5 cases from DllPackage.RateLimitReset: ordinary 403, exhausted 403, Retry-After precedence, 429 fallback and 503.
 
 ## 9. Browse Mods
+
+- **Completed** — User verified Mods, Add Mod, Browse Mods, and successful catalog list display with candidate CBF41644… .
 
 - **Not Started** — Verify installed, pending, incompatible and unavailable states
 - **Not Started** — Verify warning, cancellation, retained search, filters and scrolling to last entry

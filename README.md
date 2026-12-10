@@ -22,6 +22,10 @@ Supported ZIP packages contain one mod DLL and its companion files. The developm
 
 The validator checks assembly identity and version against the installed runtime and the planned mod environment. A GitHub asset without a published SHA-256 is unavailable for automatic installation. The manager's local update and backup machinery is available for controlled testing. Development builds are excluded from public self-update distribution.
 
+### Development validation
+
+On the current Windows Steam candidate, a player verified normal startup, the main menu, the Mods panel, Add Mod, and a populated Browse Mods list. The offline recovery script also restored a verified backup on the Steam installation without changing Mod Manager settings. See the [release checklist](STABLE-CHECKLIST.md) for the remaining tests, including a full official-channel upgrade.
+
 ## Requirements and installation
 
 | Requirement | Supported setup |
