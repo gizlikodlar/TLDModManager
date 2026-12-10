@@ -104,7 +104,7 @@ Statuses: Completed, Partially Completed, Not Started, Blocked. Individual items
 
 ## 5. Oyun başlangıcı ve siyah ekran sorunu
 
-**Partially Completed** — Current candidate loaded in Steam log at 16:41:53. Earlier baseline visually passed. Current visual result and original black-screen cause remain open.
+**Partially Completed** — Current candidate loaded in Steam log at 16:41:53. Earlier baseline visually passed. The same Steam session reported a completed metadata check at 16:43:31. Current visual result and original black-screen cause remain open.
 
 - [Not Started] Önceki oturumlarda bir test DLL'si ile siyah ekran sorunu yaşanmıştı. Ancak şu anda güncel yerel kaynak koddan derlenen DLL oyun içerisinde çalışıyor.
 - [Not Started] Bu nedenle çalışan sürümü gereksiz yere bozma.
@@ -153,7 +153,7 @@ Statuses: Completed, Partially Completed, Not Started, Blocked. Individual items
 
 ## 7. Manage Mod compatibility bilgileri
 
-**Partially Completed** — ManagerDetails.cs contains current/tested fields. CatalogCompatibility.SameLoaderVersion normalizes trailing zeros separately from assembly identity. Live UI remains open.
+**Partially Completed** — ManagerDetails.cs contains current/tested fields. CatalogCompatibility.SameLoaderVersion normalizes trailing zeros separately from assembly identity. The source-built suite now passes 21 cases, including loader trailing-zero equivalence, nonzero revision mismatch and unknown loader handling. Live UI remains open.
 
 - [Not Started] Manage Mod içerisinde aşağıdaki beş bilgi ayrı ayrı bulunmalı:
 - [Not Started] Current Game Version
