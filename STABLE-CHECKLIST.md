@@ -19,9 +19,11 @@ Only actionable work is tracked. Evidence in parentheses applies to the complete
 
 ## 4. Self-update
 
+- **Completed** — Controlled Steam self-update: a loopback HTTP fixture delivered the v1.0.1 QA DLL into the actual transfer queue. Production staging and the exit helper applied SHA-256 A3E598E39C34C59B41E44677F97294F7BB19AA1AEFD467697E27B4EDCC2FADA2 after backing up v1.0.0. The new Steam MelonLoader session loaded v1.0.1. The QA driver confirmed the new version at the main menu. Offline recovery then restored exact v1.0.0 (CBF41644…), Sources.json was unchanged by SHA-256, and temporary QA files were removed from Steam. This fixture supplies a selected asset and does not simulate official GitHub discovery.
+
 - **Partially Completed** — Verify detection, review, download, identity, digest, staging, backup and restart (ReleaseChecks.cs, ApplyPackage.ps1 and historical self-restart.log. Five source-based channel and ambiguity assertions passed: installed beta accepted, mismatched beta excluded, newer preview excluded, stable candidate retained and conflicting stable digests rejected. See qa/SELF-UPDATE.md for the no-public-release protocol)
 - **Completed** — Offline recovery passed on the actual Steam filesystem with the game closed. Previous DLL restored by hash, JSON settings hashes preserved, and the exact tested candidate was put back. Isolated corrupt backup rejection also passed (tools/Restore-ModManager.ps1).
-- **Blocked** — Verify real official-channel upgrade: no newer stable asset. Official v0.9.0 beta DLL download matched GitHub size and SHA-256 446f73eb619876cd541c2f76d21383565dead7c6622bc8d95693d3f7716ca285.
+- **Not Started** — Verify deployment of a future official upgrade through GitHub. Controlled network, staging, restart and recovery have passed independently of public release availability. Official v0.9.0 beta DLL download matched GitHub size and SHA-256 446f73eb619876cd541c2f76d21383565dead7c6622bc8d95693d3f7716ca285.
 
 ## 5. Startup
 

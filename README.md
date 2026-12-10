@@ -146,7 +146,7 @@ The development repository includes an [offline recovery guide and script](RECOV
 | ZIP installation | Implemented in the development source for supported layouts with one mod DLL and companion files. The full live package regression matrix is open. |
 | Multi-file packages | Supported within those managed ZIP layouts. Arbitrary multi-DLL bundles, loose multi-file releases, and shared-file layouts remain outside that scope. |
 | File ownership manifests | Implemented for managed ZIP packages. The exit helper records a package inventory under UserData and uses it for managed replacement, removal, and restore. |
-| Manager self-update | Official release matching, download verification, and post-exit replacement are implemented in the development source. A local candidate passed a controlled Steam restart. A complete upgrade through the official GitHub channel is still unverified. |
+| Manager self-update | Official release matching, download verification, and post-exit replacement are implemented in the development source. A controlled local HTTP download passed staging, Steam restart into a newer QA build, and offline recovery to the original DLL. Official GitHub release discovery was validated separately; an official-channel upgrade has not been observed. |
 | External recovery | An independent [PowerShell recovery script](RECOVERY.md) is available from the repository. Verified restore and corrupt-backup rejection were tested in isolation, and verified restore was also tested on the Steam installation. The published beta does not bundle the script. |
 
 Unsupported catalog layouts remain visible for inspection. Follow the publisher's instructions when the manager cannot establish the package layout or verify its files.
