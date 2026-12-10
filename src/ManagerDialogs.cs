@@ -1,0 +1,165 @@
+using System.Collections.Generic;
+using UnityEngine;
+
+namespace TldModManager
+{
+    public sealed partial class ManagerMod
+    {
+        private readonly record struct DialogRow(string Label, string Value = null, Color? Tint = null, bool Heading = false, bool Divider = false);
+        private readonly record struct DialogNotice(string Text, Color Color);
+
+
+        private string installErrorName, installErrorMessage;
+        private Vector2 errorDialogScroll;
+
+        private void ClearInstallError()
+        {
+            installErrorMessage = null;
+            installErrorName = null;
+            errorDialogScroll = Vector2.zero;
+        }
+
+        private void DrawErrorDialog(string title, string mod, string message, ref Vector2 scroll, System.Action close)
+        {
+            var rows = new List<DialogRow> { new(mod, Heading: true) };
+            var warnings = new List<DialogNotice>();
+            const string requirement = "Assembly requirement: ";
+            const string available = ". Available: ";
+            int start = message.IndexOf(requirement, System.StringComparison.Ordinal);
+            int separator = message.IndexOf(available, System.StringComparison.Ordinal);
+            if (start >= 0 && separator > start)
+            {
+                var required = message.Substring(start + requirement.Length, separator - start - requirement.Length).Split(',');
+                var installed = message.Substring(separator + available.Length).TrimEnd('.').Split(',');
+                bool loader = required[0] == "MelonLoader";
+                rows.Add(new DialogRow(loader ? "Incompatible MelonLoader version" : "Assembly requirement not met", Tint: ErrorColor));
+                rows.Add(new DialogRow("Assembly", required[0]));
+                if (required.Length > 1) rows.Add(new DialogRow("Required version", required[1].Trim().Replace("Version=", "")));
+                rows.Add(new DialogRow("Installed version", installed.Length > 1 ? installed[1].Trim().Replace("Version=", "") : installed[0]));
+                if (loader && title == "Installation blocked")
+                    warnings.Add(new DialogNotice("Update MelonLoader before installing this mod.", Pending));
+            }
+            else if (message.Contains("has no published SHA-256 digest", System.StringComparison.Ordinal))
+            {
+                int colon = message.LastIndexOf(':');
+                string asset = message.Substring(colon + 1).Trim();
+                int versionStart = asset.IndexOf(" (", System.StringComparison.Ordinal);
+                int versionEnd = asset.IndexOf(')');
+                rows.Add(new DialogRow("Dependency verification failed", Tint: ErrorColor));
+                if (versionStart > 0 && versionEnd > versionStart)
+                {
+                    rows.Add(new DialogRow("Required asset", asset.Substring(0, versionStart)));
+                    rows.Add(new DialogRow("Version", asset.Substring(versionStart + 2, versionEnd - versionStart - 2)));
+                }
+                rows.Add(new DialogRow("SHA-256 digest", "Not published"));
+                warnings.Add(new DialogNotice("Installation blocked because the dependency cannot be verified.", Pending));
+            }
+            else rows.Add(new DialogRow("Operation could not be completed", Tint: ErrorColor));
+            rows.Add(new DialogRow("Technical details", Heading: true));
+            rows.Add(new DialogRow(message));
+            DrawDialog(title, rows, warnings.ToArray(), ref scroll, "Close", true, null, close);
+        }
+
+        private Rect DialogBounds(float height)
+        {
+            var panel = Logical(PanelRect);
+            height = Mathf.Min(height, Screen.height / Scale - 30);
+            return new Rect(panel.x, Mathf.Clamp(panel.y, 15, Screen.height / Scale - height - 15), panel.width, height);
+        }
+
+        private float DialogRowsHeight(List<DialogRow> rows, float width)
+        {
+            float height = 0;
+            foreach (var row in rows) height += DialogRowHeight(row, width);
+            return height;
+        }
+
+        private float DialogRowHeight(DialogRow row, float width)
+        {
+            var style = new GUIStyle(LabelStyle(row.Heading ? 21 : 17, row.Heading, TextAnchor.UpperLeft)) { wordWrap = true };
+            float left = row.Value == null ? width : width * .48f;
+            float result = style.CalcHeight(new GUIContent(row.Label), left);
+            if (row.Value != null) result = Mathf.Max(result, style.CalcHeight(new GUIContent(row.Value), width * .49f));
+            return Mathf.Max(row.Heading ? 34 : 28, result + 10);
+        }
+
+        private void DrawDialog(string title, List<DialogRow> rows, DialogNotice[] notices,
+            ref Vector2 scrollPosition, string confirm, bool destructive, System.Action cancel, System.Action apply)
+        {
+            float contentWidth = Logical(PanelRect).width - 70;
+            float contentHeight = DialogRowsHeight(rows, contentWidth);
+            float footer = 75 + notices.Length * 42;
+            var popup = DialogBounds(75 + contentHeight + footer);
+            Rounded(popup, Surface, Border, 22);
+            float x = popup.x + 24, width = popup.width - 48;
+            Text(new Rect(x, popup.y + 10, width, 50), title, 26, Ink, true);
+            Rule(x, popup.y + 62, width);
+            var view = new Rect(x, popup.y + 70, width, Mathf.Max(1, popup.height - 70 - footer));
+            scrollPosition = BeginManagerScroll(view, scrollPosition, new Rect(0, 0, width - 18, contentHeight));
+            try
+            {
+                float y = 0;
+                foreach (var row in rows)
+                {
+                    float height = DialogRowHeight(row, contentWidth);
+                    float left = row.Value == null ? contentWidth : contentWidth * .48f;
+                    DialogText(new Rect(0, y, left, height), row.Label, row.Heading ? 21 : 17,
+                        row.Value == null ? row.Tint ?? Ink : Muted, row.Heading, TextAnchor.MiddleLeft);
+                    if (row.Value != null)
+                        DialogText(new Rect(contentWidth * .50f, y, contentWidth * .50f, height),
+                            row.Value, 17, row.Tint ?? Ink, false, TextAnchor.MiddleRight);
+                    y += height;
+                    if (row.Divider) Rule(0, y - 1, contentWidth);
+                }
+            }
+            finally { GUI.EndScrollView(); }
+            float noticeY = view.yMax + 6;
+            foreach (var notice in notices)
+            {
+                Rule(x, noticeY, width);
+                DrawAlertGlyph(x + 2, noticeY + 13, notice.Color);
+                DialogText(new Rect(x + 26, noticeY + 1, width - 28, 39), notice.Text, 16,
+                    notice.Color, false, TextAnchor.MiddleLeft);
+                noticeY += 42;
+            }
+            Rule(x, popup.yMax - 65, width);
+
+
+            if (cancel != null && CancelButton(new Rect(x, popup.yMax - 54, 112, 36))) cancel();
+            if (!string.IsNullOrEmpty(confirm))
+            {
+                Color tone = destructive ? RemoveColor : Green;
+                if (Control(new Rect(popup.xMax - 246, popup.yMax - 54, 222, 36), confirm, tone, hoverColor: tone))
+                    apply?.Invoke();
+            }
+        }
+
+        private void DialogText(Rect area, string value, int size, Color color, bool bold, TextAnchor alignment)
+        {
+            var style = new GUIStyle(LabelStyle(size, bold, alignment)) { wordWrap = true };
+            style.normal.textColor = color;
+            GUI.Label(area, value, style);
+        }
+
+        private static void DrawAlertGlyph(float x, float y, Color color)
+        {
+            Stroke(x, y + 14, x + 8, y, color);
+            Stroke(x + 8, y, x + 16, y + 14, color);
+            Stroke(x, y + 14, x + 16, y + 14, color);
+            Stroke(x + 8, y + 5, x + 8, y + 8, color);
+            Rounded(new Rect(x + 7, y + 10, 2, 2), color, radius: 1);
+        }
+
+        private static void Stroke(float x, float y, float endX, float endY, Color color)
+        {
+            var matrix = GUI.matrix;
+            try
+            {
+                float dx = endX - x, dy = endY - y;
+                GUIUtility.RotateAroundPivot(Mathf.Atan2(dy, dx) * Mathf.Rad2Deg, new Vector2(x, y));
+                Rounded(new Rect(x, y, Mathf.Sqrt(dx * dx + dy * dy), 1.6f), color, radius: 0);
+            }
+            finally { GUI.matrix = matrix; }
+        }
+    }
+}

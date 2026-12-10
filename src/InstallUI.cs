@@ -89,10 +89,10 @@ namespace TldModManager
             Control(area, label, color, enabled, alignment: TextAnchor.MiddleLeft);
 
         private bool Control(Rect area, string label, Color color, bool enabled = true,
-            bool selected = false, bool primary = false, TextAnchor alignment = TextAnchor.MiddleCenter, int size = 18, Color? hoverColor = null, Texture2D icon = null, bool trash = false)
+            bool selected = false, bool primary = false, TextAnchor alignment = TextAnchor.MiddleCenter, int size = 18, Color? hoverColor = null, Texture2D icon = null, bool trash = false, bool link = false)
         {
             bool hovered = enabled && area.Contains(Event.current.mousePosition);
-            bool positive = color.Equals(Green) || primary;
+            bool positive = !link && (color.Equals(Green) || primary);
             bool negative = color.Equals(RemoveColor) || label == "Disconnect";
             Color fill = !enabled ? ChipColor : positive ?
                 (hovered ? new Color32(39, 76, 58, 255) : new Color32(29, 50, 41, 255)) : negative ?
@@ -125,6 +125,8 @@ namespace TldModManager
 
         private void DrawAdd()
         {
+            if (addPage == AddPage.Review) { DrawInstallReview(); return; }
+            if (addPage == AddPage.Uninstall) { DrawUninstallReview(); return; }
             var rect = AddRect();
             if (Event.current.type == EventType.MouseDown && !rect.Contains(Event.current.mousePosition))
             {
@@ -136,9 +138,10 @@ namespace TldModManager
             float x = rect.x + 24, y = rect.y + 68, w = rect.width - 48;
             Text(new Rect(x, rect.y + 5, w - 70, 54), (addPage == AddPage.Review && draftInstall.Origin == "Local backup" ? "Review Restoration" : AddTitle(addPage)), 27, Ink, true);
             if (CloseButton(rect)) { ShowAdd(AddPage.Closed); return; }
-            if (addPage is not (AddPage.Menu or AddPage.Uninstall))
+            Rule(x, y - 8, w);
+            if (addPage != AddPage.Menu)
             {
-                if (AddLink(new Rect(x, y, 90, 32), "Back", Muted)) { ShowAdd(addPage == AddPage.Review ? reviewReturn : AddPage.Menu); return; }
+                if (DrawNavigationBack(new Rect(x, y, 108, 32))) { ShowAdd(addPage == AddPage.Review ? reviewReturn : AddPage.Menu); return; }
                 y += 39;
             }
 
@@ -148,8 +151,6 @@ namespace TldModManager
                 case AddPage.GitHub: DrawGitHub(x, y, w, rect.yMax - 60); break;
                 case AddPage.Catalog: DrawCatalog(x, y, w, rect.yMax - 60); break;
                 case AddPage.Removed: DrawRemoved(x, y, w, rect.yMax - 60); break;
-                case AddPage.Review: DrawInstallReview(x, y, w); break;
-                case AddPage.Uninstall: DrawUninstallReview(x, y, w, rect.yMax); break;
             }
             DrawMessage(new Rect(x, rect.yMax - 54, w, 42), addBusy ? "Preparing package..." : addMessage,
                 addBusy ? Muted : Pending);
@@ -157,22 +158,22 @@ namespace TldModManager
 
         private void DrawAddMenu(float x, float y, float w)
         {
-            if (Control(new Rect(x, y, w, 42), "Install from File", Ink, !addBusy, alignment: TextAnchor.MiddleLeft, hoverColor: Green))
+            if (DrawNavigationCard(new Rect(x, y, w, 42), "Install from File", 0))
                 ReadFileForInstall();
-            if (Control(new Rect(x, y + 48, w, 42), "Install from GitHub", Ink, !addBusy, alignment: TextAnchor.MiddleLeft, hoverColor: Green))
+            if (DrawNavigationCard(new Rect(x, y + 48, w, 42), "Install from GitHub", 1))
             {
                 ShowAdd(AddPage.GitHub);
                 addAssets = null;
                 addReleases = null;
             }
-            if (Control(new Rect(x, y + 96, w, 42), "Browse Mods", Ink, !addBusy, alignment: TextAnchor.MiddleLeft, hoverColor: Green))
+            if (DrawNavigationCard(new Rect(x, y + 96, w, 42), "Browse Mods", 2))
             {
                 catalogSearch = "";
                 catalogScroll = Vector2.zero;
                 ShowAdd(AddPage.Catalog);
                 LoadCatalog();
             }
-            if (Control(new Rect(x, y + 144, w, 42), "Restore Uninstalled Mods", Ink, !addBusy, alignment: TextAnchor.MiddleLeft, hoverColor: Green))
+            if (DrawNavigationCard(new Rect(x, y + 144, w, 42), "Restore Uninstalled Mods", 3))
             {
                 ShowAdd(AddPage.Removed);
                 LoadRemoved();
@@ -337,34 +338,37 @@ namespace TldModManager
             finally { GUI.EndScrollView(); }
         }
 
-        private void DrawInstallReview(float x, float y, float w)
+        private void DrawInstallReview()
         {
             var item = draftInstall;
-            Text(new Rect(x, y, w, 40), $"{item.Identity.Name}  v{item.Identity.Version}", 24, Ink, true);
-            Text(new Rect(x, y + 43, w, 32), "Publisher: " + item.Identity.Author, 18, Muted);
-            Text(new Rect(x, y + 77, w, 32), "Source: " + item.Origin, 18, Muted);
-            Text(new Rect(x, y + 111, w, 32), "Target: Mods/" + (item.Package == null ? item.File : item.Package.Folder + "/" + item.Package.Main + $" ({item.Package.Files.Count} files)"), 18, Muted);
-            Text(new Rect(x, y + 145, w, 32), "Required mods: " +
-                (item.Identity.RequiredMods.Length == 0 ? "None declared" : string.Join(", ", item.Identity.RequiredMods)), 18, Muted);
-            if (draftPlan == null)
-                Text(new Rect(x, y + 179, w, 36), "Verified metadata. Gameplay compatibility can vary.", 18, Muted);
-            else
+            bool restoring = item.Origin == "Local backup";
+            var details = new List<DialogRow>
             {
-                var lines = new List<string> { "Review the plan. Game compatibility may be unconfirmed." };
+                new(item.Identity.Name, Heading: true),
+                new("Version", "v" + item.Identity.Version, Green),
+                new("Publisher", item.Identity.Author),
+                new("Source", item.Origin),
+                new("Target", "Mods/" + (item.Package == null ? item.File : item.Package.Folder + "/" + item.Package.Main)),
+                new("Required mods", item.Identity.RequiredMods.Length == 0 ? "None declared" : string.Join(", ", item.Identity.RequiredMods), Divider: true)
+            };
+            if (item.Package != null)
+                details.Add(new DialogRow("Package files", item.Package.Files.Count.ToString()));
+            if (draftPlan != null)
+            {
+                details.Add(new DialogRow("Installation Plan", Heading: true));
                 foreach (var dependency in draftPlan.Items)
-                    lines.Add("Install: " + dependency.Identity.Name + " v" + dependency.Identity.Version);
-                foreach (var dependency in draftPlan.Enable) lines.Add("Enable: " + dependency.Name);
-                foreach (var dependency in draftPlan.AlreadyInstalled) lines.Add("Already Installed: " + dependency);
-                var viewport = new Rect(x, y + 179, w, Mathf.Max(35, AddRect().yMax - y - 289));
-                addScroll = BeginManagerScroll(viewport, addScroll, new Rect(0, 0, w - 16, lines.Count * 25));
-                try
-                {
-                    for (int i = 0; i < lines.Count; i++)
-                        Text(new Rect(0, i * 25, w - 20, 25), lines[i], 17, Muted);
-                }
-                finally { GUI.EndScrollView(); }
+                    details.Add(new DialogRow(dependency.Identity.Name, "Install v" + dependency.Identity.Version, Green, Divider: true));
+                foreach (var dependency in draftPlan.Enable)
+                    details.Add(new DialogRow(dependency.Name, "Enable", Green, Divider: true));
+                foreach (var dependency in draftPlan.AlreadyInstalled)
+                    details.Add(new DialogRow(dependency, "Already installed", Green, Divider: true));
             }
-            if (Control(new Rect(x, AddRect().yMax - 103, w, 42), item.Origin == "Local backup" ? "Confirm Restore" : "Confirm Installation", Green)) QueueInstall();
+            if (!string.IsNullOrWhiteSpace(addMessage)) details.Add(new DialogRow(addMessage, Tint: ErrorColor));
+            DrawDialog(restoring ? "Review Restoration" : "Review Installation", details,
+                new[] { new DialogNotice("Compatibility may be unconfirmed.", Pending),
+                    new DialogNotice("Restart required to apply changes.", Pending) },
+                ref addScroll, restoring ? "Confirm Restore" : "Confirm Installation", false,
+                () => ShowAdd(reviewReturn), QueueInstall);
         }
 
         private void DrawRemove(ModRow row, Rect popup)
@@ -400,41 +404,35 @@ namespace TldModManager
             }
         }
 
-        private void DrawUninstallReview(float x, float y, float width, float bottom)
+        private void DrawUninstallReview()
         {
             var row = confirmRemoval;
             if (row == null) return;
-            Text(new Rect(x, y, width, 36), $"{row.Name}  v{row.Version}", 23, Ink, true);
             var package = DllPackage.OwnedArchive(row);
-            Text(new Rect(x, y + 39, width, 32), "Uninstall: " +
-                (package == null ? row.File : package.Folder + " (" + package.Files.Count + " files)"), 18, RemoveColor);
-            Text(new Rect(x, y + 73, width, 32), "A verified backup, settings and repository link are retained.", 17, Muted);
-            Text(new Rect(x, y + 110, width, 31), "Dependent mods", 18, Ink, true);
+            var details = new List<DialogRow>
+            {
+                new(row.Name, Heading: true),
+                new("Installed version", row.Version),
+                new("Uninstall", package == null ? row.File : package.Folder + " (" + package.Files.Count + " files)", Divider: true),
+                new("Dependent mods", Heading: true)
+            };
             var dependents = new List<ModRow>(removalReview);
             dependents.Sort((left, right) => StringComparer.OrdinalIgnoreCase.Compare(left.Name, right.Name));
-            var viewport = new Rect(x, y + 143, width, Mathf.Max(32, bottom - y - 252));
-            addScroll = BeginManagerScroll(viewport, addScroll, new Rect(0, 0, width - 18, Math.Max(32, dependents.Count * 35)));
-            try
-            {
-                if (dependents.Count == 0) Text(new Rect(0, 0, width - 25, 35), "None", 17, Muted);
-                for (int i = 0; i < dependents.Count; i++)
+            if (dependents.Count == 0) details.Add(new DialogRow("None", Tint: Muted));
+            foreach (var item in dependents)
+                details.Add(new DialogRow(item.Name, IsEnabled(item) ? "Will be disabled" : "Already disabled",
+                    IsEnabled(item) ? Pending : Muted, Divider: true));
+            DrawDialog("Review Uninstallation", details,
+                new[] { new DialogNotice("A verified backup, settings and repository link are retained.", Pending),
+                    new DialogNotice("Restart required to apply changes.", Pending) },
+                ref addScroll, "Confirm Uninstallation", true, () => ShowAdd(AddPage.Closed),
+                () =>
                 {
-                    var item = dependents[i];
-                    Text(new Rect(0, i * 35, width - 177, 35), item.Name, 17, Ink);
-                    Text(new Rect(width - 172, i * 35, 148, 35), IsEnabled(item) ? "Will be disabled" : "Already disabled", 17,
-                        IsEnabled(item) ? Pending : RemoveColor, alignment: TextAnchor.MiddleRight);
-                }
-            }
-            finally { GUI.EndScrollView(); }
-            if (CancelButton(new Rect(x, bottom - 100, 105, 38))) { ShowAdd(AddPage.Closed); return; }
-            if (Control(new Rect(x + width - 220, bottom - 100, 220, 38), "Confirm Uninstallation",
-                RemoveColor, hoverColor: RemoveColor))
-            {
-                removalDependents[row] = new HashSet<ModRow>(dependents.FindAll(IsEnabled));
-                removals.Add(row);
-                RefreshInventory();
-                ShowAdd(AddPage.Closed);
-            }
+                    removalDependents[row] = new HashSet<ModRow>(dependents.FindAll(IsEnabled));
+                    removals.Add(row);
+                    RefreshInventory();
+                    ShowAdd(AddPage.Closed);
+                });
         }
 
         private static void DrawTrash(float x, float y)

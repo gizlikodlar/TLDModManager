@@ -102,7 +102,8 @@ namespace TldModManager
 
             if (open && Input.GetKeyDown(KeyCode.Escape))
             {
-                if (failedDetails != null) failedDetails = null;
+                if (installErrorMessage != null) ClearInstallError();
+                else if (failedDetails != null) failedDetails = null;
                 else if ((updateReview.Count > 0 || transferReview != null)) ClearUpdateReview();
                 else if (activationProposal != null) activationProposal = null;
                 else if (addPage != AddPage.Closed) ShowAdd(AddPage.Closed);
@@ -265,9 +266,10 @@ namespace TldModManager
                 try { DrawPanel(new Rect(0, 0, panel.width, panel.height), contentHeight); }
                 finally { GUI.EndGroup(); }
                 if (history != null) DrawHistory(history);
-                if (addPage != AddPage.Closed) DrawAdd();
+                if (addPage != AddPage.Closed && installErrorMessage == null) DrawAdd();
                 if (activationProposal != null || (updateReview.Count > 0 || transferReview != null)) DrawActivationConfirmation();
                 if (failedDetails != null) DrawFailedDetails();
+                if (installErrorMessage != null) DrawErrorDialog("Installation blocked", installErrorName, installErrorMessage, ref errorDialogScroll, ClearInstallError);
                 if (!string.IsNullOrEmpty(hoverExplanation) && Event.current.type == EventType.Repaint)
                 {
                     var pointer = Event.current.mousePosition;
@@ -287,18 +289,8 @@ namespace TldModManager
         private void DrawFailedDetails()
         {
             if (!transfers.TryGetValue(failedDetails, out var failure)) { failedDetails = null; return; }
-            var popup = Logical(PanelRect);
-            Rounded(popup, Surface, Border, 22);
-            Text(new Rect(popup.x + 24, popup.y + 8, popup.width - 100, 52), failedDetails.Name + " / Transfer failed", 24, Ink, true);
-            if (CloseButton(popup)) { failedDetails = null; return; }
-            var view = new Rect(popup.x + 24, popup.y + 68, popup.width - 48, Mathf.Max(1, popup.height - 130));
-            var style = new GUIStyle(LabelStyle(18, false, TextAnchor.UpperLeft)) { wordWrap = true };
-            style.normal.textColor = ErrorColor;
-            string message = failure.Error ?? "Transfer failed.";
-            float height = style.CalcHeight(new GUIContent(message), view.width - 24) + 8;
-            failedScroll = BeginManagerScroll(view, failedScroll, new Rect(0, 0, view.width - 20, height));
-            try { GUI.Label(new Rect(0, 0, view.width - 24, height), message, style); }
-            finally { GUI.EndScrollView(); }
+            DrawErrorDialog("Transfer failed", failedDetails.Name, failure.Error ?? "Transfer failed.",
+                ref failedScroll, () => failedDetails = null);
         }
 
         private static Rect Logical(Rect rect) => new(rect.x / Scale, rect.y / Scale, rect.width / Scale, rect.height / Scale);
@@ -313,27 +305,16 @@ namespace TldModManager
 
             float rowRight = list.width;
             float nameWidth = rowRight - RowReserve;
-            if (contentHeight > list.height)
-            {
-                float max = contentHeight - list.height;
-                if (MainControlsEnabled && Event.current.type == EventType.ScrollWheel && list.Contains(Event.current.mousePosition))
-                {
-                    scroll.y = Mathf.Clamp(scroll.y + Event.current.delta.y * 48, 0, max);
-                    Event.current.Use();
-                }
-                if (MainControlsEnabled) scroll.y = DrawManagerScrollbar(new Rect(w - 16, list.y + 3, 6, list.height - 6),
-                    Mathf.Clamp(scroll.y, 0, max), max);
-            }
-            else scroll.y = 0;
-
-            GUI.BeginGroup(list);
+            if (contentHeight > list.height) rowRight -= 15;
+            Vector2 position = BeginManagerScroll(list, scroll, new Rect(0, 0, list.width - 17, contentHeight));
+            if (MainControlsEnabled) scroll = position;
             try
             {
-                float y = -scroll.y;
+                float y = 0;
                 foreach (var row in rows)
                 {
                     float height = RowHeight(row, nameWidth);
-                    if (y + height >= 0 && y < list.height)
+                    if (y + height >= scroll.y && y < scroll.y + list.height)
                     {
                         if (row != rows[rows.Count - 1]) Rule(0, y + height - 1, list.width);
                         float rowCenter = y + height / 2;
@@ -350,7 +331,7 @@ namespace TldModManager
                         if (gearHover) Rounded(new Rect(gear.x - 3, gear.y - 3, 20, 20), ChipColor, radius: 4);
                         Icon(settingsIcon, gear, gearHover ? Ink : Muted);
                         if (row.State != ModState.PendingRestart && MainControlsEnabled && Click(version, "Manage Mod"))
-                            OpenHistory(row, Logical(RevealedPanel()).position + new Vector2(list.x, list.y + baseline + 28));
+                            OpenHistory(row, Logical(RevealedPanel()).position + new Vector2(list.x, list.y + baseline - scroll.y + 28));
                         var (status, color) = ReleaseTone(release?.Status ?? ReleaseStatus.Unknown);
                         if (release == null && (sources.ContainsKey(row) || sourceErrors.ContainsKey(row))) status = "Unknown";
                         if (row.State == ModState.PendingRestart) status = "Awaiting installation";
@@ -363,7 +344,7 @@ namespace TldModManager
                     y += height;
                 }
             }
-            finally { GUI.EndGroup(); }
+            finally { GUI.EndScrollView(); }
 
             Rule(Inset, list.yMax, w - 2 * Inset);
             int updates = AvailableUpdateCount();
@@ -388,8 +369,8 @@ namespace TldModManager
             foreach (var entry in transfers.Values)
                 if (entry.Phase == TransferPhase.Ready) previews++;
             Text(new Rect(Inset, h - 74, w - 2 * Inset - 340, 42), $"{previews} {(previews == 1 ? "change" : "changes")} pending restart", 18, previews == 0 ? Muted : Pending);
-            if (Control(new Rect(w - Inset - 320, h - 74, 140, 42), "Update All", Green, MainControlsEnabled && HasUpdate())) UpdateAll();
-            if (Control(new Rect(w - Inset - 170, h - 74, 170, 42), "Restart Game", Muted, MainControlsEnabled && previews > 0 && activeTransfer == null && queuedTransfers.Count == 0)) RestartGame();
+            if (ActionPill(new Rect(w - Inset - 320, h - 74, 140, 42), "Update All", HasUpdate())) UpdateAll();
+            if (ActionPill(new Rect(w - Inset - 170, h - 74, 170, 42), "Restart Game", previews > 0 && activeTransfer == null && queuedTransfers.Count == 0)) RestartGame();
         }
 
         private int AvailableUpdateCount()
@@ -481,14 +462,14 @@ namespace TldModManager
                 var item = newInstalls.Find(candidate => SameName(candidate.File, row.File));
                 if (item.Path == null) return;
                 PendingText(new Rect(area.x, area.y, area.width, 40), item.Origin == "Local backup" ? "Restore" : "Install");
-                var cancel = new Rect(area.xMax - 92, area.y + 31, 92, 30);
+                var cancel = new Rect(area.xMax - 92, area.y + 33, 92, 30);
                 if (CancelButton(cancel, MainControlsEnabled)) CancelInstall(item);
                 return;
             }
             if (removals.Contains(row))
             {
                 PendingText(new Rect(area.x, area.y, area.width, 40), "Uninstall");
-                var cancel = new Rect(area.xMax - 92, area.y + 31, 92, 30);
+                var cancel = new Rect(area.xMax - 92, area.y + 33, 92, 30);
                 if (CancelButton(cancel, MainControlsEnabled)) CancelRemoval(row);
                 return;
             }
@@ -512,7 +493,7 @@ namespace TldModManager
                         break;
                     case TransferPhase.Ready:
                         PendingText(new Rect(area.x, area.y, area.width, 40), transferKinds[row]);
-                        var cancel = new Rect(area.xMax - 92, area.y + 31, 92, 30);
+                        var cancel = new Rect(area.xMax - 92, area.y + 33, 92, 30);
                         if (CancelButton(cancel, MainControlsEnabled)) CancelTransfer(row);
                         break;
                     case TransferPhase.Failed:
@@ -539,7 +520,7 @@ namespace TldModManager
             else if (IsPendingPreview(row) || QueuedDependencyEnable(row) || QueuedRemovalDisable(row))
             {
                 PendingText(new Rect(area.x, area.y, area.width, 40), VisualEnabled(row) ? "Enable" : "Disable");
-                if (CancelButton(new Rect(area.xMax - 92, area.y + 31, 92, 30), MainControlsEnabled))
+                if (CancelButton(new Rect(area.xMax - 92, area.y + 33, 92, 30), MainControlsEnabled))
                     CancelActivation(row);
             }
             else if (release?.Status == ReleaseStatus.Available && CanDownload(row, Latest(row)))
@@ -712,6 +693,13 @@ namespace TldModManager
         }
 
         private void Title(Rect rect, string text) => GUI.Label(rect, text, TitleStyle());
+
+        private bool ActionPill(Rect rect, string label, bool outlined)
+        {
+            Rounded(rect, outlined && MainControlsEnabled && rect.Contains(Event.current.mousePosition) ? ChipColor : Surface, outlined ? new Color32(69, 69, 69, 255) : ChipColor, 15.75f);
+            Text(rect, label, 20, outlined ? Ink : Muted, true, TextAnchor.MiddleCenter);
+            return outlined && MainControlsEnabled && Click(rect, label);
+        }
 
         private readonly record struct ToggleMotion(float From, bool Target, float Started)
         {

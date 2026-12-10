@@ -122,46 +122,54 @@ namespace TldModManager
         private void DrawActivationConfirmation()
         {
             var proposal = activationProposal;
-            bool updating = proposal == null;
-            var changes = updating ? updateReviewLines : proposal.Changes;
-            var panel = AddRect();
-            float height = Mathf.Min(panel.height, 126 + Mathf.Max(32, changes.Count * 32));
-            var popup = new Rect(panel.x, panel.yMax - height, panel.width, height);
-            if (Event.current.type == EventType.MouseDown && !popup.Contains(Event.current.mousePosition))
+            var review = transferReview;
+            var details = new List<DialogRow>();
+            var notices = new List<DialogNotice>();
+            string action;
+            if (review.HasValue)
             {
-                activationProposal = null;
-                Event.current.Use();
-                return;
+                var item = review.Value;
+                action = "Confirm " + item.Kind;
+                details.Add(new DialogRow(item.Row.Name, Heading: true));
+                details.Add(new DialogRow("Installed version", item.Row.Version));
+                details.Add(new DialogRow("Target version", item.Asset.Version, Green));
+                details.Add(new DialogRow("Source", item.Asset.Url == null ? "Local backup" : "GitHub"));
+                details.Add(new DialogRow("Compatibility", item.Asset.CatalogCompatible ? "Working" : "Unconfirmed",
+                    item.Asset.CatalogCompatible ? Green : Pending));
+                if (!item.Asset.CatalogCompatible) notices.Add(new DialogNotice("Compatibility unconfirmed.", Pending));
             }
-            Rounded(popup, Surface, Border, 22);
-            Text(new Rect(popup.x + 24, popup.y + 12, popup.width - 48, 43), updating ? "Confirm " + (transferReview?.Kind ?? "updates") : "Confirm dependency changes", 25, Ink, true);
-            var list = new Rect(popup.x + 24, popup.y + 65, popup.width - 48, popup.height - 126);
-            activationScroll = BeginManagerScroll(list, activationScroll,
-                new Rect(0, 0, list.width - 16, Math.Max(1, changes.Count * 32)));
-            try
+            else if (proposal == null)
             {
-                for (int i = 0; i < changes.Count; i++)
-                    DrawMessage(new Rect(0, 32 * i, list.width - 22, 32), changes[i], Ink);
-            }
-            finally { GUI.EndScrollView(); }
-            if (CancelButton(new Rect(popup.x + 24, popup.yMax - 50, 120, 39)))
-            {
-                activationProposal = null;
-                ClearUpdateReview();
-            }
-            Color confirmColor = activationConfirm == "Disable All" && !updating ? RemoveColor : Green;
-            if (Control(new Rect(popup.xMax - 144, popup.yMax - 50, 120, 39), updating ? "Confirm" : activationConfirm,
-                confirmColor, hoverColor: confirmColor))
-            {
-                if (transferReview is var review && review.HasValue)
+                action = "Confirm Updates";
+                details.Add(new DialogRow(updateReview.Count == 1 ? "1 mod will be updated" : $"{updateReview.Count} mods will be updated"));
+                foreach (var item in updateReview)
                 {
-                    var item = review.Value;
-                    ClearUpdateReview();
-                    QueueTransfer(item.Row, item.Asset, item.Kind);
+                    details.Add(new DialogRow(item.Row.Name, Heading: true));
+                    details.Add(new DialogRow(item.Row.Version + "  \u2192", item.Asset.Version, Green));
+                    if (!item.Asset.CatalogCompatible)
+                        details.Add(new DialogRow("Compatibility unconfirmed", Tint: Pending, Divider: true));
+                    else details.Add(new DialogRow("Compatibility", "Working", Green, Divider: true));
                 }
-                else if (updating) ConfirmUpdateAll();
-                else ApplyActivation(proposal);
             }
+            else
+            {
+                action = activationConfirm == "Disable All" ? "Confirm Disable" : "Confirm Enable";
+                foreach (string change in proposal.Changes) details.Add(new DialogRow(change, Divider: true));
+            }
+            notices.Add(new DialogNotice("Restart required to apply changes.", Pending));
+            DrawDialog(action, details, notices.ToArray(), ref activationScroll, action, action == "Confirm Disable",
+                () => { activationProposal = null; ClearUpdateReview(); },
+                () =>
+                {
+                    if (review.HasValue)
+                    {
+                        var item = review.Value;
+                        ClearUpdateReview();
+                        QueueTransfer(item.Row, item.Asset, item.Kind);
+                    }
+                    else if (proposal == null) ConfirmUpdateAll();
+                    else ApplyActivation(proposal);
+                });
         }
 
         private Dictionary<ModRow, bool> CollectActivationOperations(List<object> operations)

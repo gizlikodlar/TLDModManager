@@ -478,8 +478,12 @@ namespace TldModManager
             var required = Required(assembly);
             if (planning)
                 foreach (var reference in assembly.MainModule.AssemblyReferences)
-                    if (required.Contains(reference.Name) && !environment.Satisfies(reference, out _))
+                    if (required.Contains(reference.Name) && !environment.Satisfies(reference, out string available))
+                    {
+                        if (string.Equals(reference.Name, "MelonLoader", StringComparison.OrdinalIgnoreCase))
+                            throw AssemblyRequirement(reference, available);
                         modDependencies.Add(reference.Name);
+                    }
             foreach (var row in inventory)
             {
                 if (row.Path == null) continue;
@@ -505,7 +509,7 @@ namespace TldModManager
                 if (required.Contains(reference.Name) &&
                     !(planning && modDependencies.Contains(reference.Name)) &&
                     !environment.Satisfies(reference, out string found))
-                    throw new IOException($"Assembly requirement: {reference.FullName}. Available: {found ?? "not found"}.");
+                    throw AssemblyRequirement(reference, found);
 
             PackageIdentity identity = default;
             bool gameMatched = false;
@@ -559,6 +563,9 @@ namespace TldModManager
                     throw new IOException("A mod with this identity is already installed. Use Manual Update.");
             return identity;
         }
+
+        private static IOException AssemblyRequirement(AssemblyNameReference required, string available) =>
+            new IOException($"Assembly requirement: {required.FullName}. Available: {available ?? "not found"}.");
 
         private static void VerifyLoaderRequirement(IList<CustomAttributeArgument> arguments)
         {

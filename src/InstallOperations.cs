@@ -133,6 +133,10 @@ namespace TldModManager
             AddWork(token => PlanCatalogInstall(entry, inventory, entries, planned, token), AcceptInstallPlan, DiscardInstallPlan,
                 error =>
                 {
+                    installErrorName = entry.Name;
+                    installErrorMessage = FriendlyError(error);
+                    errorDialogScroll = UnityEngine.Vector2.zero;
+                    addMessage = "";
                     if (error is CatalogAssetUnavailable)
                     {
                         unavailableCatalog[CatalogKey(entry)] = FriendlyError(error);
@@ -557,3 +561,4 @@ namespace TldModManager
         }
     }
 }
+

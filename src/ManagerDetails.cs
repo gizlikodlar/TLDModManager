@@ -97,7 +97,7 @@ namespace TldModManager
                     y += 44;
                 }
                 if (Control(new Rect(6, y, width - 30, 34), settings.Repository + "  \u2197", Green,
-                    alignment: TextAnchor.MiddleLeft))
+                    alignment: TextAnchor.MiddleLeft, link: true))
                     Application.OpenURL(repository);
                 y += 39;
                 Value("Release Asset", settings.Asset);
