@@ -19,7 +19,91 @@ namespace TldModManager
         private static readonly HttpClient Http = new(new HttpClientHandler { AllowAutoRedirect = false })
             { Timeout = TimeSpan.FromSeconds(30) };
 
-        static DllPackage() => Http.DefaultRequestHeaders.UserAgent.ParseAdd("TldModManager/0.1.0");
+        static DllPackage() => Http.DefaultRequestHeaders.UserAgent.ParseAdd("TldModManager/1.0.0");
+
+        private static readonly SemaphoreSlim MetadataGate = new(1);
+        private static readonly Dictionary<string, (DateTimeOffset Expires, string Body)> Metadata = new();
+        private static DateTimeOffset MetadataRetryAfter;
+        private static string RateLimitFile => Path.Combine(Root, "github-rate-limit.txt");
+
+        internal sealed class GitHubRateLimitException : HttpRequestException
+        {
+            internal GitHubRateLimitException(DateTimeOffset retryAt) :
+                base($"GitHub rate limit reached. Try again after {retryAt.ToLocalTime():g} (local time).") { }
+        }
+
+        private static async Task<string> GetReleaseMetadata(string url, CancellationToken token)
+        {
+            await MetadataGate.WaitAsync(token).ConfigureAwait(false);
+            try
+            {
+                var now = DateTimeOffset.UtcNow;
+                if (Metadata.TryGetValue(url, out var cached) && cached.Expires > now) return cached.Body;
+                if (MetadataRetryAfter <= now) MetadataRetryAfter = ReadPersistedRateLimit();
+                if (MetadataRetryAfter > now) throw new GitHubRateLimitException(MetadataRetryAfter);
+                using var response = await Http.GetAsync(url, token).ConfigureAwait(false);
+                var retryAt = RateLimitReset(response, DateTimeOffset.UtcNow);
+                if (retryAt.HasValue)
+                {
+                    MetadataRetryAfter = retryAt.Value;
+                    PersistRateLimit(retryAt.Value);
+                }
+                if (!response.IsSuccessStatusCode && retryAt.HasValue) throw new GitHubRateLimitException(retryAt.Value);
+                response.EnsureSuccessStatusCode();
+                string body = await response.Content.ReadAsStringAsync(token).ConfigureAwait(false);
+                if (Metadata.Count >= 32) Metadata.Clear();
+                Metadata[url] = (DateTimeOffset.UtcNow.AddSeconds(20), body);
+                return body;
+            }
+            finally { MetadataGate.Release(); }
+        }
+
+        private static DateTimeOffset ReadPersistedRateLimit()
+        {
+            try
+            {
+                return DateTimeOffset.TryParse(File.ReadAllText(RateLimitFile), out var retryAt) && retryAt > DateTimeOffset.UtcNow
+                    ? retryAt : default;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
+            {
+                return default;
+            }
+        }
+
+        private static void PersistRateLimit(DateTimeOffset retryAt)
+        {
+            try
+            {
+                Directory.CreateDirectory(Root);
+                File.WriteAllText(RateLimitFile, retryAt.ToString("O"));
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
+            {
+                // Rate-limit persistence is best-effort; in-memory throttling still applies this session.
+            }
+        }
+
+        private static DateTimeOffset? RateLimitReset(HttpResponseMessage response, DateTimeOffset now)
+        {
+            bool denied = (int)response.StatusCode is 403 or 429;
+            bool exhausted = false;
+            if (response.Headers.TryGetValues("X-RateLimit-Remaining", out var remaining))
+                foreach (string value in remaining)
+                    if (value == "0") exhausted = true;
+            DateTimeOffset? reset = null;
+            if (exhausted && response.Headers.TryGetValues("X-RateLimit-Reset", out var resets))
+                foreach (string value in resets)
+                    if (long.TryParse(value, out long seconds) && seconds >= 0 && seconds <= 253402300799)
+                        reset = DateTimeOffset.FromUnixTimeSeconds(seconds);
+            if (denied && response.Headers.RetryAfter is { } retry)
+            {
+                var specified = retry.Date ?? now.Add(retry.Delta ?? TimeSpan.Zero);
+                if (!reset.HasValue || specified > reset.Value) reset = specified;
+            }
+            if (reset > now) return reset;
+            return (denied && (exhausted || (int)response.StatusCode == 429 || reset.HasValue)) ? now.AddMinutes(1) : null;
+        }
 
         internal readonly record struct Asset(string Version, string Digest, Uri Url, long Size, string Backup, bool CatalogCompatible = false, bool CatalogBlocked = false, bool Prerelease = false, bool MatchesInstalled = false, string ArchiveBackup = null);
 
@@ -43,7 +127,7 @@ namespace TldModManager
             string endpoint = exactTag != null ? "/tags/" + Uri.EscapeDataString(exactTag) :
                 exactLatest ? "/latest" : "?per_page=50";
             string root = $"https://api.github.com/repos/{repo}/releases";
-            using var document = JsonDocument.Parse(await Http.GetStringAsync(root + endpoint, token).ConfigureAwait(false));
+            using var document = JsonDocument.Parse(await GetReleaseMetadata(root + endpoint, token).ConfigureAwait(false));
             if (document.RootElement.ValueKind == JsonValueKind.Array)
             {
                 foreach (var release in document.RootElement.EnumerateArray()) AddAssets(release);
@@ -51,7 +135,7 @@ namespace TldModManager
                 {
                     try
                     {
-                        using var latest = JsonDocument.Parse(await Http.GetStringAsync(root + "/latest", token).ConfigureAwait(false));
+                        using var latest = JsonDocument.Parse(await GetReleaseMetadata(root + "/latest", token).ConfigureAwait(false));
                         AddAssets(latest.RootElement);
                     }
                     catch (HttpRequestException error) when (error.StatusCode == System.Net.HttpStatusCode.NotFound) { }
@@ -94,7 +178,7 @@ namespace TldModManager
 
         internal static async Task<List<string>> AssetNames(string repository, string prefix, bool prereleases, CancellationToken token)
         {
-            using var document = JsonDocument.Parse(await Http.GetStringAsync(
+            using var document = JsonDocument.Parse(await GetReleaseMetadata(
                 $"https://api.github.com/repos/{repository}/releases?per_page=50", token).ConfigureAwait(false));
             var names = new SortedSet<string>(StringComparer.Ordinal);
             foreach (var release in document.RootElement.EnumerateArray())
@@ -115,7 +199,7 @@ namespace TldModManager
 
         internal static async Task<ReleaseSuggestion> SuggestRelease(ModRow row, string repository, string tag, CancellationToken token)
         {
-            using var document = JsonDocument.Parse(await Http.GetStringAsync(
+            using var document = JsonDocument.Parse(await GetReleaseMetadata(
                 $"https://api.github.com/repos/{repository}/releases/tags/{Uri.EscapeDataString(tag)}", token).ConfigureAwait(false));
             var release = document.RootElement;
             if (release.GetProperty("draft").GetBoolean()) throw new IOException("This release is a draft.");

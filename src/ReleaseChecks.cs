@@ -14,11 +14,11 @@ namespace TldModManager
         private static readonly HttpClient Http = new(new HttpClientHandler { AllowAutoRedirect = false })
         {
             Timeout = TimeSpan.FromSeconds(8),
-            MaxResponseContentBufferSize = 2 * 1024 * 1024
+            MaxResponseContentBufferSize = 8 * 1024 * 1024
         };
 
         internal readonly record struct Result(ModRow Row, string Repository, string Method, List<DllPackage.Asset> Assets, string Error = null);
-        internal readonly record struct Entry(string Repository, string File, string Name, string Version, string Game, string Loader, bool Eligible, bool Blocked, string Author, string[] Dependencies, bool SingleDll, string Status, string Tag = null, bool RequiresMultipleFiles = false, bool LatestAsset = false);
+        internal readonly record struct Entry(string Repository, string File, string Name, string Version, string Game, string Loader, bool Eligible, bool Blocked, string Author, string[] Dependencies, bool SingleDll, string Status, string Tag = null, bool RequiresMultipleFiles = false, bool LatestAsset = false, string CatalogError = null);
         internal readonly record struct Report(Result[] Releases, List<Entry> Catalog);
         internal readonly record struct SourceOptions(string Repository, string Asset, string TagPrefix, bool Prereleases, string AliasTag = null);
         private static readonly object RegistryLock = new();
@@ -34,97 +34,112 @@ namespace TldModManager
 
         internal static async Task<List<Entry>> ReadCatalog(CancellationToken token)
         {
-            var entries = new List<Entry>();
+            JsonDocument metadata = null;
             try
             {
-                using var index = JsonDocument.Parse(await Http.GetStringAsync(Index, token).ConfigureAwait(false));
-                var jobs = new List<Task<List<Entry>>>();
-                using var slots = new SemaphoreSlim(8);
-                foreach (var item in index.RootElement.GetProperty("lists").EnumerateArray())
-                {
-                    if (jobs.Count == 100) break;
-                    if (Uri.TryCreate(item.GetString(), UriKind.Absolute, out var url) && IsGithubUri(url) &&
-                        url.IdnHost is "raw.githubusercontent.com" or "gist.githubusercontent.com")
-                        jobs.Add(ReadList(url, slots, token));
-                }
-                foreach (var list in await Task.WhenAll(jobs).ConfigureAwait(false)) entries.AddRange(list);
+                var metadataTask = ReadJson(Index, token);
+                var catalogTask = ReadJson("https://tldmods.net/api.json?details", token);
+                await Task.WhenAll(metadataTask, catalogTask).ConfigureAwait(false);
+                metadata = await metadataTask.ConfigureAwait(false);
+                using var catalog = await catalogTask.ConfigureAwait(false);
+                if (catalog?.RootElement.ValueKind != JsonValueKind.Array) return new();
+                var policy = metadata?.RootElement ?? default;
+                return ReadEntries(catalog.RootElement, policy);
             }
-            catch (Exception error) when (error is HttpRequestException or JsonException or OperationCanceledException or InvalidOperationException or KeyNotFoundException) { }
-            return entries;
+            catch (Exception error) when (error is JsonException or InvalidOperationException or KeyNotFoundException or UriFormatException or IOException)
+            {
+                return new()
+                {
+                    new Entry(null, "", "Community catalog unavailable", "", "", "", false, false, "",
+                        Array.Empty<string>(), false, "Unknown", CatalogError: error.Message)
+                };
+            }
+            finally { metadata?.Dispose(); }
         }
 
-        private static async Task<List<Entry>> ReadList(Uri url, SemaphoreSlim slots, CancellationToken token)
+        private static async Task<JsonDocument> ReadJson(string url, CancellationToken token)
+        {
+            try { return JsonDocument.Parse(await Http.GetStringAsync(url, token).ConfigureAwait(false)); }
+            catch (Exception error) when (error is HttpRequestException or JsonException or OperationCanceledException or NotSupportedException)
+            {
+                throw new IOException("The community catalog could not be read from " + url + ".", error);
+            }
+        }
+
+        private static List<Entry> ReadEntries(JsonElement items, JsonElement policy)
         {
             var entries = new List<Entry>();
-            await slots.WaitAsync(token).ConfigureAwait(false);
-            try
+            string catalogGame = Text(policy, "currentVersion");
+            JsonElement overrides = default;
+            if (policy.ValueKind == JsonValueKind.Object) policy.TryGetProperty("overrides", out overrides);
+            foreach (var item in items.EnumerateArray())
             {
-                using var document = JsonDocument.Parse(await Http.GetStringAsync(url, token).ConfigureAwait(false));
-                string listAuthor = Text(document.RootElement, "author");
-                foreach (var item in document.RootElement.GetProperty("mods").EnumerateArray())
-                {
-                    var address = ParseReleaseAddress(Text(item, "modURL"));
-                    var source = address.Repository;
-                    string tag = address.Tag;
-                    bool latestAsset = false;
-                    var updaterFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                    bool unsupportedUpdater = false;
-                    if (item.TryGetProperty("updater", out var updater) && updater.ValueKind == JsonValueKind.Object &&
-                        updater.TryGetProperty("downloads", out var files) && files.ValueKind == JsonValueKind.Array)
-                        foreach (var listed in files.EnumerateArray())
-                        {
-                            if (listed.ValueKind == JsonValueKind.String) updaterFiles.Add(listed.GetString());
-                            else unsupportedUpdater = true;
-                        }
-                    string downloadAddress = Text(item, "downloadURL");
-                    if (updaterFiles.Count == 1)
-                        foreach (string updaterUrl in updaterFiles)
-                            if (Uri.TryCreate(updaterUrl, UriKind.Absolute, out var updaterUri) && IsGithubUri(updaterUri) &&
-                                updaterUri.IdnHost == "github.com" && updaterUri.AbsolutePath.Contains("/releases/", StringComparison.Ordinal))
-                                downloadAddress = updaterUrl;
-                    bool multiple = unsupportedUpdater || updaterFiles.Count > 1;
-                    Uri.TryCreate(downloadAddress, UriKind.Absolute, out var download);
-                    string file = download == null ? "" : Uri.UnescapeDataString(Path.GetFileName(download.AbsolutePath));
-                    if (download != null && IsGithubUri(download) && download.IdnHost == "github.com")
+                if (item.ValueKind != JsonValueKind.Object) continue;
+                string name = Text(item, "Name");
+                if (string.IsNullOrWhiteSpace(name)) continue;
+                var address = ParseReleaseAddress(Text(item, "ModUrl"));
+                var source = address.Repository;
+                string tag = address.Tag;
+                bool latestAsset = false;
+                var updaterFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                bool unsupportedUpdater = false;
+                if (item.TryGetProperty("Downloads", out var files) && files.ValueKind == JsonValueKind.Array)
+                    foreach (var listed in files.EnumerateArray())
                     {
-                        var parts = download.AbsolutePath.Trim('/').Split('/');
-                        if (parts.Length == 6 && parts[2] == "releases" &&
-                            (parts[3] == "download" || (parts[3] == "latest" && parts[4] == "download")))
+                        if (listed.ValueKind == JsonValueKind.String) updaterFiles.Add(listed.GetString());
+                        else unsupportedUpdater = true;
+                    }
+                string downloadAddress = Text(item, "Download");
+                if (updaterFiles.Count == 1)
+                    foreach (string updaterUrl in updaterFiles)
+                        if (Uri.TryCreate(updaterUrl, UriKind.Absolute, out var updaterUri) && IsGithubUri(updaterUri) &&
+                            updaterUri.IdnHost == "github.com" && updaterUri.AbsolutePath.Contains("/releases/", StringComparison.Ordinal))
+                            downloadAddress = updaterUrl;
+                bool multiple = unsupportedUpdater || updaterFiles.Count > 1;
+                Uri.TryCreate(downloadAddress, UriKind.Absolute, out var download);
+                string file = download == null ? "" : Uri.UnescapeDataString(Path.GetFileName(download.AbsolutePath));
+                if (download != null && IsGithubUri(download) && download.IdnHost == "github.com")
+                {
+                    var parts = download.AbsolutePath.Trim('/').Split('/');
+                    if (parts.Length == 6 && parts[2] == "releases" &&
+                        (parts[3] == "download" || (parts[3] == "latest" && parts[4] == "download")))
+                    {
+                        var downloadSource = Repository("https://github.com/" + parts[0] + "/" + parts[1]);
+                        if (source == null) source = downloadSource;
+                        if (string.Equals(source, downloadSource, StringComparison.OrdinalIgnoreCase))
                         {
-                            var downloadSource = Repository("https://github.com/" + parts[0] + "/" + parts[1]);
-                            if (source == null) source = downloadSource;
-                            if (string.Equals(source, downloadSource, StringComparison.OrdinalIgnoreCase))
-                            {
-                                if (parts[3] == "download") tag = Uri.UnescapeDataString(parts[4]);
-                                else latestAsset = true;
-                            }
+                            if (parts[3] == "download") tag = Uri.UnescapeDataString(parts[4]);
+                            else latestAsset = true;
                         }
                     }
-                    bool single = source != null && download != null && IsGithubUri(download) && download.IdnHost == "github.com" &&
-                        download.AbsolutePath.StartsWith("/" + source + "/releases/download/", StringComparison.OrdinalIgnoreCase) &&
-                        file.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) && Text(item, "type") == "mod";
-                    single &= !multiple;
-                    var dependencyNames = new List<string>();
-                    if (item.TryGetProperty("dependencies", out var deps) && deps.ValueKind == JsonValueKind.Array)
-                        foreach (var dep in deps.EnumerateArray())
-                            if (dep.ValueKind == JsonValueKind.String) dependencyNames.Add(dep.GetString());
-                            else single = false;
-                    string author = Text(item, "author");
-                    if (string.IsNullOrWhiteSpace(author)) author = listAuthor;
-                    item.TryGetProperty("testedon", out var tested);
-                    item.TryGetProperty("status", out var status);
-                    bool? working = Flag(status, "working");
-                    bool beta = Flag(status, "beta") == true;
-                    string version = Text(item, "version"), game = Text(tested, "tldversion"), loader = Text(tested, "mlversion");
-                    string catalogStatus = Classify(working, game);
-                    bool eligible = working == true && !beta;
-                    bool blocked = catalogStatus == "Not Working";
-                    entries.Add(new Entry(source, file, Text(item, "name"), version, game, loader, eligible, blocked, author, dependencyNames.ToArray(), single, catalogStatus, tag, multiple, latestAsset));
-                    entries.Add(new Entry(source, file, Text(item, "displayName"), version, game, loader, eligible, blocked, author, dependencyNames.ToArray(), single, catalogStatus, tag, multiple, latestAsset));
                 }
+                bool single = source != null && download != null && IsGithubUri(download) && download.IdnHost == "github.com" &&
+                    download.AbsolutePath.StartsWith("/" + source + "/releases/download/", StringComparison.OrdinalIgnoreCase) &&
+                    file.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) && Text(item, "Type") == "mod";
+                single &= !multiple;
+                var dependencyNames = new List<string>();
+                if (item.TryGetProperty("Dependencies", out var deps) && deps.ValueKind == JsonValueKind.Array)
+                    foreach (var dep in deps.EnumerateArray())
+                        if (dep.ValueKind == JsonValueKind.String) dependencyNames.Add(dep.GetString());
+                        else single = false;
+                string author = Text(item, "Author");
+                item.TryGetProperty("TestedOn", out var tested);
+                item.TryGetProperty("Status", out var status);
+                bool? working = Flag(status, "working");
+                bool beta = Flag(status, "beta") == true;
+                string version = Text(item, "Version"), game = Text(tested, "tld"), loader = Text(tested, "ml");
+                bool catalogBroken = overrides.ValueKind == JsonValueKind.Object &&
+                    overrides.TryGetProperty(name, out var entryOverride) && Flag(entryOverride, "broken") == true;
+                string catalogStatus = Classify(working, game, catalogBroken, catalogGame, GameVersion);
+                bool eligible = working == true && !beta;
+                bool blocked = catalogStatus == "Not Working";
+                var entry = new Entry(source, file, name, version, game, loader, eligible, blocked, author,
+                    dependencyNames.ToArray(), single, catalogStatus, tag, multiple, latestAsset);
+                string displayName = Text(item, "DisplayName");
+                if (!string.IsNullOrWhiteSpace(displayName) && !string.Equals(displayName, name, StringComparison.OrdinalIgnoreCase))
+                    entries.Add(entry with { Name = displayName });
+                entries.Add(entry);
             }
-            catch (Exception error) when (error is HttpRequestException or JsonException or OperationCanceledException or InvalidOperationException or KeyNotFoundException) { }
-            finally { slots.Release(); }
             return entries;
         }
 
@@ -132,16 +147,13 @@ namespace TldModManager
             element.ValueKind == JsonValueKind.Object && element.TryGetProperty(property, out var value)
                 ? value.ValueKind switch { JsonValueKind.True => true, JsonValueKind.False => false, _ => null } : null;
 
-        internal static string Classify(bool? working, string testedGame)
-        {
-            if (Parse(testedGame) is not Version tested || tested != Parse(GameVersion)) return "Not Tested";
-            return working switch { true => "Working", false => "Not Working", _ => "Not Tested" };
-
-        }
+        internal static string Classify(bool? working, string testedGame, bool catalogBroken,
+            string catalogGame, string currentGame = null) =>
+            CatalogCompatibility.Classify(working, testedGame, catalogBroken, catalogGame, currentGame ?? GameVersion);
 
         internal static bool TestedHere(Entry entry) =>
             Parse(entry.Game) is Version game && game == Parse(GameVersion) &&
-            Parse(entry.Loader) is Version loader && loader == Parse(LoaderVersion);
+            CatalogCompatibility.SameLoaderVersion(entry.Loader, LoaderVersion);
 
         internal static Entry FindCatalogEntry(List<Entry> entries, ModRow row, string repository)
         {
@@ -215,6 +227,7 @@ namespace TldModManager
 
         private static string SourceError(Exception error) => error switch
         {
+            DllPackage.GitHubRateLimitException limit => limit.Message,
             HttpRequestException request when (int?)request.StatusCode == 503 => "GitHub returned HTTP 503. Refresh to retry.",
             HttpRequestException request when (int?)request.StatusCode == 429 => "GitHub rate limit reached (HTTP 429). Try again later.",
             HttpRequestException request when (int?)request.StatusCode == 403 => "GitHub denied access (HTTP 403). Access restrictions or a rate limit may apply.",
@@ -400,6 +413,7 @@ namespace TldModManager
                 var data = ReadRegistry();
                 string key = Key(row);
                 data.TryGetValue(key, out var connected);
+                if (connected == "") return new SourceOptions(null, row.File, "", false);
                 if (string.IsNullOrEmpty(connected) || (repo != null && !repo.Equals(connected, StringComparison.OrdinalIgnoreCase)))
                 {
                     var receipt = InstallReceipt(row);
@@ -420,17 +434,44 @@ namespace TldModManager
             }
         }
 
-        private static bool IsDisconnected(ModRow row)
+        internal static bool IsDisconnected(ModRow row)
         {
             lock (RegistryLock) return ReadRegistry().TryGetValue(Key(row), out var value) && value == "";
         }
 
-        internal static void Disconnect(ModRow row)
+        internal static SourceOptions RememberedOptions(ModRow row)
+        {
+            lock (RegistryLock)
+            {
+                var data = ReadRegistry();
+                string key = Key(row) + "|remembered|";
+                data.TryGetValue(key + "repository", out string repository);
+                data.TryGetValue(key + "asset", out string asset);
+                data.TryGetValue(key + "prefix", out string prefix);
+                data.TryGetValue(key + "prereleases", out string prereleases);
+                data.TryGetValue(key + "alias", out string alias);
+                return new SourceOptions(repository, asset ?? row.File, prefix ?? "", prereleases == "true", alias);
+            }
+        }
+
+        internal static void Disconnect(ModRow row, SourceOptions displayed)
         {
             lock (RegistryLock)
             {
                 var data = ReadRegistry();
                 string key = Key(row);
+                var previous = Options(row);
+                if (previous.Repository == null && !data.ContainsKey(key)) previous = displayed;
+                if (previous.Repository != null)
+                {
+                    string remembered = key + "|remembered|";
+                    data[remembered + "repository"] = previous.Repository;
+                    data[remembered + "asset"] = previous.Asset ?? row.File;
+                    data[remembered + "prefix"] = previous.TagPrefix ?? "";
+                    data[remembered + "prereleases"] = previous.Prereleases ? "true" : "false";
+                    if (previous.AliasTag == null) data.Remove(remembered + "alias");
+                    else data[remembered + "alias"] = previous.AliasTag;
+                }
                 data[key] = "";
                 data.Remove(key + "|asset");
                 data.Remove(key + "|prefix");

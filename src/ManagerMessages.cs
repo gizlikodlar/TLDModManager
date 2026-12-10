@@ -20,6 +20,7 @@ namespace TldModManager
 
         private static string FriendlyError(Exception error) => error switch
         {
+            DllPackage.GitHubRateLimitException limit => limit.Message,
             HttpRequestException http when http.StatusCode == HttpStatusCode.NotFound =>
                 "GitHub repository or release not found. Check the address and selected release.",
             HttpRequestException http when http.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.TooManyRequests =>

@@ -11,13 +11,10 @@ namespace TldModManager
 
         private static string CompatibilityFor(ReleaseChecks.Entry catalog, System.Version installed)
         {
-            if (string.IsNullOrEmpty(catalog.Game)) return "Unknown";
-            if (installed == null || ReleaseChecks.Parse(catalog.Version) != installed ||
-                ReleaseChecks.Parse(catalog.Game) != ReleaseChecks.Parse(ReleaseChecks.GameVersion)) return "Not Tested";
-            if (catalog.Status == "Not Working") return catalog.Status;
-            if (string.IsNullOrEmpty(catalog.Loader) || catalog.Status == "Not Tested")
-                return string.IsNullOrEmpty(catalog.Loader) ? "Unknown" : "Not Tested";
-            return ReleaseChecks.TestedHere(catalog) ? catalog.Status : "Not Tested";
+            if (catalog.Status == null) return "Unknown";
+            if (installed == null || ReleaseChecks.Parse(catalog.Version) != installed)
+                return "Not Tested";
+            return catalog.Status;
         }
 
         private static Color CompatibilityColor(string status) => status switch
@@ -96,9 +93,11 @@ namespace TldModManager
                     DrawMessage(new Rect(6, y, width - 30, 42), sourceError, Pending);
                     y += 44;
                 }
-                if (Control(new Rect(6, y, width - 30, 34), settings.Repository + "  \u2197", Green,
-                    alignment: TextAnchor.MiddleLeft, link: true))
-                    Application.OpenURL(repository);
+                string linkLabel = settings.Repository + "  \u2197";
+                float linkWidth = LabelStyle(18, false, TextAnchor.MiddleLeft).CalcSize(new GUIContent(linkLabel)).x + 6;
+                var link = new Rect(6, y, Mathf.Min(linkWidth, width - 30), 34);
+                Text(link, linkLabel, 18, Green);
+                if (Click(link, repository)) Application.OpenURL(repository);
                 y += 39;
                 Value("Release Asset", settings.Asset);
                 Value("Tag prefix", string.IsNullOrEmpty(settings.TagPrefix) ? "None" : settings.TagPrefix);

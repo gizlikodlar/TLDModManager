@@ -49,13 +49,10 @@ namespace TldModManager
 
         private Rect AddRect()
         {
-            var panel = Logical(RevealedPanel());
-            bool browsing = addPage == AddPage.Catalog;
-            if (!browsing) return Logical(PanelRect);
-            float width = panel.width;
-            float height = Mathf.Min(browsing ? Mathf.Max(900, panel.height) : 560, Screen.height / Scale - 36);
-            return new Rect(Mathf.Clamp(panel.xMax - width, 9, Screen.width / Scale - width - 9),
-                Mathf.Clamp(panel.y, 9, Screen.height / Scale - height - 9), width, height);
+            if (addPage == AddPage.Menu) return AddMenuRect();
+            var panel = Logical(PanelRect);
+            float height = addPage == AddPage.Catalog ? panel.height - 52 : panel.height - 96;
+            return DialogBounds(Mathf.Max(panel.height * .78f, height));
         }
 
         private void ShowAdd(AddPage page)
@@ -75,7 +72,7 @@ namespace TldModManager
             addMessage = "";
             addScroll = Vector2.zero;
             repositoryField = 0;
-            history = null;
+            if (page != AddPage.Uninstall && page != AddPage.Closed) history = null;
         }
 
         private void DropDraft(string path)
@@ -89,10 +86,10 @@ namespace TldModManager
             Control(area, label, color, enabled, alignment: TextAnchor.MiddleLeft);
 
         private bool Control(Rect area, string label, Color color, bool enabled = true,
-            bool selected = false, bool primary = false, TextAnchor alignment = TextAnchor.MiddleCenter, int size = 18, Color? hoverColor = null, Texture2D icon = null, bool trash = false, bool link = false)
+            bool selected = false, bool primary = false, TextAnchor alignment = TextAnchor.MiddleCenter, int size = 18, Color? hoverColor = null, Texture2D icon = null, bool trash = false)
         {
             bool hovered = enabled && area.Contains(Event.current.mousePosition);
-            bool positive = !link && (color.Equals(Green) || primary);
+            bool positive = color.Equals(Green) || primary;
             bool negative = color.Equals(RemoveColor) || label == "Disconnect";
             Color fill = !enabled ? ChipColor : positive ?
                 (hovered ? new Color32(39, 76, 58, 255) : new Color32(29, 50, 41, 255)) : negative ?
@@ -125,6 +122,7 @@ namespace TldModManager
 
         private void DrawAdd()
         {
+            if (addPage == AddPage.Menu) { DrawAddMenu(); return; }
             if (addPage == AddPage.Review) { DrawInstallReview(); return; }
             if (addPage == AddPage.Uninstall) { DrawUninstallReview(); return; }
             var rect = AddRect();
@@ -134,7 +132,7 @@ namespace TldModManager
                 Event.current.Use();
                 return;
             }
-            Rounded(rect, Surface, Border, 22);
+            DrawModalSurface(rect, AddTitle(addPage), 17);
             float x = rect.x + 24, y = rect.y + 68, w = rect.width - 48;
             Text(new Rect(x, rect.y + 5, w - 70, 54), (addPage == AddPage.Review && draftInstall.Origin == "Local backup" ? "Review Restoration" : AddTitle(addPage)), 27, Ink, true);
             if (CloseButton(rect)) { ShowAdd(AddPage.Closed); return; }
@@ -147,7 +145,6 @@ namespace TldModManager
 
             switch (addPage)
             {
-                case AddPage.Menu: DrawAddMenu(x, y, w); break;
                 case AddPage.GitHub: DrawGitHub(x, y, w, rect.yMax - 60); break;
                 case AddPage.Catalog: DrawCatalog(x, y, w, rect.yMax - 60); break;
                 case AddPage.Removed: DrawRemoved(x, y, w, rect.yMax - 60); break;
@@ -156,45 +153,87 @@ namespace TldModManager
                 addBusy ? Muted : Pending);
         }
 
-        private void DrawAddMenu(float x, float y, float w)
+        private const float AddMenuReferenceWidth = 1152;
+        private const float AddMenuInset = 25;
+        private const float AddMenuCardsTop = 129;
+        private const float AddMenuCardHeight = 89;
+        private const float AddMenuCardGap = 18;
+        private static readonly string[] AddMenuLabels =
         {
-            if (DrawNavigationCard(new Rect(x, y, w, 42), "Install from File", 0))
-                ReadFileForInstall();
-            if (DrawNavigationCard(new Rect(x, y + 48, w, 42), "Install from GitHub", 1))
+            "Install from File", "Install from GitHub", "Browse Mods", "Restore Uninstalled Mods"
+        };
+
+        private float AddMenuScale()
+        {
+            float available = Screen.height / Scale - 32;
+            return Mathf.Min(DialogBounds(0).width / AddMenuReferenceWidth, available / 615);
+        }
+
+        private static Rect AddButtonRect(Rect panel) =>
+            new(panel.xMax - Inset - 205, panel.yMax - 125, 161, 42);
+
+        private Rect AddMenuRect()
+        {
+            float unit = AddMenuScale();
+            var panel = Logical(PanelRect);
+            float cardsHeight = AddMenuLabels.Length * AddMenuCardHeight + (AddMenuLabels.Length - 1) * AddMenuCardGap;
+            float statusHeight = addBusy || !string.IsNullOrWhiteSpace(addMessage) ? 50 : 0;
+            float height = (AddMenuCardsTop + cardsHeight + AddMenuInset + statusHeight) * unit;
+            return DialogBounds(height, AddButtonRect(panel).yMin - 10 * unit);
+        }
+
+        private void DrawAddMenu()
+        {
+            var popup = AddMenuRect();
+            if (Event.current.type == EventType.MouseDown && !popup.Contains(Event.current.mousePosition))
             {
-                ShowAdd(AddPage.GitHub);
-                addAssets = null;
-                addReleases = null;
+                ShowAdd(AddPage.Closed);
+                Event.current.Use();
+                return;
             }
-            if (DrawNavigationCard(new Rect(x, y + 96, w, 42), "Browse Mods", 2))
+
+            float unit = AddMenuScale();
+            DrawModalSurface(popup, "Add Mod", 24 * unit);
+            float x = popup.x + AddMenuInset * unit;
+            float width = popup.width - 2 * AddMenuInset * unit;
+            Text(new Rect(x, popup.y + 17 * unit, width - 68 * unit, 59 * unit),
+                "Add Mod", Mathf.RoundToInt(30 * unit), Ink, true);
+            var close = new Rect(popup.xMax - 61 * unit, popup.y + 24 * unit, 46 * unit, 45 * unit);
+            bool closeHover = close.Contains(Event.current.mousePosition);
+            Icon(addMenuClose, new Rect(close.center.x - 11 * unit, close.center.y - 11 * unit, 22 * unit, 22 * unit),
+                closeHover ? Green : Muted);
+            if (Click(close, "Close")) { ShowAdd(AddPage.Closed); return; }
+
+            Rounded(new Rect(x, popup.y + 97 * unit, width, 2 * unit), new Color32(68, 68, 68, 255), radius: 0);
+            float top = popup.y + AddMenuCardsTop * unit;
+            for (int i = 0; i < AddMenuLabels.Length; i++)
             {
-                catalogSearch = "";
-                catalogScroll = Vector2.zero;
-                ShowAdd(AddPage.Catalog);
-                LoadCatalog();
-            }
-            if (DrawNavigationCard(new Rect(x, y + 144, w, 42), "Restore Uninstalled Mods", 3))
-            {
-                ShowAdd(AddPage.Removed);
-                LoadRemoved();
-            }
-            var view = new Rect(x, y + 199, w, AddRect().yMax - y - 259);
-            addScroll = BeginManagerScroll(view, addScroll, new Rect(0, 0, w - 16, newInstalls.Count * 38));
-            try
-            {
-                for (int i = 0; i < newInstalls.Count; i++)
+                var card = new Rect(x, top + i * (AddMenuCardHeight + AddMenuCardGap) * unit, width, AddMenuCardHeight * unit);
+                if (!DrawNavigationCard(card, AddMenuLabels[i], i, unit)) continue;
+                switch (i)
                 {
-                    var queued = newInstalls[i];
-                    Text(new Rect(0, i * 38, w - 435, 36), queued.Identity.Name, 17, Ink);
-                    PendingText(new Rect(w - 415, i * 38, 312, 36), queued.Origin == "Local backup" ? "Restore" : "Install");
-                    if (CancelButton(new Rect(w - 95, i * 38, 72, 36)))
-                    {
-                        CancelInstall(queued);
+                    case 0: ReadFileForInstall(); break;
+                    case 1:
+                        ShowAdd(AddPage.GitHub);
+                        addAssets = null;
+                        addReleases = null;
                         break;
-                    }
+                    case 2:
+                        catalogSearch = "";
+                        catalogScroll = Vector2.zero;
+                        ShowAdd(AddPage.Catalog);
+                        LoadCatalog();
+                        break;
+                    case 3:
+                        ShowAdd(AddPage.Removed);
+                        LoadRemoved();
+                        break;
                 }
+                return;
             }
-            finally { GUI.EndScrollView(); }
+            if (addBusy || !string.IsNullOrWhiteSpace(addMessage))
+                DrawMessage(new Rect(x, popup.yMax - 62 * unit, width, 42 * unit),
+                    addBusy ? "Preparing package..." : addMessage, addBusy ? Muted : Pending);
         }
 
         private void DrawGitHub(float x, float y, float w, float bottom)
@@ -218,7 +257,7 @@ namespace TldModManager
             y += 48;
             if (addReleases == null) return;
             var viewport = new Rect(x, y, w, Mathf.Max(1, bottom - y));
-            addScroll = BeginManagerScroll(viewport, addScroll, new Rect(0, 0, w - 17, addReleases.Count * 43));
+            addScroll = GUI.BeginScrollView(viewport, addScroll, new Rect(0, 0, w - 17, addReleases.Count * 43));
             try
             {
                 for (int i = 0; i < addReleases.Count; i++)
@@ -255,7 +294,7 @@ namespace TldModManager
                 rowHeights[i] = Mathf.Max(33, nameStyle.CalcHeight(new GUIContent(results[i].Name), nameWidth)) + 78;
                 listHeight += rowHeights[i];
             }
-            catalogScroll = BeginManagerScroll(viewport, catalogScroll, new Rect(0, 0, w - 16, listHeight));
+            catalogScroll = GUI.BeginScrollView(viewport, catalogScroll, new Rect(0, 0, w - 16, listHeight));
             try
             {
                 float top = 0;
@@ -269,18 +308,24 @@ namespace TldModManager
                     var local = rows.Find(row => MatchesCatalog(row, entry));
                     bool pending = local?.State == ModState.PendingRestart;
                     bool installed = local != null && !pending;
-                    string status = CompatibilityFor(entry, ReleaseChecks.Parse(entry.Version));
+                    string status = entry.Status ?? "Unknown";
                     string unavailable = CatalogUnavailableReason(entry);
+                    if (status == "Unknown" && entry.CatalogError != null) unavailable = entry.CatalogError;
+                    string displayName = entry.CatalogError != null ? "Community catalog unavailable" : entry.Name;
                     string action = pending ? PendingLabel("Install") : installed ? "Installed" :
                         entry.Blocked ? "Not Working" : unavailable != null ? "Unavailable" : "Install";
+                    if (status == "Unknown" && entry.CatalogError != null && !installed && !pending) action = "Unavailable";
                     Color actionColor = pending ? Pending : installed ? Green : entry.Blocked ? ErrorColor :
                         unavailable != null ? Muted : Green;
                     nameStyle.normal.textColor = Ink;
-                    GUI.Label(new Rect(0, rowY, CatalogNameWidth(entry, w), labelHeight), entry.Name, nameStyle);
-                    Text(new Rect(0, rowY + labelHeight, w - 20, 25), $"{entry.Author}  |  v{entry.Version}  |  {status}", 16, CompatibilityColor(status));
-                    string tested = string.IsNullOrEmpty(entry.Game) ? "No recorded game version" : "Tested: TLD " + entry.Game + " / ML " + entry.Loader;
+                    GUI.Label(new Rect(0, rowY, CatalogNameWidth(entry, w), labelHeight), displayName, nameStyle);
+                    string compatibility = CatalogCompatibility.Display(status, ReleaseChecks.GameVersion);
+                    Text(new Rect(0, rowY + labelHeight, w - 20, 25), $"{entry.Author}  |  v{entry.Version}  |  {compatibility}", 16, CompatibilityColor(status));
+                    string tested = entry.CatalogError ?? (string.IsNullOrEmpty(entry.Game) && string.IsNullOrEmpty(entry.Loader)
+                        ? "Last tested version not listed"
+                        : $"Last tested: TLD {PresentCatalogVersion(entry.Game)} / ML {PresentCatalogVersion(entry.Loader)}");
                     Text(new Rect(0, rowY + labelHeight + 25, w - 20, 25), tested, 16, Muted);
-                    Text(new Rect(0, rowY + labelHeight + 50, w - 20, 25), "Dependencies: " +
+                    Text(new Rect(0, rowY + labelHeight + 50, w - 20, 25), entry.CatalogError != null ? "" : "Dependencies: " +
                         (entry.Dependencies.Length == 0 ? "None listed" : string.Join(", ", entry.Dependencies)), 16, Muted);
                     float actionWidth = LabelStyle(18, false, TextAnchor.MiddleCenter).CalcSize(new GUIContent(action)).x + 26;
                     var actionArea = new Rect(w - 22 - actionWidth, rowY, actionWidth, 33);
@@ -303,9 +348,9 @@ namespace TldModManager
         private float CatalogNameWidth(ReleaseChecks.Entry entry, float width)
         {
             var local = rows.Find(row => MatchesCatalog(row, entry));
-            string action = local?.State == ModState.PendingRestart ? PendingLabel("Install") :
+            string action = entry.CatalogError != null ? "Unavailable" : local?.State == ModState.PendingRestart ? PendingLabel("Install") :
                 local != null ? "Installed" : entry.Blocked ? "Not Working" :
-                CatalogUnavailableReason(entry) != null ? "Unavailable" : "Install";
+                CatalogUnavailableReason(entry) != null || (entry.Status == "Unknown" && entry.CatalogError != null) ? "Unavailable" : "Install";
             return Mathf.Max(80, width - 60 -
                 LabelStyle(18, false, TextAnchor.MiddleCenter).CalcSize(new GUIContent(action)).x);
         }
@@ -319,7 +364,7 @@ namespace TldModManager
             var available = removedPackages.FindAll(item => !rows.Exists(row => SameName(row.File, item.File) || SameName(row.Name, item.Name)));
             if (available.Count == 0) Text(new Rect(x, y, w, 38), "No uninstalled mods with local backups.", 19, Muted);
             var viewport = new Rect(x, y, w, Mathf.Max(1, bottom - y));
-            addScroll = BeginManagerScroll(viewport, addScroll, new Rect(0, 0, w - 16, available.Count * 65));
+            addScroll = GUI.BeginScrollView(viewport, addScroll, new Rect(0, 0, w - 16, available.Count * 65));
             try
             {
                 for (int i = 0; i < available.Count; i++)
@@ -423,13 +468,14 @@ namespace TldModManager
                 details.Add(new DialogRow(item.Name, IsEnabled(item) ? "Will be disabled" : "Already disabled",
                     IsEnabled(item) ? Pending : Muted, Divider: true));
             DrawDialog("Review Uninstallation", details,
-                new[] { new DialogNotice("A verified backup, settings and repository link are retained.", Pending),
+                new[] { new DialogNotice("A verified backup, settings and repository link are retained.", Green),
                     new DialogNotice("Restart required to apply changes.", Pending) },
                 ref addScroll, "Confirm Uninstallation", true, () => ShowAdd(AddPage.Closed),
                 () =>
                 {
                     removalDependents[row] = new HashSet<ModRow>(dependents.FindAll(IsEnabled));
                     removals.Add(row);
+                    history = null;
                     RefreshInventory();
                     ShowAdd(AddPage.Closed);
                 });

@@ -44,6 +44,7 @@ namespace TldModManager
         private void RecordSource(ReleaseChecks.Result result)
         {
             var row = result.Row;
+            if (result.Repository != null && ReleaseChecks.IsDisconnected(row)) return;
             if (result.Error != null)
             {
                 sourceErrors[row] = result.Error;
@@ -121,8 +122,9 @@ namespace TldModManager
 
             if (Control(edit, linked ? "Edit Repository" : "Connect Repository", Green, connections == 0, selected: true))
             {
-                var settings = displayedOptions;
+                var settings = linked ? displayedOptions : ReleaseChecks.RememberedOptions(row);
                 connectionInput = settings.Repository == null ? "" : "https://github.com/" + settings.Repository;
+                if (settings.AliasTag != null) connectionInput += "/releases/tag/" + Uri.EscapeDataString(settings.AliasTag);
                 assetInput = settings.Asset;
                 prefixInput = settings.TagPrefix;
                 prereleaseInput = settings.Prereleases;
@@ -132,8 +134,11 @@ namespace TldModManager
             if (linked)
             {
 
-                if (Control(disconnect, "Disconnect", Muted, connections == 0 && releaseCheck == null, selected: true))
-                    Disconnect(row);
+                if (Control(disconnect, "Disconnect", RemoveColor, connections == 0 && !Busy(row), selected: true))
+                {
+                    disconnectReview = row;
+                    disconnectScroll = Vector2.zero;
+                }
             }
             if (!editing)
             {
@@ -230,15 +235,39 @@ namespace TldModManager
             });
         }
 
+        private ModRow disconnectReview;
+        private Vector2 disconnectScroll;
+
+        private void DrawDisconnectReview()
+        {
+            var row = disconnectReview;
+            if (row == null) return;
+            var details = new List<DialogRow>
+            {
+                new(row.Name, Heading: true),
+                new("Repository", displayedOptions.Repository),
+                new("GitHub updates and Reinstall will be unavailable until a repository is connected."),
+                new("Local backups and Update from File remain available.")
+            };
+            DrawDialog("Confirm Disconnect", details, System.Array.Empty<DialogNotice>(), ref disconnectScroll,
+                "Confirm Disconnect", true, () => disconnectReview = null, () =>
+                {
+                    disconnectReview = null;
+                    Disconnect(row);
+                });
+        }
+
         private void Disconnect(ModRow row)
         {
             try
             {
-                ReleaseChecks.Disconnect(row);
+                ReleaseChecks.Disconnect(row, displayedOptions);
                 displayedOptions = ReleaseChecks.Options(row);
                 sources.Remove(row);
                 sourceErrors.Remove(row);
-                RequestSourceRefresh();
+                if (attempts.TryGetValue(row, out var prior) && prior.Url != null) attempts.Remove(row);
+                reinstallMessages.Remove(row);
+                historyVersions = null;
                 releases.Remove(row);
                 editing = false;
                 LoadHistory(row);
@@ -477,7 +506,7 @@ namespace TldModManager
             updateReviewLines.Add(asset.CatalogCompatible ? "Compatibility: Working" : "Compatibility: unconfirmed");
             updateReviewLines.Add("Restart required to apply changes.");
             activationScroll = Vector2.zero;
-            history = null;
+
         }
 
         private void RetryTransfer(ModRow row)

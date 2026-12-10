@@ -11,6 +11,13 @@ namespace TldModManager
 
         private string installErrorName, installErrorMessage;
         private Vector2 errorDialogScroll;
+        private Texture2D warningIcon, shieldIcon, errorIcon, navigationBackIcon;
+        private readonly Dictionary<string, (int Frame, float Started)> dialogAnimations = new();
+        private Rect dialogParent;
+
+        private bool IsReviewPage => addPage is AddPage.Review or AddPage.Uninstall;
+        private bool ModalOpen => history != null || addPage != AddPage.Closed || activationProposal != null || updateReview.Count > 0 ||
+            transferReview != null || disconnectReview != null || failedDetails != null || installErrorMessage != null;
 
         private void ClearInstallError()
         {
@@ -60,11 +67,12 @@ namespace TldModManager
             DrawDialog(title, rows, warnings.ToArray(), ref scroll, "Close", true, null, close);
         }
 
-        private Rect DialogBounds(float height)
+        private Rect DialogBounds(float height, float? bottom = null)
         {
-            var panel = Logical(PanelRect);
+            var panel = dialogParent.width > 0 ? dialogParent : Logical(PanelRect);
             height = Mathf.Min(height, Screen.height / Scale - 30);
-            return new Rect(panel.x, Mathf.Clamp(panel.y, 15, Screen.height / Scale - height - 15), panel.width, height);
+            float top = bottom.HasValue ? bottom.Value - height : panel.center.y - height / 2;
+            return new Rect(panel.x + 19, Mathf.Clamp(top, 15, Screen.height / Scale - height - 15), panel.width - 38, height);
         }
 
         private float DialogRowsHeight(List<DialogRow> rows, float width)
@@ -83,19 +91,36 @@ namespace TldModManager
             return Mathf.Max(row.Heading ? 34 : 28, result + 10);
         }
 
+        private void DrawModalSurface(Rect popup, string title, float radius)
+        {
+            int frameNumber = Time.frameCount;
+            if (!dialogAnimations.TryGetValue(title, out var animation) || frameNumber - animation.Frame > 1)
+                animation = (frameNumber, Time.unscaledTime);
+            dialogAnimations[title] = (frameNumber, animation.Started);
+            float glow = 1 - Mathf.Clamp01((Time.unscaledTime - animation.Started) / .38f);
+            for (int layer = 4; layer >= 1; layer--)
+            {
+                float spread = layer * 3;
+                Rounded(new Rect(popup.x - spread, popup.y - spread + 5,
+                    popup.width + 2 * spread, popup.height + 2 * spread), new Color(0, 0, 0, .08f), radius: radius + spread);
+            }
+            Color frame = Color.Lerp(new Color32(126, 126, 126, 255), new Color32(185, 185, 185, 255), glow);
+            Rounded(popup, new Color32(32, 32, 32, 255), frame, radius);
+        }
+
         private void DrawDialog(string title, List<DialogRow> rows, DialogNotice[] notices,
             ref Vector2 scrollPosition, string confirm, bool destructive, System.Action cancel, System.Action apply)
         {
-            float contentWidth = Logical(PanelRect).width - 70;
+            float contentWidth = DialogBounds(0).width - 70;
             float contentHeight = DialogRowsHeight(rows, contentWidth);
             float footer = 75 + notices.Length * 42;
             var popup = DialogBounds(75 + contentHeight + footer);
-            Rounded(popup, Surface, Border, 22);
+            DrawModalSurface(popup, title, 17);
             float x = popup.x + 24, width = popup.width - 48;
             Text(new Rect(x, popup.y + 10, width, 50), title, 26, Ink, true);
             Rule(x, popup.y + 62, width);
             var view = new Rect(x, popup.y + 70, width, Mathf.Max(1, popup.height - 70 - footer));
-            scrollPosition = BeginManagerScroll(view, scrollPosition, new Rect(0, 0, width - 18, contentHeight));
+            scrollPosition = GUI.BeginScrollView(view, scrollPosition, new Rect(0, 0, width - 18, contentHeight));
             try
             {
                 float y = 0;
@@ -103,7 +128,10 @@ namespace TldModManager
                 {
                     float height = DialogRowHeight(row, contentWidth);
                     float left = row.Value == null ? contentWidth : contentWidth * .48f;
-                    DialogText(new Rect(0, y, left, height), row.Label, row.Heading ? 21 : 17,
+                    bool error = row.Value == null && row.Tint == ErrorColor;
+                    float labelInset = error ? 24 : 0;
+                    if (error) Icon(errorIcon, new Rect(0, y + (height - 18) / 2, 18, 18), ErrorColor);
+                    DialogText(new Rect(labelInset, y, left - labelInset, height), row.Label, row.Heading ? 21 : 17,
                         row.Value == null ? row.Tint ?? Ink : Muted, row.Heading, TextAnchor.MiddleLeft);
                     if (row.Value != null)
                         DialogText(new Rect(contentWidth * .50f, y, contentWidth * .50f, height),
@@ -117,7 +145,8 @@ namespace TldModManager
             foreach (var notice in notices)
             {
                 Rule(x, noticeY, width);
-                DrawAlertGlyph(x + 2, noticeY + 13, notice.Color);
+                var icon = notice.Color == Green ? shieldIcon : notice.Color == ErrorColor ? errorIcon : warningIcon;
+                Icon(icon, new Rect(x + 2, noticeY + 11, 18, 18), notice.Color);
                 DialogText(new Rect(x + 26, noticeY + 1, width - 28, 39), notice.Text, 16,
                     notice.Color, false, TextAnchor.MiddleLeft);
                 noticeY += 42;
@@ -141,25 +170,5 @@ namespace TldModManager
             GUI.Label(area, value, style);
         }
 
-        private static void DrawAlertGlyph(float x, float y, Color color)
-        {
-            Stroke(x, y + 14, x + 8, y, color);
-            Stroke(x + 8, y, x + 16, y + 14, color);
-            Stroke(x, y + 14, x + 16, y + 14, color);
-            Stroke(x + 8, y + 5, x + 8, y + 8, color);
-            Rounded(new Rect(x + 7, y + 10, 2, 2), color, radius: 1);
-        }
-
-        private static void Stroke(float x, float y, float endX, float endY, Color color)
-        {
-            var matrix = GUI.matrix;
-            try
-            {
-                float dx = endX - x, dy = endY - y;
-                GUIUtility.RotateAroundPivot(Mathf.Atan2(dy, dx) * Mathf.Rad2Deg, new Vector2(x, y));
-                Rounded(new Rect(x, y, Mathf.Sqrt(dx * dx + dy * dy), 1.6f), color, radius: 0);
-            }
-            finally { GUI.matrix = matrix; }
-        }
     }
 }

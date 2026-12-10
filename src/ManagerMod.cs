@@ -7,7 +7,7 @@ using MelonLoader;
 using UnityEngine;
 
 [assembly: MelonPriority(-100)]
-[assembly: MelonInfo(typeof(TldModManager.ManagerMod), "TLD Mod Manager", "0.9.0", "gizlikodlar")]
+[assembly: MelonInfo(typeof(TldModManager.ManagerMod), "TLD Mod Manager", "1.0.0", "gizlikodlar")]
 [assembly: MelonGame("Hinterland", "TheLongDark")]
 
 namespace TldModManager
@@ -95,7 +95,7 @@ namespace TldModManager
         public override void OnUpdate()
         {
             visible = MainMenuAvailable();
-            if (!visible) { ClearUpdateReview(); activationProposal = null; open = false; progress = 0; history = null; if (addPage != AddPage.Closed) ShowAdd(AddPage.Closed); }
+            if (!visible) { disconnectReview = null; ClearUpdateReview(); activationProposal = null; open = false; progress = 0; history = null; if (addPage != AddPage.Closed) ShowAdd(AddPage.Closed); }
             UpdateAutomaticRefresh();
             CompleteReleaseCheck();
             CompleteOperations();
@@ -104,6 +104,7 @@ namespace TldModManager
             {
                 if (installErrorMessage != null) ClearInstallError();
                 else if (failedDetails != null) failedDetails = null;
+                else if (disconnectReview != null) disconnectReview = null;
                 else if ((updateReview.Count > 0 || transferReview != null)) ClearUpdateReview();
                 else if (activationProposal != null) activationProposal = null;
                 else if (addPage != AddPage.Closed) ShowAdd(AddPage.Closed);
@@ -196,7 +197,7 @@ namespace TldModManager
         {
             if (open == value) return;
             open = value;
-            if (!value) { ClearUpdateReview(); activationProposal = null; history = null; if (addPage != AddPage.Closed) ShowAdd(AddPage.Closed); return; }
+            if (!value) { disconnectReview = null; ClearUpdateReview(); activationProposal = null; history = null; if (addPage != AddPage.Closed) ShowAdd(AddPage.Closed); return; }
             history = null;
             scroll = Vector2.zero;
             LoggerInstance.Msg($"Opened overlay with {rows.Count - newInstalls.Count} installed entries.");
@@ -216,6 +217,12 @@ namespace TldModManager
             if (mediumFont) UnityEngine.Object.Destroy(mediumFont);
             if (semiboldFont) UnityEngine.Object.Destroy(semiboldFont);
             if (settingsIcon) UnityEngine.Object.Destroy(settingsIcon);
+            if (addMenuIcons != null)
+                foreach (var icon in addMenuIcons) UnityEngine.Object.Destroy(icon);
+            if (addMenuChevron) UnityEngine.Object.Destroy(addMenuChevron);
+            if (addMenuClose) UnityEngine.Object.Destroy(addMenuClose);
+            foreach (var icon in new[] { warningIcon, shieldIcon, errorIcon, navigationBackIcon })
+                if (icon) UnityEngine.Object.Destroy(icon);
             if (scrollTrack != null) UnityEngine.Object.Destroy(scrollTrack.normal.background);
             if (scrollThumb != null) UnityEngine.Object.Destroy(scrollThumb.normal.background);
         }
@@ -237,9 +244,9 @@ namespace TldModManager
                 GUI.depth = -500;
                 GUI.matrix = Matrix4x4.Scale(new Vector3(Scale, Scale, 1));
                 var launcher = Logical(LauncherRect);
-                if (Event.current.type == EventType.MouseDown && DismissOutsideClick(Event.current.mousePosition))
+                if (!ModalOpen && Event.current.type == EventType.MouseDown && DismissOutsideClick(Event.current.mousePosition))
                     Event.current.Use();
-                bool hover = launcher.Contains(Event.current.mousePosition);
+                bool hover = !ModalOpen && launcher.Contains(Event.current.mousePosition);
                 float z = LauncherScale;
                 Rounded(launcher, open || hover ? ChipColor : Surface, radius: 19 * z);
                 Icon(stackIcon, new Rect(launcher.x + 21 * z, launcher.y + 27 * z, 22 * z, 22 * z), Muted);
@@ -253,7 +260,7 @@ namespace TldModManager
                     Text(badge, updates > 0 || allChecked ? updates.ToString() : "\u2013", 26,
                         updates > 0 ? Pending : allChecked ? Green : Muted, alignment: TextAnchor.MiddleRight);
                 }
-                if (Click(launcher, "Open installed mods")) SetOpen(!open);
+                if (!ModalOpen && Click(launcher, "Open installed mods")) SetOpen(!open);
 
                 if (progress <= 0) return;
                 float rowWidth = ReferenceWidth * WidthFactor - 2 * Inset;
@@ -261,15 +268,7 @@ namespace TldModManager
                 panelHeight = PanelChrome + Mathf.Max(40, contentHeight);
                 var panel = Logical(PanelRect);
                 var reveal = Logical(RevealedPanel());
-                if (history != null && !launcher.Contains(Event.current.mousePosition)) HandleHistoryDismissal();
-                GUI.BeginGroup(reveal);
-                try { DrawPanel(new Rect(0, 0, panel.width, panel.height), contentHeight); }
-                finally { GUI.EndGroup(); }
-                if (history != null) DrawHistory(history);
-                if (addPage != AddPage.Closed && installErrorMessage == null) DrawAdd();
-                if (activationProposal != null || (updateReview.Count > 0 || transferReview != null)) DrawActivationConfirmation();
-                if (failedDetails != null) DrawFailedDetails();
-                if (installErrorMessage != null) DrawErrorDialog("Installation blocked", installErrorName, installErrorMessage, ref errorDialogScroll, ClearInstallError);
+                DrawLayers(panel, reveal, contentHeight);
                 if (!string.IsNullOrEmpty(hoverExplanation) && Event.current.type == EventType.Repaint)
                 {
                     var pointer = Event.current.mousePosition;
@@ -284,6 +283,100 @@ namespace TldModManager
                 }
             }
             finally { GUI.matrix = matrix; GUI.depth = depth; GUI.color = color; }
+        }
+
+        private void DrawLayers(Rect panel, Rect reveal, float contentHeight)
+        {
+            var fullScreen = new Rect(0, 0, Screen.width / Scale, Screen.height / Scale);
+            var layers = new System.Collections.Generic.List<(Rect Bounds, System.Action Draw)>();
+            dialogParent = default;
+            if (history != null)
+            {
+                var row = history;
+                layers.Add((HistoryRect(), () => DrawHistory(row)));
+                dialogParent = HistoryRect();
+            }
+
+            var page = addPage;
+            var origin = page == AddPage.Review ? reviewReturn : page;
+            if (origin is AddPage.Catalog or AddPage.GitHub or AddPage.Removed)
+            {
+                Rect menuBounds = AddMenuRect();
+                layers.Add((menuBounds, () =>
+                {
+                    addPage = AddPage.Menu;
+                    try { DrawAdd(); }
+                    finally { addPage = page; }
+                }));
+                dialogParent = menuBounds;
+            }
+            if (IsReviewPage)
+            {
+                if (page == AddPage.Review && reviewReturn != AddPage.Closed)
+                {
+                    var previous = reviewReturn;
+                    addPage = previous;
+                    Rect previousBounds = AddRect();
+                    addPage = page;
+                    layers.Add((previousBounds, () =>
+                    {
+                        addPage = previous;
+                        Vector2 savedScroll = addScroll;
+                        try { DrawAdd(); }
+                        finally { addPage = page; addScroll = savedScroll; }
+                    }));
+                    dialogParent = previousBounds;
+                }
+                layers.Add((default, DrawAdd));
+            }
+            else if (page != AddPage.Closed)
+            {
+                Rect bounds = AddRect();
+                layers.Add((bounds, DrawAdd));
+            }
+            if (activationProposal != null || updateReview.Count > 0 || transferReview != null)
+                layers.Add((default, DrawActivationConfirmation));
+            if (disconnectReview != null) layers.Add((default, DrawDisconnectReview));
+            if (failedDetails != null) layers.Add((default, DrawFailedDetails));
+            if (installErrorMessage != null)
+                layers.Add((default, () => DrawErrorDialog("Installation blocked", installErrorName, installErrorMessage,
+                    ref errorDialogScroll, ClearInstallError)));
+
+            DrawLayer(layers.Count > 0, () =>
+            {
+                GUI.BeginGroup(reveal);
+                try { DrawPanel(new Rect(0, 0, panel.width, panel.height), contentHeight); }
+                finally { GUI.EndGroup(); }
+            });
+            dialogParent = default;
+            try
+            {
+                for (int i = 0; i < layers.Count; i++)
+                {
+                    hoverExplanation = null;
+                    Rect shade = i == 0 ? fullScreen : layers[i - 1].Bounds;
+                    if (shade.width > 0) Rounded(shade, new Color(0, 0, 0, .60f), radius: i == 0 ? 0 : 17);
+                    var layer = layers[i];
+                    DrawLayer(i < layers.Count - 1, layer.Draw);
+                    if (layer.Bounds.width > 0) dialogParent = layer.Bounds;
+                }
+            }
+            finally { dialogParent = default; }
+
+            var evt = Event.current;
+            if (layers.Count > 0 && (evt.isMouse || evt.isKey || evt.type == EventType.ScrollWheel)) evt.Use();
+        }
+
+        private static void DrawLayer(bool blocked, System.Action draw)
+        {
+            if (!blocked) { draw(); return; }
+            var evt = Event.current;
+            EventType type = evt.type;
+            Vector2 mouse = evt.mousePosition;
+            if (evt.isMouse || evt.isKey || type == EventType.ScrollWheel) evt.type = EventType.Ignore;
+            evt.mousePosition = new Vector2(-10000, -10000);
+            try { draw(); }
+            finally { evt.type = type; evt.mousePosition = mouse; }
         }
 
         private void DrawFailedDetails()
@@ -305,16 +398,27 @@ namespace TldModManager
 
             float rowRight = list.width;
             float nameWidth = rowRight - RowReserve;
-            if (contentHeight > list.height) rowRight -= 15;
-            Vector2 position = BeginManagerScroll(list, scroll, new Rect(0, 0, list.width - 17, contentHeight));
-            if (MainControlsEnabled) scroll = position;
+            if (contentHeight > list.height)
+            {
+                float max = contentHeight - list.height;
+                if (MainControlsEnabled && Event.current.type == EventType.ScrollWheel && list.Contains(Event.current.mousePosition))
+                {
+                    scroll.y = Mathf.Clamp(scroll.y + Event.current.delta.y * 48, 0, max);
+                    Event.current.Use();
+                }
+                if (MainControlsEnabled) scroll.y = GUI.VerticalSlider(new Rect(w - 16, list.y + 3, 6, list.height - 6),
+                    Mathf.Clamp(scroll.y, 0, max), 0, max, scrollTrack, scrollThumb);
+            }
+            else scroll.y = 0;
+
+            GUI.BeginGroup(list);
             try
             {
-                float y = 0;
+                float y = -scroll.y;
                 foreach (var row in rows)
                 {
                     float height = RowHeight(row, nameWidth);
-                    if (y + height >= scroll.y && y < scroll.y + list.height)
+                    if (y + height >= 0 && y < list.height)
                     {
                         if (row != rows[rows.Count - 1]) Rule(0, y + height - 1, list.width);
                         float rowCenter = y + height / 2;
@@ -331,7 +435,7 @@ namespace TldModManager
                         if (gearHover) Rounded(new Rect(gear.x - 3, gear.y - 3, 20, 20), ChipColor, radius: 4);
                         Icon(settingsIcon, gear, gearHover ? Ink : Muted);
                         if (row.State != ModState.PendingRestart && MainControlsEnabled && Click(version, "Manage Mod"))
-                            OpenHistory(row, Logical(RevealedPanel()).position + new Vector2(list.x, list.y + baseline - scroll.y + 28));
+                            OpenHistory(row, Logical(RevealedPanel()).position + new Vector2(list.x, list.y + baseline + 28));
                         var (status, color) = ReleaseTone(release?.Status ?? ReleaseStatus.Unknown);
                         if (release == null && (sources.ContainsKey(row) || sourceErrors.ContainsKey(row))) status = "Unknown";
                         if (row.State == ModState.PendingRestart) status = "Awaiting installation";
@@ -344,7 +448,7 @@ namespace TldModManager
                     y += height;
                 }
             }
-            finally { GUI.EndScrollView(); }
+            finally { GUI.EndGroup(); }
 
             Rule(Inset, list.yMax, w - 2 * Inset);
             int updates = AvailableUpdateCount();
@@ -354,7 +458,7 @@ namespace TldModManager
                 updates == 0 && releases.Count < rows.Count ? $"{installedCount} installed · {releases.Count} checked" :
                 $"{installedCount} installed · {updates} {(updates == 1 ? "update" : "updates")} available";
             Text(new Rect(Inset, h - 119, w - 2 * Inset - 214, 38), summary, 20, Muted);
-            var add = new Rect(w - Inset - 205, h - 125, 161, 42);
+            var add = AddButtonRect(panel);
             if (Control(add, "+ Add Mod", Green, MainControlsEnabled, size: 22, hoverColor: Green)) ShowAdd(AddPage.Menu);
             var refresh = new Rect(w - Inset - 22, h - 115, 22, 22);
             Icon(refreshIcon, refresh, Muted);
@@ -546,9 +650,34 @@ namespace TldModManager
             historyVersions = null;
         }
 
+        private const float HistoryRowHeight = 42;
+        private const float HistoryChrome = 73;
+
+        private VersionItem[] HistoryItems(ModRow row) =>
+            CanManage(row) && historyVersions != null ? historyVersions :
+            releases.TryGetValue(row, out var info) && info.Versions.Length > 0 ? info.Versions :
+            new[] { new VersionItem(row.Version, "", true, false) };
+
+        private float HistoryFooterHeight(ModRow row) => !IsManager(row) && CanManage(row) ? 60 : 12;
+
+        private float HistoryContentHeight(ModRow row, int versionCount)
+        {
+            float details = measuredHistory == row ? measuredDetailsHeight : 680 + 24 * DetailDependencyCount(row);
+            float reinstall = reinstallMessages.ContainsKey(row) ? 48 : 0;
+            float manual = CanManage(row) ? (fileMessages.ContainsKey(row) ? 103 : 53) : 0;
+            return details + reinstall + manual + Mathf.Min(5, versionCount) * HistoryRowHeight;
+        }
+
         private Rect HistoryRect()
         {
-            return Logical(PanelRect);
+            var panel = Logical(PanelRect);
+            float screenHeight = Screen.height / Scale;
+            var row = history;
+            float desired = row == null ? panel.height - 56 :
+                HistoryChrome + HistoryContentHeight(row, HistoryItems(row).Length) + HistoryFooterHeight(row);
+            float height = Mathf.Min(desired, screenHeight * .90f);
+            float top = Mathf.Clamp(panel.center.y - height / 2, 8, screenHeight - height - 8);
+            return new Rect(panel.x + 19, top, panel.width - 38, height);
         }
 
         private bool DismissOutsideClick(Vector2 pointer)
@@ -569,32 +698,24 @@ namespace TldModManager
         private void DrawHistory(ModRow row)
         {
             var popup = HistoryRect();
-            Rounded(popup, Surface, Border, 22);
+            DrawModalSurface(popup, "Manage Mod", 17);
             Text(new Rect(popup.x + 26, popup.y + 8, popup.width - 90, 58), "Manage Mod", 28, Ink, true);
             if (CloseButton(popup)) { history = null; return; }
-            var versions = CanManage(row) && historyVersions != null ? historyVersions : releases.TryGetValue(row, out var info) && info.Versions.Length > 0
-                ? info.Versions : new[] { new VersionItem(row.Version, "", true, false) };
+            var versions = HistoryItems(row);
             PrepareConnection(row);
             bool canUpdate = CanManage(row);
-            bool canRemove = !IsManager(row) && (canUpdate || DllPackage.OwnedArchive(row) != null);
             bool hasFileMessage = fileMessages.TryGetValue(row, out string fileMessage);
-            float footer = canRemove ? (canUpdate ? 118 : 60) : canUpdate ? 65 : 12;
-            if (hasFileMessage) footer += 50;
-            var viewport = new Rect(popup.x + 20, popup.y + 67, popup.width - 40, Mathf.Max(1, popup.height - 73 - footer));
-            const float versionRowHeight = 42;
-            if (measuredHistory != row)
-            {
-                measuredHistory = row;
-                measuredDetailsHeight = 680 + (editing ? 225 : 0) + 24 * DetailDependencyCount(row);
-            }
-            float detailsHeight = measuredDetailsHeight;
-            if (reinstallMessages.ContainsKey(row)) detailsHeight += 48;
-            float versionHeight = Mathf.Min(5, versions.Length) * versionRowHeight;
-            historyScroll = BeginManagerScroll(viewport, historyScroll,
-                new Rect(0, 0, viewport.width - 16, detailsHeight + versionHeight), false, false);
+            float footer = HistoryFooterHeight(row);
+            var viewport = new Rect(popup.x + 20, popup.y + 67, popup.width - 40, Mathf.Max(1, popup.height - HistoryChrome - footer));
+            float contentHeight = HistoryContentHeight(row, versions.Length);
+            float versionHeight = Mathf.Min(5, versions.Length) * HistoryRowHeight;
+            historyScroll.y = Mathf.Clamp(historyScroll.y, 0, Mathf.Max(0, contentHeight - viewport.height));
+            historyScroll = GUI.BeginScrollView(viewport, historyScroll,
+                new Rect(0, 0, viewport.width - 16, contentHeight), false, false);
             try
             {
                 float versionStart = DrawModDetails(row, viewport.width);
+                measuredHistory = row;
                 measuredDetailsHeight = versionStart;
                 if (reinstallMessages.TryGetValue(row, out string reinstallMessage))
                 {
@@ -602,23 +723,23 @@ namespace TldModManager
                     versionStart += 48;
                 }
                 var versionView = new Rect(0, versionStart, viewport.width - 18, versionHeight);
-                versionScroll = BeginManagerScroll(versionView, versionScroll,
-                    new Rect(0, 0, versionView.width - 16, versions.Length * versionRowHeight), false, false);
+                versionScroll = GUI.BeginScrollView(versionView, versionScroll,
+                    new Rect(0, 0, versionView.width - 16, versions.Length * HistoryRowHeight), false, false);
                 try
                 {
                 for (int i = 0; i < versions.Length; i++)
                 {
                     var item = versions[i];
-                    float y = i * versionRowHeight;
+                    float y = i * HistoryRowHeight;
                     string marker = item.Installed ? "Currently installed" : item.Latest ? "Latest release" : "";
                     string source = string.IsNullOrEmpty(marker) ? item.Source :
                         string.IsNullOrEmpty(item.Source) ? marker : $"{marker} / {item.Source}";
                     float versionWidth = Mathf.Clamp(viewport.width * .18f, 100, 170);
-                    Text(new Rect(6, y, versionWidth - 12, versionRowHeight), $"v{item.Version}", 17, Ink);
-                    Text(new Rect(versionWidth, y, viewport.width - versionWidth - 224, versionRowHeight), source, 17, Muted);
+                    Text(new Rect(6, y, versionWidth - 12, HistoryRowHeight), $"v{item.Version}", 17, Ink);
+                    Text(new Rect(versionWidth, y, viewport.width - versionWidth - 224, HistoryRowHeight), source, 17, Muted);
                     if (item.Installed && CanManage(row) && displayedOptions.Repository != null)
                     {
-                        var reinstall = new Rect(viewport.width - 243, y + 4, 190, 34);
+                        var reinstall = HistoryActionRect(viewport.width, y + 4);
                         bool verified = ReinstallAsset(row).Digest != null;
                         if (Control(reinstall, "Reinstall from GitHub", Green,
                             verified && !Busy(row) && !staged.ContainsKey(row) && !removals.Contains(row), hoverColor: Green)) Reinstall(row);
@@ -636,34 +757,37 @@ namespace TldModManager
                             if (Control(restore, "Restore", Green))
                             {
                                 BeginTransfer(row, item.Version, true);
-                                if (Busy(row)) history = null;
+
                             }
                         }
                         else DisabledControl(restore, "Restore", 17);
                     }
-                    Rule(6, y + versionRowHeight - 1, viewport.width - 42);
+                    Rule(6, y + HistoryRowHeight - 1, viewport.width - 42);
                 }
                 }
                 finally { GUI.EndScrollView(); }
+                if (canUpdate)
+                {
+                    float y = versionStart + versionHeight + 8;
+                    Rule(6, y, viewport.width - 42);
+                    y += 9;
+                    Text(new Rect(6, y, viewport.width - 254, 34), "Manual update", 17, Muted);
+                    if (Control(HistoryActionRect(viewport.width, y), picking ? "Selecting..." : "Update from File", Ink,
+                        !picking && !removals.Contains(row) && !staged.ContainsKey(row) && !Busy(row)))
+                        BeginManual(row, null);
+                    if (hasFileMessage)
+                    {
+                        var resultArea = new Rect(6, y + 36, viewport.width - 42, 44);
+                        if (staged.ContainsKey(row)) PendingText(resultArea, "Update");
+                        else DrawMessage(resultArea, fileMessage, ErrorColor);
+                    }
+                }
             }
             finally { GUI.EndScrollView(); }
-            if (canUpdate)
-            {
-                float bottom = popup.yMax - (canRemove ? 112 : 60);
-                if (hasFileMessage)
-                {
-                    var resultArea = new Rect(popup.x + 26, bottom - 54, popup.width - 52, 44);
-                    if (staged.ContainsKey(row)) PendingText(resultArea, "Update");
-                    else DrawMessage(resultArea, fileMessage, ErrorColor);
-                }
-                Rule(popup.x + 26, bottom - 9, popup.width - 52);
-                var update = new Rect(popup.x + 26, bottom, popup.width - 52, 44);
-                if (Control(update, picking ? "Selecting..." : DllPackage.OwnedArchive(row) == null ? "Update from File" : "Update from ZIP", Ink,
-                    !picking && !removals.Contains(row) && !staged.ContainsKey(row) && !Busy(row), selected: true, size: 20))
-                    BeginManual(row, null);
-            }
             DrawRemove(row, popup);
         }
+
+        private static Rect HistoryActionRect(float width, float y) => new(width - 243, y, 190, 34);
 
         private float ContentHeight(float nameWidth)
         {
@@ -815,9 +939,16 @@ namespace TldModManager
             refreshIcon = LoadIcon("refresh-cw");
             lockIcon = LoadIcon("lock");
             settingsIcon = LoadIcon("settings");
+            addMenuIcons = new[] { LoadIcon("folder-open"), LoadIcon("github"), LoadIcon("search"), LoadIcon("archive-restore") };
+            addMenuChevron = LoadIcon("chevron-right");
+            addMenuClose = LoadIcon("x");
+            warningIcon = LoadIcon("dialog-warning");
+            shieldIcon = LoadIcon("dialog-shield");
+            errorIcon = LoadIcon("dialog-error");
+            navigationBackIcon = LoadIcon("arrow-left");
             scrollTrack = new GUIStyle(GUIStyle.none) { fixedWidth = 6 };
             scrollThumb = new GUIStyle(GUIStyle.none) { fixedWidth = 6, fixedHeight = 15 };
-            scrollTrack.normal.background = Solid(ChipColor);
+            scrollTrack.normal.background = Solid(Surface);
             scrollThumb.normal.background = Solid(new Color32(96, 96, 96, 255));
         }
 

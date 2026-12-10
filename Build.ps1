@@ -29,7 +29,7 @@ New-Item -ItemType Directory -Force -Path $output | Out-Null
 $referenceOptions = $refs | ForEach-Object { "/reference:$_" }
 $source = @(Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'src') -Filter '*.cs' | ForEach-Object FullName)
 $lucide = Join-Path $PSScriptRoot 'assets\lucide'
-$resources = @('menu', 'download', 'refresh-cw', 'lock', 'settings') | ForEach-Object {
+$resources = @('menu', 'download', 'refresh-cw', 'lock', 'settings', 'folder-open', 'github', 'search', 'archive-restore', 'chevron-right', 'x', 'arrow-left', 'dialog-warning', 'dialog-shield', 'dialog-error') | ForEach-Object {
     "/resource:$(Join-Path $lucide "$_.png"),Lucide.$_.png"
 }
 $resources += "/resource:$(Join-Path $lucide 'LICENSE'),Lucide.LICENSE"

@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Threading;
@@ -83,6 +83,7 @@ namespace TldModManager
         private void LoadCatalog()
         {
             catalog = null;
+            addMessage = "";
             AddWork(async token =>
             {
                 var list = await ReleaseChecks.ReadCatalog(token);
@@ -94,13 +95,28 @@ namespace TldModManager
                             (string.IsNullOrEmpty(item.File) ? item.Name : "")))
                         entries.Add(item);
                 entries.Sort((left, right) => StringComparer.OrdinalIgnoreCase.Compare(left.Name, right.Name));
-                return entries;
-            }, entries =>
+                if (list.Count == 1 && list[0].CatalogError != null)
+                {
+                    var unavailable = list[0];
+                    unavailableCatalog[CatalogKey(unavailable)] = unavailable.CatalogError;
+                    return (Display: new List<ReleaseChecks.Entry> { unavailable }, All: list);
+                }
+                return (Display: entries, All: list);
+            }, result =>
             {
-                catalog = entries;
+                catalog = result.Display;
                 unavailableCatalog.Clear();
-                if (entries.Count > 0) compatibilityEntries = entries;
-                if (entries.Count == 0) addMessage = "No catalog entries could be loaded.";
+                if (result.All.Count > 0) compatibilityEntries = result.All;
+                if (result.Display.Count == 0) addMessage = "No catalog entries could be loaded.";
+            }, onFailure: error =>
+            {
+                string message = FriendlyError(error);
+                catalog = new List<ReleaseChecks.Entry>
+                {
+                    new(null, "", "Community catalog unavailable", "", "", "", false, false, "", Array.Empty<string>(),
+                        false, "Unknown", CatalogError: message)
+                };
+                addMessage = message;
             });
         }
 
@@ -120,15 +136,19 @@ namespace TldModManager
         private string CatalogUnavailableReason(ReleaseChecks.Entry entry) =>
             unavailableCatalog.TryGetValue(CatalogKey(entry), out string reason) ? reason : CatalogUnavailable(entry);
 
+        private static string PresentCatalogVersion(string version) =>
+            string.IsNullOrWhiteSpace(version) ? "Unknown" : version.Trim();
+
         private static string CatalogUnavailable(ReleaseChecks.Entry entry) =>
+            entry.Blocked ? $"{entry.Name} is marked Not Working for The Long Dark {ReleaseChecks.GameVersion} in the community catalog." :
             entry.Repository == null ? "No GitHub release source is listed." :
             ReleaseChecks.Parse(entry.Version) == null ? "No verifiable release version is listed." :
-            entry.RequiresMultipleFiles ? "This release requires multiple files." : null;
+            entry.RequiresMultipleFiles ? "Catalog metadata lists multiple download files, but no single verified package archive is available." : null;
 
         private void PrepareCatalogInstall(ReleaseChecks.Entry entry)
         {
             var inventory = new List<ModRow>(rows);
-            var entries = new List<ReleaseChecks.Entry>(catalog ?? compatibilityEntries);
+            var entries = new List<ReleaseChecks.Entry>(compatibilityEntries);
             var planned = rows.FindAll(row => !PlannedEnabled(row) || removals.Contains(row));
             AddWork(token => PlanCatalogInstall(entry, inventory, entries, planned, token), AcceptInstallPlan, DiscardInstallPlan,
                 error =>
@@ -216,6 +236,7 @@ namespace TldModManager
                     throw new IOException("Required mod is failed or already pending in a separate plan: " + name);
                 if (local != null)
                 {
+                    EnsureCatalogAllowsInstall(entries, local.Name, local.File, local.Version, ReleaseChecks.Options(local).Repository);
                     if (disabled.Contains(local) && local.State != ModState.Disabled)
                         throw new IOException("Required mod has a pending disable or uninstall: " + name);
                     if (local.State == ModState.Enabled) plan.AlreadyInstalled.Add(local.Name);
@@ -253,6 +274,16 @@ namespace TldModManager
         private void QueueInstall()
         {
             var plan = draftPlan;
+            try
+            {
+                if (plan == null) EnsureCatalogAllowsInstall(draftInstall);
+                else EnsureCatalogAllowsPlan(plan);
+            }
+            catch (IOException error)
+            {
+                addMessage = error.Message;
+                return;
+            }
             if (plan != null)
             {
                 foreach (var dependency in plan.Enable)
@@ -284,7 +315,7 @@ namespace TldModManager
         private async Task<InstallDraft> StageCatalogPackage(ReleaseChecks.Entry entry, List<ModRow> inventory, CancellationToken token, bool planning = false)
         {
             string unavailable = CatalogUnavailable(entry);
-            if (unavailable != null || entry.Blocked) throw new IOException(unavailable ?? "This mod is incompatible with the current game.");
+            if (unavailable != null) throw new IOException(unavailable);
             var version = ReleaseChecks.Parse(entry.Version);
             string prefix = DllPackage.ReleasePrefix(entry.Tag, version);
             string expected = entry.File ?? "";
@@ -484,6 +515,13 @@ namespace TldModManager
         private void AcceptDraft(InstallDraft item)
         {
             if (item.Path == null) return;
+            try { EnsureCatalogAllowsInstall(item); }
+            catch (IOException error)
+            {
+                DiscardInstall(item);
+                addMessage = error.Message;
+                return;
+            }
             if (newInstalls.Exists(other => SameName(other.File, item.File) ||
                 SameName(other.Identity.Assembly, item.Identity.Assembly) || SameName(other.Identity.Name, item.Identity.Name)))
             {
@@ -521,6 +559,7 @@ namespace TldModManager
                     if (!collected.Add(plan)) continue;
                     try
                     {
+                        EnsureCatalogAllowsPlan(plan);
                         foreach (var row in plan.Enable)
                             if (removals.Contains(row) || staged.ContainsKey(row) || activation.ContainsKey(row))
                                 throw new IOException("A required mod has a conflicting pending change: " + row.Name);
@@ -543,6 +582,7 @@ namespace TldModManager
                 }
                 try
                 {
+                    EnsureCatalogAllowsInstall(item);
                     var identity = DllPackage.InspectInstall(item.Path, item.Identity.Version, rows);
                     if (Array.Exists(identity.RequiredMods, dependency => rows.Exists(row =>
                         (removals.Contains(row) || (activation.TryGetValue(row, out bool target) && !target)) &&
@@ -558,6 +598,35 @@ namespace TldModManager
                 }
             }
             DiscardInstall(draftInstall);
+        }
+
+        private static void EnsureCatalogAllowsInstall(List<ReleaseChecks.Entry> entries, string name, string file,
+            string version, string repository)
+        {
+            var candidate = ReleaseChecks.Parse(version);
+            if (candidate == null) return;
+            foreach (var entry in entries)
+            {
+                if (!entry.Blocked || ReleaseChecks.Parse(entry.Version) != candidate) continue;
+                bool sameName = !string.IsNullOrWhiteSpace(name) &&
+                    NormalizeCatalogName(name) == NormalizeCatalogName(entry.Name);
+                bool sameFile = !string.IsNullOrWhiteSpace(file) && SameName(file, entry.File);
+                if (repository == null ? !sameName || !sameFile :
+                    !SameName(repository, entry.Repository) || (!sameName && !sameFile)) continue;
+                throw new IOException($"{name} is marked Not Working for The Long Dark {ReleaseChecks.GameVersion} in the community catalog.");
+            }
+        }
+
+        private void EnsureCatalogAllowsInstall(InstallDraft item) =>
+            EnsureCatalogAllowsInstall(compatibilityEntries, item.Identity.Name, item.File, item.Identity.Version,
+                ReleaseChecks.Repository("https://github.com/" + item.Origin));
+
+        private void EnsureCatalogAllowsPlan(InstallPlan plan)
+        {
+            foreach (var member in plan.Items) EnsureCatalogAllowsInstall(member);
+            foreach (var row in plan.Enable)
+                EnsureCatalogAllowsInstall(compatibilityEntries, row.Name, row.File, row.Version,
+                    ReleaseChecks.Options(row).Repository);
         }
     }
 }
