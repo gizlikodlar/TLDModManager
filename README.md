@@ -105,12 +105,7 @@ See the [beta verification notes](TESTING.md) for completed checks and scenarios
 
 ### Recover Mod Manager after a failed self-update
 
-1. Close The Long Dark completely.
-2. Open the game's folder in Steam and check `UserData/TldModManager/Operations.log` for the backup created before the Mod Manager update.
-3. Keep a copy of the failed `Mods/TldModManager.dll`. Copy the verified backup to `Mods/TldModManager.dll` and check its SHA-256 against the hash in the backup filename.
-4. Open the game again. The source links, settings, and local history are stored separately in UserData.
-
-The manager can check its official GitHub release stream when the installed DLL has a verifiable match. Builds made locally may not match a published digest. An update requires the normal download confirmation and game exit.
+The development repository includes an [offline recovery guide and script](RECOVERY.md). Close the game and select a verified backup from your installation. Recovery retains the previous DLL and leaves settings and source links in UserData. The published beta does not bundle this script.
 
 ## Limitations and roadmap
 

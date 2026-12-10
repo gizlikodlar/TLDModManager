@@ -1,6 +1,6 @@
 # Update and recovery architecture
 
-The current implementation resolves single DLLs through ModLists or a local verified GitHub connection. Source verification uses the installed DLL hash and the selected release asset and channel. The source record is per installed DLL and stores its asset name, tag prefix, and pre-release choice. Disconnection suppresses catalog rediscovery until a new connection is verified. Local file operations do not require a source. The exit helper accepts operations for multiple independent DLLs, checks each precondition and backs up each original file. ZIP extraction, shared-file ownership, plugin management and manager self-update are future work.
+The current implementation resolves single DLLs through ModLists or a local verified GitHub connection. Source verification uses the installed DLL hash and the selected release asset and channel. The source record is per installed DLL and stores its asset name, tag prefix, and pre-release choice. Disconnection suppresses catalog rediscovery until a new connection is verified. Local file operations do not require a source. The exit helper accepts operations for multiple independent DLLs, checks each precondition and backs up each original file. Archive support is limited to layouts the validator can verify and own. Plugins and arbitrary shared-file layouts remain outside the supported scope.
 
 ## Update checks and approval
 
@@ -14,11 +14,15 @@ The current implementation resolves single DLLs through ModLists or a local veri
 - A separate helper waits for the exact game process to exit before changing files. Before replacing a package, store the current files and their hashes. Write an operation journal before applying the queue and keep the previous files until the complete transaction succeeds. On partial failure, restore the previous files before restarting. Mod enable/disable operations use the same journal and preserve the original paths.
 - The installed version opens a single anchored menu over the list without changing row geometry. Show verified GitHub releases and local backups newest first, label the installed and latest versions, and prefer a matching local backup for Restore. Download from the verified GitHub asset only when the local backup is absent. Show compatibility and dependency information before staging Restore. Provide a recovery command that reads the local journal and backups even if the game fails to open.
 
-## Manager and helper self-update
+## Manager updates and recovery
 
-- Treat the manager DLL as a protected package from its own verified repository once one is configured. Use the same explicit approvals, history, backup, rollback, and Update All rules as other packages.
-- Keep recovery callable outside the game. Store current and previous known-good manager and helper versions separately. A small independent bootstrap can select a verified helper version after the existing helper exits, allowing the running executable to stay untouched. The bootstrap must be able to select the previous helper and restore the manager DLL without loading either new binary.
-- Apply a manager and helper update as one transaction when their protocol changes. Keep the previous pair and journal until compatibility and startup checks succeed. A manual offline recovery option must remain available.
+The manager resolves its official GitHub repository and matches the installed DLL against a published digest. A matching beta can establish identity. Upgrade candidates from pre-releases are excluded. The exit helper validates staged data and replaces the DLL in place after shutdown, keeping the verified original. Local development builds may lack a published match. The historical Steam restart test used a local candidate, so the complete official GitHub upgrade still needs release validation.
+
+The helper is embedded in the DLL and runs independently after exit. It is not a separately updated executable. If the next launch fails, the [offline recovery script](RECOVERY.md) restores a selected local backup without loading the candidate. Startup failure is not automatically detected.
+
+## Game and loader boundaries
+
+The overlay depends on Unity IMGUI and TLD IL2CPP menu discovery, including menu fade, movie and loading state. Missing or incompatible menu calls can hide the overlay without disabling normal game menus. A rendering exception outside normal Unity GUI exit disables the overlay and logs the failure once for that session. Release handling and staged file operations are separate from drawing. Rebuild and verify menu discovery, input and rendering after TLD or MelonLoader updates. Catalog data and DLL runtime compatibility use separate checks.
 
 ## Row operation states
 

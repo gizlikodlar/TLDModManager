@@ -70,6 +70,7 @@ namespace TldModManager
         }
 
         private bool reportedMenuFailure;
+        private bool overlayFailed;
         private bool MainMenuAvailable()
         {
             try
@@ -94,7 +95,7 @@ namespace TldModManager
 
         public override void OnUpdate()
         {
-            visible = MainMenuAvailable();
+            visible = !overlayFailed && MainMenuAvailable();
             if (!visible) { disconnectReview = null; ClearUpdateReview(); activationProposal = null; open = false; progress = 0; history = null; if (addPage != AddPage.Closed) ShowAdd(AddPage.Closed); }
             UpdateAutomaticRefresh();
             CompleteReleaseCheck();
@@ -234,6 +235,21 @@ namespace TldModManager
         public override void OnGUI()
         {
             if (!visible || Scale <= 0) return;
+            try
+            {
+                DrawOverlay();
+            }
+            catch (Exception error) when (error.GetType().FullName != "UnityEngine.ExitGUIException" &&
+                !(error.Message?.StartsWith("UnityEngine.ExitGUIException", StringComparison.Ordinal) ?? false))
+            {
+                overlayFailed = true;
+                visible = false;
+                LoggerInstance.Error("Mod Manager overlay disabled for this session: " + error);
+            }
+        }
+
+        private void DrawOverlay()
+        {
             EnsureTextures();
             var matrix = GUI.matrix;
             int depth = GUI.depth;
