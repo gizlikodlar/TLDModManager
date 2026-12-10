@@ -8,7 +8,7 @@ namespace TldModManager
 {
     public sealed partial class ManagerMod
     {
-        private void AddWork<T>(Func<CancellationToken, Task<T>> work, Action<T> finish, Action<T> discard = null)
+        private void AddWork<T>(Func<CancellationToken, Task<T>> work, Action<T> finish, Action<T> discard = null, Action<Exception> onFailure = null)
         {
             int request = ++addRequest;
             var token = shutdown.Token;
@@ -33,6 +33,7 @@ namespace TldModManager
                         if (request != addRequest) return;
                         addBusy = false;
                         addMessage = FriendlyError(error);
+                        onFailure?.Invoke(error);
                         LoggerInstance.Warning("Add Mod: " + error.Message);
                     });
                 }
@@ -47,7 +48,7 @@ namespace TldModManager
                 string path = DllPackage.PickDll(includeZip: true, cancellation: token);
                 if (path.Length == 0) return default;
                 if (Path.GetExtension(path).Equals(".zip", StringComparison.OrdinalIgnoreCase))
-                    throw new IOException("ZIP packages require manual installation.");
+                    return await StageZipInstall(DllPackage.LocalArchive(path), "Local file", inventory, token, planning: false);
                 return await StageInstall(Path.GetFileName(path), DllPackage.ManualAsset(path), "Local file", inventory, token);
             }, AcceptDraft, DiscardInstall);
         }
@@ -97,22 +98,267 @@ namespace TldModManager
             }, entries =>
             {
                 catalog = entries;
+                unavailableCatalog.Clear();
+                if (entries.Count > 0) compatibilityEntries = entries;
                 if (entries.Count == 0) addMessage = "No catalog entries could be loaded.";
             });
         }
 
+        private static bool MatchesCatalog(ModRow row, ReleaseChecks.Entry entry) =>
+            NormalizeCatalogName(row.Name) == NormalizeCatalogName(entry.Name) ||
+            (!string.IsNullOrEmpty(entry.File) && SameName(row.File, entry.File));
+
+        private readonly Dictionary<string, string> unavailableCatalog = new(StringComparer.OrdinalIgnoreCase);
+
+        private sealed class CatalogAssetUnavailable : IOException
+        {
+            internal CatalogAssetUnavailable(string reason) : base(reason) { }
+        }
+
+        private static string CatalogKey(ReleaseChecks.Entry entry) => entry.Repository + "|" + entry.File + "|" + entry.Version;
+
+        private string CatalogUnavailableReason(ReleaseChecks.Entry entry) =>
+            unavailableCatalog.TryGetValue(CatalogKey(entry), out string reason) ? reason : CatalogUnavailable(entry);
+
+        private static string CatalogUnavailable(ReleaseChecks.Entry entry) =>
+            entry.Repository == null ? "No GitHub release source is listed." :
+            ReleaseChecks.Parse(entry.Version) == null ? "No verifiable release version is listed." :
+            entry.RequiresMultipleFiles ? "This release requires multiple files." : null;
+
         private void PrepareCatalogInstall(ReleaseChecks.Entry entry)
         {
             var inventory = new List<ModRow>(rows);
-            AddWork(async token =>
-            {
-                var releases = await DllPackage.History(entry.Repository, entry.File, token);
-                var version = ReleaseChecks.Parse(entry.Version);
-                var matches = releases.FindAll(asset => ReleaseChecks.Parse(asset.Version) == version);
-                if (matches.Count != 1) throw new IOException("The catalog release does not identify one verifiable DLL.");
-                return await StageInstall(entry.File, matches[0], entry.Repository, inventory, token);
-            }, AcceptDraft, DiscardInstall);
+            var entries = new List<ReleaseChecks.Entry>(catalog ?? compatibilityEntries);
+            var planned = rows.FindAll(row => !PlannedEnabled(row) || removals.Contains(row));
+            AddWork(token => PlanCatalogInstall(entry, inventory, entries, planned, token), AcceptInstallPlan, DiscardInstallPlan,
+                error =>
+                {
+                    if (error is CatalogAssetUnavailable)
+                    {
+                        unavailableCatalog[CatalogKey(entry)] = FriendlyError(error);
+                        addMessage = "";
+                    }
+                });
         }
+
+        private sealed class InstallPlan
+        {
+            internal readonly List<InstallDraft> Items = new();
+            internal readonly HashSet<ModRow> Enable = new();
+            internal readonly HashSet<string> AlreadyInstalled = new(StringComparer.OrdinalIgnoreCase);
+        }
+        private InstallPlan draftPlan;
+        private readonly Dictionary<InstallDraft, InstallPlan> queuedPlans = new();
+
+        private async Task<InstallPlan> PlanCatalogInstall(ReleaseChecks.Entry root, List<ModRow> inventory,
+            List<ReleaseChecks.Entry> entries, List<ModRow> disabled, CancellationToken token, ModRow enableRoot = null)
+        {
+            var plan = new InstallPlan();
+            var staged = new List<InstallDraft>();
+            var checking = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var graph = DllPackage.ReadDependencies(inventory);
+            try
+            {
+                if (enableRoot == null) await Visit(root);
+                else
+                {
+                    foreach (var dependency in graph.Dependencies(enableRoot)) await Require(dependency.Name);
+                    foreach (var missing in graph.Missing(enableRoot)) await Require(missing);
+                    plan.Enable.Add(enableRoot);
+                }
+                if (plan.Items.Count == 0)
+                    throw new IOException("No missing dependency could be linked to a verified catalog package.");
+                ValidateInstallPlan(plan, inventory, new Dictionary<ModRow, bool>());
+                return plan;
+            }
+            catch
+            {
+                foreach (var item in staged) DiscardInstall(item);
+                throw;
+            }
+
+            async Task Visit(ReleaseChecks.Entry entry)
+            {
+                string key = entry.Repository + "|" + entry.File + "|" + entry.Version;
+                if (!checking.Add(key)) throw new IOException("Circular installation dependency: " + entry.Name);
+                if (plan.Items.Exists(item => NormalizeCatalogName(item.Identity.Name) == NormalizeCatalogName(entry.Name)))
+                {
+                    checking.Remove(key);
+                    return;
+                }
+                var draft = await StageCatalogPackage(entry, inventory, token, planning: true);
+                staged.Add(draft);
+                try
+                {
+                    var requirements = new HashSet<string>(draft.Identity.RequiredMods, StringComparer.OrdinalIgnoreCase);
+                    if (entry.Dependencies != null) requirements.UnionWith(entry.Dependencies);
+                    foreach (string name in requirements)
+                        if (!string.IsNullOrWhiteSpace(name)) await Require(name.Trim());
+                }
+                catch (IOException error) { throw new IOException(draft.Identity.Name + " requires a dependency: " + error.Message, error); }
+                if (plan.Items.Exists(item => SameName(item.File, draft.File) || SameName(item.Identity.Assembly, draft.Identity.Assembly)))
+                    throw new IOException("Two catalog entries resolve to the same DLL: " + draft.File);
+                plan.Items.Add(draft);
+                checking.Remove(key);
+            }
+
+            async Task Require(string name)
+            {
+                string normalized = NormalizeCatalogName(name);
+                var local = inventory.Find(row => NormalizeCatalogName(row.Name) == normalized ||
+                    NormalizeCatalogName(Path.GetFileNameWithoutExtension(row.File ?? "")) == normalized ||
+                    (row.Path != null && DllPackage.HasAssemblyName(row.Path, name)));
+                if (local?.State is ModState.FailedToLoad or ModState.PendingRestart)
+                    throw new IOException("Required mod is failed or already pending in a separate plan: " + name);
+                if (local != null)
+                {
+                    if (disabled.Contains(local) && local.State != ModState.Disabled)
+                        throw new IOException("Required mod has a pending disable or uninstall: " + name);
+                    if (local.State == ModState.Enabled) plan.AlreadyInstalled.Add(local.Name);
+                    if (local.State == ModState.Disabled && plan.Enable.Add(local))
+                    {
+                        foreach (var dependency in graph.Dependencies(local))
+                            await Require(dependency.Name);
+                        foreach (var missing in graph.Missing(local))
+                            await Require(missing);
+                    }
+                    return;
+                }
+                var candidates = entries.FindAll(entry => NormalizeCatalogName(entry.Name) == normalized ||
+                    NormalizeCatalogName(Path.GetFileNameWithoutExtension(entry.File ?? "")) == normalized);
+                if (candidates.Count == 0 || candidates.Exists(entry => entry.Repository != candidates[0].Repository ||
+                    entry.File != candidates[0].File || entry.Version != candidates[0].Version))
+                    throw new IOException("Missing or incompatible dependency with no unique verified catalog source: " + name);
+                await Visit(candidates[0]);
+            }
+        }
+
+        private void AcceptInstallPlan(InstallPlan plan)
+        {
+            var root = plan.Items[plan.Items.Count - 1];
+            AcceptDraft(root);
+            if (draftInstall != root) { DiscardInstallPlan(plan); return; }
+            draftPlan = plan;
+        }
+
+        private void DiscardInstallPlan(InstallPlan plan)
+        {
+            foreach (var item in plan.Items) DiscardInstall(item);
+        }
+
+        private void QueueInstall()
+        {
+            var plan = draftPlan;
+            if (plan != null)
+            {
+                foreach (var dependency in plan.Enable)
+                    if (QueuedDependencyEnable(dependency) || QueuedRemovalDisable(dependency) ||
+                        removals.Contains(dependency) || IsPendingPreview(dependency))
+                    {
+                        addMessage = "Cancel the conflicting pending change for " + dependency.Name + " first.";
+                        return;
+                    }
+                foreach (var item in plan.Items)
+                    if (newInstalls.Exists(other => SameName(other.File, item.File) || SameName(other.Identity.Assembly, item.Identity.Assembly)))
+                    {
+                        addMessage = "A dependency already belongs to another pending installation. Cancel that plan first.";
+                        return;
+                    }
+                foreach (var item in plan.Items)
+                {
+                    newInstalls.Add(item);
+                    queuedPlans[item] = plan;
+                }
+            }
+            else newInstalls.Add(draftInstall);
+            draftPlan = null;
+            draftInstall = default;
+            RefreshInventory();
+            ShowAdd(AddPage.Closed);
+        }
+
+        private async Task<InstallDraft> StageCatalogPackage(ReleaseChecks.Entry entry, List<ModRow> inventory, CancellationToken token, bool planning = false)
+        {
+            string unavailable = CatalogUnavailable(entry);
+            if (unavailable != null || entry.Blocked) throw new IOException(unavailable ?? "This mod is incompatible with the current game.");
+            var version = ReleaseChecks.Parse(entry.Version);
+            string prefix = DllPackage.ReleasePrefix(entry.Tag, version);
+            string expected = entry.File ?? "";
+            var files = new List<string>();
+            if (expected.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) ||
+                expected.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)) files.Add(expected);
+            else
+            {
+                var names = await DllPackage.AssetNames(entry.Repository, prefix, entry.Tag != null, token);
+                string normalizedName = NormalizeCatalogName(entry.Name);
+                files.AddRange(names.FindAll(name => NormalizeCatalogName(Path.GetFileNameWithoutExtension(name)) == normalizedName));
+                if (files.Count == 0 && names.Count == 1) files.Add(names[0]);
+            }
+
+            var verified = new List<(string File, DllPackage.Asset Asset)>();
+            string rejectedAsset = null;
+            foreach (string file in files)
+            {
+                var releases = await DllPackage.History(entry.Repository, file, token, prefix, entry.Tag != null, entry.Tag, entry.LatestAsset, entry.Version, rejectedAsset: reason => rejectedAsset = reason);
+                foreach (var asset in releases)
+                    if (ReleaseChecks.Parse(asset.Version) == version) verified.Add((file, asset));
+            }
+            if (verified.Count != 1 && entry.LatestAsset)
+            {
+                var sameFile = files.Count == 1 ? files[0] : null;
+                if (sameFile != null)
+                {
+                    var exact = await DllPackage.History(entry.Repository, sameFile, token,
+                        rejectedAsset: reason => rejectedAsset ??= reason);
+                    verified.Clear();
+                    foreach (var asset in exact)
+                        if (!asset.Prerelease && ReleaseChecks.Parse(asset.Version) == version) verified.Add((sameFile, asset));
+                }
+            }
+            if (verified.Count != 1) throw new CatalogAssetUnavailable(
+                rejectedAsset ?? $"No unique SHA-256 verified release asset was found for version {entry.Version}.");
+            var selected = verified[0];
+            InstallDraft draft = default;
+            try
+            {
+                if (selected.File.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
+                    draft = await StageInstall(selected.File, selected.Asset, entry.Repository, inventory, token, planning);
+                else
+                    draft = await StageZipInstall(selected.Asset, entry.Repository, inventory, token, planning);
+                string name = NormalizeCatalogName(entry.Name);
+                if (name != NormalizeCatalogName(draft.Identity.Name) && name != NormalizeCatalogName(draft.Identity.Assembly))
+                    throw new CatalogAssetUnavailable("The release DLL does not match the catalog mod identity.");
+                return draft with { ReleaseAsset = selected.File, TagPrefix = prefix, Prereleases = selected.Asset.Prerelease,
+                    AliasTag = DllPackage.IsLatestAlias(entry.Tag) ? entry.Tag : null };
+            }
+            catch { DiscardInstall(draft); throw; }
+        }
+
+        private async Task<InstallDraft> StageZipInstall(DllPackage.Asset asset, string origin, List<ModRow> inventory,
+            CancellationToken token, bool planning)
+        {
+            string archive = await DllPackage.Stage(null, asset, (_, _) => { }, () => { }, token);
+            try
+            {
+                var extracted = await DllPackage.StageArchive(archive, token);
+                var draft = new InstallDraft(extracted.File, extracted.Path, null, default, origin, Package: extracted.Layout);
+                try
+                {
+                    var identity = DllPackage.InspectInstall(extracted.Path, asset.Version, inventory, planning);
+                    if (extracted.Layout != null)
+                    {
+                        extracted.Layout.Version = identity.Version;
+                        extracted.Layout.ArchiveHash = asset.Url == null ? null : asset.Digest;
+                    }
+                    return draft with { Identity = identity, Hash = DllPackage.Digest(extracted.Path) };
+                }
+                catch { DiscardInstall(draft); throw; }
+            }
+            finally { DropDraft(archive); }
+        }
+
+        private static string NormalizeCatalogName(string value) =>
+            string.Concat(Array.FindAll(value.ToCharArray(), char.IsLetterOrDigit)).ToUpperInvariant();
 
         private void LoadRemoved()
         {
@@ -128,7 +374,10 @@ namespace TldModManager
                     {
                         if ((File.GetAttributes(folder) & FileAttributes.ReparsePoint) != 0) continue;
                         string hash = File.ReadAllText(Path.Combine(folder, "sha256.txt")).Trim();
-                        foreach (string file in Directory.EnumerateFiles(folder, "*.dll"))
+                        var package = DllPackage.ReadArchivedLayout(folder);
+                        string packageDll = package == null ? null : DllPackage.ArchiveMainPath(folder, package);
+                        var files = packageDll == null ? Directory.EnumerateFiles(folder, "*.dll") : new[] { packageDll };
+                        foreach (string file in files)
                         {
                             if ((File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0) continue;
                             var asset = DllPackage.ManualAsset(file);
@@ -138,10 +387,10 @@ namespace TldModManager
                                 if (attribute.AttributeType.FullName == "MelonLoader.MelonInfoAttribute" &&
                                     attribute.ConstructorArguments.Count >= 3)
                                     items.Add(new RemovedPackage(Path.GetFileName(file), file, hash,
-                                        attribute.ConstructorArguments[1].Value as string, asset.Version, Directory.GetCreationTimeUtc(folder)));
+                                        attribute.ConstructorArguments[1].Value as string, asset.Version, Directory.GetCreationTimeUtc(folder), package));
                         }
                     }
-                    catch (Exception error) when (error is IOException or UnauthorizedAccessException or BadImageFormatException)
+                    catch (Exception error) when (error is IOException or UnauthorizedAccessException or BadImageFormatException or System.Text.Json.JsonException)
                     {
                         // Ignore incomplete or corrupt backups.
                     }
@@ -153,19 +402,36 @@ namespace TldModManager
             }, items => removedPackages = items);
         }
 
+        private void PrepareArchiveRestore(RemovedPackage item)
+        {
+            var inventory = new List<ModRow>(rows);
+            AddWork(_ =>
+            {
+                var package = DllPackage.StageArchivedLayout(Path.GetDirectoryName(Path.GetDirectoryName(item.Path)), item.Package);
+                var main = package.Files.Find(file => SameName(file.Relative, package.Main));
+                var draft = new InstallDraft(item.File, main.Staged, item.Hash, default, "Local backup", Package: package);
+                try
+                {
+                    var identity = DllPackage.InspectInstall(main.Staged, item.Version, inventory);
+                    return Task.FromResult(draft with { Identity = identity });
+                }
+                catch { DiscardInstall(draft); throw; }
+            }, AcceptDraft, DiscardInstall);
+        }
+
         private void PrepareInstall(string file, DllPackage.Asset asset, string origin)
         {
             var inventory = new List<ModRow>(rows);
             AddWork(token => StageInstall(file, asset, origin, inventory, token), AcceptDraft, DiscardInstall);
         }
 
-        private async Task<InstallDraft> StageInstall(string file, DllPackage.Asset asset, string origin, List<ModRow> inventory, CancellationToken token)
+        private async Task<InstallDraft> StageInstall(string file, DllPackage.Asset asset, string origin, List<ModRow> inventory, CancellationToken token, bool planning = false)
         {
             DllPackage.InstallTarget(file);
             string path = await DllPackage.Stage(null, asset, (_, _) => { }, () => { }, token);
             try
             {
-                var identity = DllPackage.InspectInstall(path, asset.Version, inventory);
+                var identity = DllPackage.InspectInstall(path, asset.Version, inventory, planning);
                 return new InstallDraft(file, path, asset.Digest, identity, origin);
             }
             catch
@@ -175,9 +441,40 @@ namespace TldModManager
             }
         }
 
+        private bool QueuedDependencyEnable(ModRow row)
+        {
+            foreach (var plan in queuedPlans.Values)
+                if (plan.Enable.Contains(row)) return true;
+            return false;
+        }
+
+        private void CancelInstall(InstallDraft item)
+        {
+            if (queuedPlans.TryGetValue(item, out var plan))
+            {
+                foreach (var member in plan.Items)
+                {
+                    queuedPlans.Remove(member);
+                    newInstalls.Remove(member);
+                    DiscardInstall(member);
+                }
+            }
+            else
+            {
+                newInstalls.Remove(item);
+                DropDraft(item.Path);
+            }
+            RefreshInventory();
+        }
+
         private void DiscardInstall(InstallDraft item)
         {
-            if (item.Path != null) DropDraft(item.Path);
+            if (item.Package != null)
+            {
+                foreach (var file in item.Package.Files) DropDraft(file.Staged);
+                if (item.Package.Settings is DllPackage.ArchiveFile settings) DropDraft(settings.Staged);
+            }
+            else if (item.Path != null) DropDraft(item.Path);
         }
 
         private void AcceptDraft(InstallDraft item)
@@ -190,23 +487,65 @@ namespace TldModManager
                 addMessage = "An installation is already queued for this mod.";
                 return;
             }
+            reviewReturn = addPage;
             ShowAdd(AddPage.Review);
             draftInstall = item;
         }
 
-        private void CollectInstallOperations(List<object> operations)
+        private static void ValidateInstallPlan(InstallPlan plan, List<ModRow> inventory, Dictionary<ModRow, bool> activation)
         {
+            var candidates = new List<ModRow>();
+            foreach (var row in inventory)
+                candidates.Add(plan.Enable.Contains(row) || (activation.TryGetValue(row, out bool enabled) && enabled)
+                    ? new ModRow(row.Name, row.Version, row.File, ModState.Enabled, row.Path) :
+                    activation.TryGetValue(row, out _) ? new ModRow(row.Name, row.Version, row.File, ModState.Disabled, row.Path) : row);
+            foreach (var item in plan.Items)
+                candidates.Add(new ModRow(item.Identity.Name, item.Identity.Version, item.File, ModState.Enabled, item.Path));
+            foreach (var item in plan.Items)
+                DllPackage.InspectInstall(item.Path, item.Identity.Version, candidates.FindAll(row => row.Path != item.Path));
+            foreach (var row in plan.Enable)
+                DllPackage.InspectInstall(row.Path, row.Version, candidates.FindAll(candidate => candidate.Path != row.Path));
+        }
+
+        private void CollectInstallOperations(List<object> operations, Dictionary<ModRow, bool> activation)
+        {
+            var collected = new HashSet<InstallPlan>();
             foreach (var item in newInstalls)
             {
+                if (queuedPlans.TryGetValue(item, out var plan))
+                {
+                    if (!collected.Add(plan)) continue;
+                    try
+                    {
+                        foreach (var row in plan.Enable)
+                            if (removals.Contains(row) || staged.ContainsKey(row) || activation.ContainsKey(row))
+                                throw new IOException("A required mod has a conflicting pending change: " + row.Name);
+                        ValidateInstallPlan(plan, rows.FindAll(row => !removals.Contains(row)), activation);
+                        var installs = new List<object>();
+                        var moves = new List<object>();
+                        foreach (var member in plan.Items)
+                            installs.Add(DllPackage.InstallOperation(member.File, member.Path, member.Hash, member.Origin,
+                                member.ReleaseAsset, member.TagPrefix, member.Prereleases, member.Package, member.AliasTag));
+                        foreach (var row in plan.Enable)
+                            moves.Add(DllPackage.CreateOperation(row, false, true, null, null));
+                        operations.Add(new { Kind = "InstallGroup", Installs = installs, Moves = moves });
+                    }
+                    catch (Exception error)
+                    {
+                        LoggerInstance.Error("Installation plan canceled: " + error.Message);
+                        DiscardInstallPlan(plan);
+                    }
+                    continue;
+                }
                 try
                 {
                     var identity = DllPackage.InspectInstall(item.Path, item.Identity.Version, rows);
                     if (Array.Exists(identity.RequiredMods, dependency => rows.Exists(row =>
-                        (removals.Contains(row) || (toggles.TryGetValue(row, out var motion) && !motion.Target)) &&
+                        (removals.Contains(row) || (activation.TryGetValue(row, out bool target) && !target)) &&
                         row.Path != null && DllPackage.HasAssemblyName(row.Path, dependency))))
                         throw new IOException("A required mod is pending removal or disable.");
                     string repo = ReleaseChecks.Repository("https://github.com/" + item.Origin);
-                    operations.Add(DllPackage.InstallOperation(item.File, item.Path, item.Hash, repo));
+                    operations.Add(DllPackage.InstallOperation(item.File, item.Path, item.Hash, repo, package: item.Package));
                 }
                 catch (Exception error)
                 {

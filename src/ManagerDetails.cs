@@ -1,0 +1,176 @@
+using System.Collections.Generic;
+using UnityEngine;
+
+namespace TldModManager
+{
+    public sealed partial class ManagerMod
+    {
+        private List<ReleaseChecks.Entry> compatibilityEntries = new();
+
+        private string Present(string value) => string.IsNullOrWhiteSpace(value) ? "Unknown" : value;
+
+        private static string CompatibilityFor(ReleaseChecks.Entry catalog, System.Version installed)
+        {
+            if (string.IsNullOrEmpty(catalog.Game)) return "Unknown";
+            if (installed == null || ReleaseChecks.Parse(catalog.Version) != installed ||
+                ReleaseChecks.Parse(catalog.Game) != ReleaseChecks.Parse(ReleaseChecks.GameVersion)) return "Not Tested";
+            if (catalog.Status == "Not Working") return catalog.Status;
+            if (string.IsNullOrEmpty(catalog.Loader) || catalog.Status == "Not Tested")
+                return string.IsNullOrEmpty(catalog.Loader) ? "Unknown" : "Not Tested";
+            return ReleaseChecks.TestedHere(catalog) ? catalog.Status : "Not Tested";
+        }
+
+        private static Color CompatibilityColor(string status) => status switch
+        {
+            "Working" or "Still Working" => Green,
+            "Not Working" => ErrorColor,
+            "Not Tested" => new Color32(237, 191, 70, 255),
+            _ => Muted
+        };
+
+        private int DetailDependencyCount(ModRow row)
+        {
+            dependencyGraph ??= DllPackage.ReadDependencies(rows);
+            return System.Math.Max(1, dependencyGraph.Dependencies(row).Count + dependencyGraph.Missing(row).Count) +
+                System.Math.Max(1, dependencyGraph.RequiredBy(row).Count);
+        }
+
+        private float DrawModDetails(ModRow row, float width)
+        {
+            sources.TryGetValue(row, out var source);
+            var catalog = ReleaseChecks.FindCatalogEntry(compatibilityEntries, row, source.Repository);
+            string latest = null;
+            System.Version latestVersion = null;
+            if (source.Assets != null && releases.ContainsKey(row))
+                foreach (var asset in source.Assets)
+                    if (ReleaseChecks.Parse(asset.Version) is System.Version version && version > latestVersion)
+                    {
+                        latestVersion = version;
+                        latest = asset.Version;
+                    }
+
+            float y = 5;
+            Text(new Rect(6, y, width - 32, 42), row.Name, 24, Ink, true);
+            y += 47;
+            var installed = ReleaseChecks.Parse(row.Version);
+            var update = latestVersion == null || installed == null ? ("Unknown", Muted) :
+                latestVersion > installed ? ReleaseTone(ReleaseStatus.Available) :
+                latestVersion == installed ? ReleaseTone(ReleaseStatus.Current) : ("Installed version is newer", Muted);
+            Text(new Rect(6, y, width * .58f, 28), update.Item1, 20, update.Item2);
+            bool enabled = IsEnabled(row);
+            Text(new Rect(width * .60f, y, width * .40f - 24, 28), enabled ? "Enabled" : "Disabled",
+                20, enabled ? Green : new Color32(185, 68, 68, 255), alignment: TextAnchor.MiddleRight);
+            y += 34;
+            if (row.State == ModState.FailedToLoad) Value("", "Load Failed", ErrorColor);
+            if (removals.Contains(row)) Value("Operation", PendingLabel("Uninstall"), Pending);
+            else if (staged.ContainsKey(row)) Value("Operation", PendingLabel(transferKinds[row]), Pending);
+            else if (IsPendingPreview(row) || QueuedDependencyEnable(row) || QueuedRemovalDisable(row))
+                Value("Operation", PendingLabel(!QueuedRemovalDisable(row) && (PlannedEnabled(row) || QueuedDependencyEnable(row)) ? "Enable" : "Disable"), Pending);
+            Value("Installed version", row.Version);
+            if (latest != row.Version && latest != null) Value("Latest version", latest);
+
+            Section("Compatibility");
+            Value("Current Game Version", ReleaseChecks.GameVersion);
+            Value("Last Tested Game Version", catalog.Game);
+            Value("Current MelonLoader Version", ReleaseChecks.LoaderVersion);
+            Value("Last Tested MelonLoader Version", catalog.Loader);
+            string compatibility = CompatibilityFor(catalog, installed);
+            Value("Compatibility", compatibility, CompatibilityColor(compatibility));
+            if (!string.IsNullOrWhiteSpace(catalog.Status) && catalog.Status != compatibility) Value("Mod Catalog", catalog.Status);
+            if (compatibility is "Not Tested" or "Unknown")
+            {
+                DrawMessage(new Rect(6, y + 3, width - 30, 35),
+                    "Compatibility with the current game and MelonLoader is unconfirmed.", Pending);
+                y += 39;
+            }
+
+            var settings = displayedOptions;
+            string repository = settings.Repository == null ? null : "https://github.com/" + settings.Repository;
+            Section("Repository", repository == null ? "Not connected" :
+                sourceErrors.ContainsKey(row) ? (sources.ContainsKey(row) ? "Cached / refresh required" : "Refresh required") : releases.ContainsKey(row) ? "Verified" : "Saved / verification unavailable",
+                repository != null && releases.ContainsKey(row) && !sourceErrors.ContainsKey(row) ? Green : Muted);
+            if (repository != null)
+            {
+                if (sourceErrors.TryGetValue(row, out string sourceError))
+                {
+                    DrawMessage(new Rect(6, y, width - 30, 42), sourceError, Pending);
+                    y += 44;
+                }
+                if (Control(new Rect(6, y, width - 30, 34), settings.Repository + "  \u2197", Green,
+                    alignment: TextAnchor.MiddleLeft))
+                    Application.OpenURL(repository);
+                y += 39;
+                Value("Release Asset", settings.Asset);
+                Value("Tag prefix", string.IsNullOrEmpty(settings.TagPrefix) ? "None" : settings.TagPrefix);
+                Value("Pre-releases", settings.Prereleases ? "Yes" : "No");
+            }
+            if (CanManage(row)) y += DrawConnection(row, 6, y + 4, width - 30);
+            Section("Dependencies");
+            dependencyGraph ??= DllPackage.ReadDependencies(rows);
+            DetailsList(null, dependencyGraph.Dependencies(row), dependencyGraph.Missing(row));
+            Section("Required By");
+            DetailsList(null, dependencyGraph.RequiredBy(row), System.Array.Empty<string>());
+            Rule(6, y + 7, width - 31);
+            Text(new Rect(6, y + 12, width - 30, 37), "Version History", 20, Ink, true);
+            return y + 43;
+
+            void Section(string title, string status = null, Color? color = null)
+            {
+                y += 10;
+                Rule(6, y, width - 30);
+                y += 14;
+                Text(new Rect(6, y, width - 30, 37), title, 22, Ink, true);
+                if (status != null)
+                    Text(new Rect(width * .50f, y, width * .50f - 24, 37), status, 17, color ?? Muted,
+                        alignment: TextAnchor.MiddleRight);
+                y += 43;
+            }
+
+            void Value(string label, string value, Color? tint = null)
+            {
+                Text(new Rect(6, y, width * .52f, 27), label, 17, Muted);
+                Text(new Rect(width * .43f, y, width * .57f - 24, 31), Present(value), 17, tint ?? (string.IsNullOrWhiteSpace(value) ? Muted : Ink), alignment: TextAnchor.MiddleRight);
+                y += 33;
+            }
+
+            void DetailsList(string label, IReadOnlyList<ModRow> items, IReadOnlyList<string> missing)
+            {
+                if (label != null)
+                {
+                    Text(new Rect(6, y, width - 26, 28), label, 18, Muted, true);
+                    y += 28;
+                }
+                if (items.Count == 0 && missing.Count == 0) DependencyValue("None", "", Muted);
+                int index = 0;
+                int count = items.Count + missing.Count;
+                foreach (var item in items)
+                {
+                    bool enabled = IsEnabled(item);
+                    bool changing = IsPendingPreview(item) || QueuedDependencyEnable(item) ||
+                        QueuedRemovalDisable(item) || removals.Contains(item);
+                    string state = changing ? PendingLabel(removals.Contains(item) ? "Uninstall" :
+                        VisualEnabled(item) ? "Enable" : "Disable") : enabled ? "Enabled" : "Disabled";
+                    DependencyValue(item.Name, state, changing ? Pending : enabled ? Green : RemoveColor);
+                    if (++index < count) Rule(14, y, width - 42);
+                }
+                foreach (string item in missing)
+                {
+                    DependencyValue(item, "Missing", RemoveColor);
+                    if (++index < count) Rule(14, y, width - 42);
+                }
+            }
+
+            void DependencyValue(string name, string value, Color color)
+            {
+                float valueWidth = LabelStyle(16, false, TextAnchor.MiddleRight).CalcSize(new GUIContent(value)).x + 18;
+                float nameWidth = Mathf.Max(75, width - valueWidth - 45);
+                var style = new GUIStyle(LabelStyle(16, false, TextAnchor.MiddleLeft)) { wordWrap = true };
+                style.normal.textColor = Ink;
+                float height = Mathf.Max(24, style.CalcHeight(new GUIContent(name), nameWidth));
+                GUI.Label(new Rect(14, y, nameWidth, height), name, style);
+                Text(new Rect(width - valueWidth - 24, y, valueWidth, height), value, 16, color, alignment: TextAnchor.MiddleRight);
+                y += height;
+            }
+        }
+    }
+}

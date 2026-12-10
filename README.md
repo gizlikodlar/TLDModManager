@@ -3,14 +3,24 @@
 [![Version](docs/badges/version.svg)](https://github.com/gizlikodlar/TLDModManager/releases/tag/v0.9.0)
 [![Total Downloads](https://img.shields.io/github/downloads/gizlikodlar/TLDModManager/TldModManager.dll?label=Total%20Downloads&displayAssetName=false&color=18743a)](https://github.com/gizlikodlar/TLDModManager/releases)
 [![Latest Downloads](https://img.shields.io/github/downloads/gizlikodlar/TLDModManager/v0.9.0/TldModManager.dll?label=Latest%20Downloads&displayAssetName=false&color=28679b)](https://github.com/gizlikodlar/TLDModManager/releases/tag/v0.9.0)
-[![Stars](https://img.shields.io/github/stars/gizlikodlar/TLDModManager?label=Stars&color=925c00)](https://github.com/gizlikodlar/TLDModManager)
-[![Watchers](https://img.shields.io/github/watchers/gizlikodlar/TLDModManager?label=Watchers&color=6741a6)](https://github.com/gizlikodlar/TLDModManager)
+[![Stars](https://img.shields.io/github/stars/gizlikodlar/TLDModManager.svg?style=flat&label=Stars&labelColor=41454a&color=925c00)](https://github.com/gizlikodlar/TLDModManager/stargazers)
+[![Watchers](https://img.shields.io/github/watchers/gizlikodlar/TLDModManager.svg?style=flat&label=Watchers&labelColor=41454a&color=6741a6)](https://github.com/gizlikodlar/TLDModManager/watchers)
 
 Manage The Long Dark mods from the game's main menu. Review your installed mods, find releases, and queue supported changes for when the game closes.
 
 [![Download Latest Release](docs/badges/download.svg)](https://github.com/gizlikodlar/TLDModManager/releases/tag/v0.9.0)
 
 This is a Windows beta. The download button and version badge open the v0.9.0 pre-release.
+
+## Development source
+
+The repository also contains ongoing development beyond the downloadable v0.9.0 beta. The download link above always opens that published beta.
+
+The development build adds review dialogs for updates and restores, exact-version **Reinstall from GitHub**, a cached release history for temporary outages, and dependency-aware installation and activation plans. Compatibility information is separate from release availability and reflects the evidence available for the current game and loader.
+
+Supported ZIP packages contain one mod DLL and its companion files. The development build records package ownership, verifies files before application, and preserves backed-up settings during removal and restoration. Package operations are applied after game exit or through **Restart Game**. **Update from File** also supports a complete ZIP for an installed managed package.
+
+The validator checks assembly identity and version against the installed runtime and the planned mod environment. A GitHub asset without a published SHA-256 is unavailable for automatic installation. The manager's local update and backup machinery is available for controlled testing. Development builds are excluded from public self-update distribution.
 
 ## Requirements and installation
 
@@ -54,7 +64,7 @@ Release update as seen in game:
 
 Use **Connect Repository** or **Edit Repository** to supply a GitHub repository, choose an exact DLL asset, and optionally set a release tag prefix or include pre-releases. The installed DLL must match the selected release stream. Separate DLLs in the same repository can use different settings. **Disconnect** removes online tracking for that mod.
 
-**Local Mod** entries can be enabled, disabled, backed up, restored and uninstalled. **Manual Update** opens a local DLL picker and verifies the replacement against the installed assembly.
+**Local Mod** entries can be enabled, disabled, backed up, restored and uninstalled. **Update from File** opens a local DLL picker and verifies the replacement against the installed assembly.
 
 ## Add and remove mods
 
@@ -92,6 +102,15 @@ If a mod is present on disk but failed to register, look for **Failed to Load**.
 If the game crashes before reaching the main menu, close it completely, check `MelonLoader/Latest.log`, and move the suspect DLL out of the active `Mods` or `Plugins` folder. A verified backup can be copied back to its original DLL path with the game closed. As a startup diagnostic, MelonLoader 0.7.2 accepts `--no-mods` in Steam launch options. This also disables Mod Manager for that launch. Remove the option before normal modded play. [MelonLoader 0.7.2 documentation](https://github.com/LavaGang/MelonLoader/blob/v0.7.2/README.md)
 
 See the [beta verification notes](TESTING.md) for completed checks and scenarios still pending.
+
+### Recover Mod Manager after a failed self-update
+
+1. Close The Long Dark completely.
+2. Open the game's folder in Steam and check `UserData/TldModManager/Operations.log` for the backup created before the Mod Manager update.
+3. Keep a copy of the failed `Mods/TldModManager.dll`. Copy the verified backup to `Mods/TldModManager.dll` and check its SHA-256 against the hash in the backup filename.
+4. Open the game again. The source links, settings, and local history are stored separately in UserData.
+
+The manager can check its official GitHub release stream when the installed DLL has a verifiable match. Builds made locally may not match a published digest. An update requires the normal download confirmation and game exit.
 
 ## Limitations and roadmap
 

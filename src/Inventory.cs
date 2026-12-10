@@ -39,6 +39,14 @@ namespace TldModManager
 
             ReadFolder(MelonEnvironment.ModsDirectory, false, loaded, rows);
             ReadFolder(MelonEnvironment.PluginsDirectory, false, loaded, rows);
+            var packages = Path.Combine(MelonEnvironment.UserDataDirectory, "TldModManager", "PackageInventory");
+            if (Directory.Exists(packages))
+                foreach (string receipt in Directory.EnumerateFiles(packages, "*.json"))
+                {
+                    string folder = Path.Combine(MelonEnvironment.ModsDirectory, Path.GetFileNameWithoutExtension(receipt));
+                    if (Directory.Exists(folder) && (File.GetAttributes(folder) & FileAttributes.ReparsePoint) == 0)
+                        ReadFolder(folder, false, loaded, rows);
+                }
             var disabled = Path.Combine(MelonEnvironment.UserDataDirectory, "TldModManager", "Disabled");
             ReadFolder(Path.Combine(disabled, "Mods"), true, loaded, rows);
             ReadFolder(Path.Combine(disabled, "Plugins"), true, loaded, rows);
