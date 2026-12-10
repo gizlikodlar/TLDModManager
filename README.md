@@ -10,7 +10,7 @@ Manage The Long Dark mods from the game's main menu. Review your installed mods,
 
 [![Download Latest Release](docs/badges/download.svg)](https://github.com/gizlikodlar/TLDModManager/releases/tag/v0.9.0)
 
-This is a Windows beta. The download button and version badge open the v0.9.0 pre-release.
+The current downloadable release is v0.9.0 Beta for Windows Steam.
 
 <img src="docs/images/main-menu-overlay.jpg" width="960" alt="Mod Manager open on The Long Dark main menu">
 
@@ -18,7 +18,7 @@ This is a Windows beta. The download button and version badge open the v0.9.0 pr
 
 ## Development source
 
-The repository also contains ongoing development beyond the downloadable v0.9.0 beta. The download link above always opens that published beta.
+The following sections describe the current development source. See the feature status table for the scope of the downloadable beta.
 
 The development build adds review dialogs for updates and restores, exact-version **Reinstall from GitHub**, a cached release history for temporary outages, and dependency-aware installation and activation plans. Compatibility information is separate from release availability and reflects the evidence available for the current game and loader.
 
@@ -126,7 +126,7 @@ If a mod is present on disk but failed to register, look for **Failed to Load**.
 
 If the game crashes before reaching the main menu, close it completely, check `MelonLoader/Latest.log`, and move the suspect DLL out of the active `Mods` or `Plugins` folder. A verified backup can be copied back to its original DLL path with the game closed. As a startup diagnostic, MelonLoader 0.7.2 accepts `--no-mods` in Steam launch options. This also disables Mod Manager for that launch. Remove the option before normal modded play. [MelonLoader 0.7.2 documentation](https://github.com/LavaGang/MelonLoader/blob/v0.7.2/README.md)
 
-See the [beta verification notes](TESTING.md) for completed checks and scenarios still pending.
+See [TESTING.md](TESTING.md) and the [release checklist](STABLE-CHECKLIST.md) for verification evidence and open tests.
 
 ### Recover Mod Manager after a failed self-update
 
@@ -138,15 +138,18 @@ The development repository includes an [offline recovery guide and script](RECOV
 
 **A change is pending:** Changes apply when the game exits. Use **Cancel** beside the pending operation to keep the current state.
 
-## Limitations and roadmap
+## Feature status
 
-| Available in this beta | Planned |
+| Feature | Current source and verification |
 | --- | --- |
-| Verified single DLLs in the game's Mods folder | ZIP, multi-file packages and file-ownership manifests |
-| Manual downloads and post-exit application | Manager and helper self-update |
-| In-game recovery controls and local backups | Dedicated external recovery tooling |
+| Single-DLL management | Available in the published beta and current development source. |
+| ZIP installation | Implemented in the development source for supported layouts with one mod DLL and companion files. The full live package regression matrix is open. |
+| Multi-file packages | Supported within those managed ZIP layouts. Arbitrary multi-DLL bundles, loose multi-file releases, and shared-file layouts remain outside that scope. |
+| File ownership manifests | Implemented for managed ZIP packages. The exit helper records a package inventory under UserData and uses it for managed replacement, removal, and restore. |
+| Manager self-update | Official release matching, download verification, and post-exit replacement are implemented in the development source. A local candidate passed a controlled Steam restart. A complete upgrade through the official GitHub channel is still unverified. |
+| External recovery | An independent [PowerShell recovery script](RECOVERY.md) is available from the repository. Verified restore and corrupt-backup rejection were tested in isolation, and verified restore was also tested on the Steam installation. The published beta does not bundle the script. |
 
-ZIP and unsupported catalog entries remain visible for inspection with installation disabled. Packages requiring additional files or plugins should use the original author's installation instructions. The beta targets Steam Windows.
+Unsupported catalog layouts remain visible for inspection. Follow the publisher's instructions when the manager cannot establish the package layout or verify its files.
 
 ## Build and license
 
