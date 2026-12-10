@@ -1,0 +1,42 @@
+param(
+    [string]$GameDir = (Join-Path ${env:ProgramFiles(x86)} 'Steam\steamapps\common\TheLongDark'),
+    [string]$RuntimeDir = "$env:ProgramFiles\dotnet\shared\Microsoft.NETCore.App\6.0.36",
+    [string]$Compiler
+)
+
+$ErrorActionPreference = 'Stop'
+if (-not $Compiler) {
+    $sdk = dotnet --list-sdks | Select-Object -Last 1
+    if ($sdk -notmatch '^(\S+) \[(.+)\]$') { throw 'Install a .NET SDK or supply -Compiler with the path to csc.dll.' }
+    $Compiler = Join-Path $Matches[2] (Join-Path $Matches[1] 'Roslyn\bincore\csc.dll')
+}
+$interop = Join-Path $GameDir 'MelonLoader\Il2CppAssemblies'
+$loader = Join-Path $GameDir 'MelonLoader\net6'
+$refs = @(
+    'System.Private.CoreLib.dll', 'System.Diagnostics.Process.dll', 'System.ComponentModel.Primitives.dll', 'System.Security.Cryptography.Algorithms.dll', 'System.Security.Cryptography.Primitives.dll', 'System.Net.Primitives.dll', 'System.Runtime.dll', 'System.Collections.dll',
+    'System.Runtime.InteropServices.dll', 'System.Text.Json.dll', 'System.Net.Http.dll', 'System.Private.Uri.dll', 'System.Threading.Tasks.dll', 'System.Memory.dll', 'netstandard.dll'
+) | ForEach-Object { Join-Path $RuntimeDir $_ }
+$refs += @('MelonLoader.dll', 'Il2CppInterop.Runtime.dll', '0Harmony.dll', 'Mono.Cecil.dll') |
+    ForEach-Object { Join-Path $loader $_ }
+$refs += @('Assembly-CSharp.dll', 'Il2Cppmscorlib.dll', 'UnityEngine.CoreModule.dll', 'UnityEngine.IMGUIModule.dll', 'UnityEngine.ImageConversionModule.dll', 'UnityEngine.TextRenderingModule.dll', 'UnityEngine.PhysicsModule.dll', 'UnityEngine.InputLegacyModule.dll') |
+    ForEach-Object { Join-Path $interop $_ }
+
+
+
+$output = Join-Path $PSScriptRoot 'dist'
+
+New-Item -ItemType Directory -Force -Path $output | Out-Null
+$referenceOptions = $refs | ForEach-Object { "/reference:$_" }
+$source = @(Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'src') -Filter '*.cs' | ForEach-Object FullName)
+$lucide = Join-Path $PSScriptRoot 'assets\lucide'
+$resources = @('menu', 'download', 'refresh-cw', 'lock', 'settings') | ForEach-Object {
+    "/resource:$(Join-Path $lucide "$_.png"),Lucide.$_.png"
+}
+$resources += "/resource:$(Join-Path $lucide 'LICENSE'),Lucide.LICENSE"
+$resources += "/resource:$(Join-Path $PSScriptRoot 'assets\ApplyPackage.ps1'),ApplyPackage.ps1"
+& dotnet $Compiler /nologo /noconfig /nostdlib+ /target:library /warnaserror+ "/out:$output\TldModManager.dll" @referenceOptions @resources @source
+if ($LASTEXITCODE -ne 0) { throw "Compilation failed with exit code $LASTEXITCODE." }
+Get-Item -LiteralPath "$output\TldModManager.dll"
+
+
+

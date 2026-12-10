@@ -1,0 +1,530 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Net.Http;
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using MelonLoader.Utils;
+using Mono.Cecil;
+
+namespace TldModManager
+{
+    internal static class DllPackage
+    {
+        private const int Limit = 16 * 1024 * 1024;
+        internal static string Root => Path.Combine(MelonEnvironment.UserDataDirectory, "TldModManager");
+        private static readonly HttpClient Http = new(new HttpClientHandler { AllowAutoRedirect = false })
+            { Timeout = TimeSpan.FromSeconds(30) };
+
+        static DllPackage() => Http.DefaultRequestHeaders.UserAgent.ParseAdd("TldModManager/0.1.0");
+
+        internal readonly record struct Asset(string Version, string Digest, Uri Url, long Size, string Backup, bool CatalogCompatible = false, bool CatalogBlocked = false, bool Prerelease = false);
+
+        internal static string Target(ModRow row, bool enabled) =>
+            enabled ? Path.Combine(MelonEnvironment.ModsDirectory, row.File) : Path.Combine(Root, "Disabled", "Mods", row.File);
+
+        internal static bool Supports(ModRow row) =>
+            row.Path != null && row.File != null && row.File.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) &&
+
+            (row.State is ModState.Enabled or ModState.Disabled or ModState.FailedToLoad) &&
+            string.Equals(Path.GetFullPath(row.Path), Target(row, row.State != ModState.Disabled), StringComparison.OrdinalIgnoreCase);
+        internal static string Digest(string path)
+        {
+            using var stream = File.OpenRead(path);
+            using var sha = SHA256.Create(); return Convert.ToHexString(sha.ComputeHash(stream));
+        }
+
+        internal static async Task<List<Asset>> History(string repo, string fileName, CancellationToken token, string tagPrefix = "", bool prereleases = false)
+        {
+            var assets = new List<Asset>();
+            string json = await Http.GetStringAsync($"https://api.github.com/repos/{repo}/releases?per_page=50", token).ConfigureAwait(false);
+            using var document = JsonDocument.Parse(json);
+            foreach (var release in document.RootElement.EnumerateArray())
+            {
+                bool preview = release.GetProperty("prerelease").GetBoolean();
+                if (release.GetProperty("draft").GetBoolean() || (!prereleases && preview)) continue;
+                string tag = release.GetProperty("tag_name").GetString();
+                string version = ReleaseVersion(tag, tagPrefix, preview);
+                if (version == null) continue;
+                foreach (var asset in release.GetProperty("assets").EnumerateArray())
+                {
+                    if (asset.GetProperty("name").GetString() != fileName) continue;
+                    if (!asset.TryGetProperty("digest", out var hashNode)) continue;
+                    string hash = hashNode.GetString();
+                    long size = asset.GetProperty("size").GetInt64();
+                    if (hash == null || !hash.StartsWith("sha256:", StringComparison.Ordinal) || hash.Length != 71 ||
+                        size <= 0 || size > Limit) continue;
+                    try { Convert.FromHexString(hash.Substring(7)); }
+                    catch (FormatException) { continue; }
+                    assets.Add(new Asset(version, hash.Substring(7).ToUpperInvariant(),
+                        new Uri($"https://github.com/{repo}/releases/download/{Uri.EscapeDataString(tag)}/{Uri.EscapeDataString(fileName)}"), size, null, Prerelease: preview));
+                }
+            }
+            return assets;
+        }
+
+        internal static async Task<List<string>> AssetNames(string repository, string prefix, bool prereleases, CancellationToken token)
+        {
+            using var document = JsonDocument.Parse(await Http.GetStringAsync(
+                $"https://api.github.com/repos/{repository}/releases?per_page=50", token).ConfigureAwait(false));
+            var names = new SortedSet<string>(StringComparer.Ordinal);
+            foreach (var release in document.RootElement.EnumerateArray())
+            {
+                if (release.GetProperty("draft").GetBoolean() ||
+                    (!prereleases && release.GetProperty("prerelease").GetBoolean()) ||
+                    ReleaseVersion(release.GetProperty("tag_name").GetString(), prefix, release.GetProperty("prerelease").GetBoolean()) == null) continue;
+                foreach (var item in release.GetProperty("assets").EnumerateArray())
+                {
+                    var name = item.GetProperty("name").GetString();
+                    if (name != null && name.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)) names.Add(name);
+                }
+            }
+            return new List<string>(names);
+        }
+
+        private static string ReleaseVersion(string tag, string prefix, bool preview)
+        {
+            if (tag == null || !tag.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return null;
+            string version = tag.Substring(prefix.Length).TrimStart('v', 'V');
+            if (preview)
+            {
+                int suffix = version.IndexOfAny(new[] { '-', '+' });
+                if (suffix >= 0) version = version.Substring(0, suffix);
+            }
+            return ReleaseChecks.Parse(version) != null ? version : null;
+        }
+
+        internal static Asset ManualAsset(string path)
+        {
+            if (!File.Exists(path) || !path.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
+                throw new IOException("Choose an existing DLL file.");
+            long size = new FileInfo(path).Length;
+            if (size < 1 || size > Limit) throw new IOException("DLL size is outside the supported range.");
+            using var assembly = AssemblyDefinition.ReadAssembly(path);
+            foreach (var attribute in assembly.CustomAttributes)
+                if (attribute.AttributeType.FullName == "MelonLoader.MelonInfoAttribute" &&
+                    attribute.ConstructorArguments.Count >= 3 &&
+                    attribute.ConstructorArguments[2].Value is string version && ReleaseChecks.Parse(version) != null)
+                    return new Asset(version, Digest(path), null, size, path);
+            throw new IOException("The selected DLL has no supported MelonInfo version.");
+        }
+
+        internal static string PickDll(bool includeZip = false, CancellationToken cancellation = default)
+        {
+            var start = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe"))
+            {
+                UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true,
+                StandardOutputEncoding = System.Text.Encoding.UTF8
+            };
+            string command = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; Add-Type -AssemblyName System.Windows.Forms; " +
+                "$dialog = New-Object Windows.Forms.OpenFileDialog; $dialog.Title = 'Choose a mod DLL'; $dialog.AutoUpgradeEnabled = $false; " +
+                " $dialog.Filter = '" + (includeZip ? "Mod files (*.dll;*.zip)|*.dll;*.zip" : "Mod DLL (*.dll)|*.dll") + "'; $dialog.RestoreDirectory = $true; " +
+                "$owner = New-Object Windows.Forms.Form; $owner.TopMost = $true; " +
+                "try { if ($dialog.ShowDialog($owner) -eq 'OK') { [Console]::WriteLine($dialog.FileName) } } " +
+                "finally { $dialog.Dispose(); $owner.Dispose() }";
+            foreach (string arg in new[] { "-NoProfile", "-STA", "-Command", command }) start.ArgumentList.Add(arg);
+            using var process = Process.Start(start) ?? throw new IOException("Could not open the DLL picker.");
+            using var registration = cancellation.Register(() =>
+            {
+                try { if (!process.HasExited) process.Kill(); }
+                catch (InvalidOperationException) { }
+            });
+            string selected = process.StandardOutput.ReadToEnd().TrimEnd('\r', '\n');
+            process.WaitForExit();
+            cancellation.ThrowIfCancellationRequested();
+            if (process.ExitCode != 0) throw new IOException("The Windows DLL picker failed.");
+            return selected;
+        }
+
+        internal static List<Asset> Backups(ModRow row)
+        {
+            var assets = new List<Asset>();
+            var folder = Path.Combine(Root, "Backups");
+            if (!Directory.Exists(folder)) return assets;
+            foreach (var path in Directory.EnumerateFiles(folder, row.File + ".*.bak"))
+            {
+                var metadata = Path.GetFileName(path).Substring(row.File.Length + 1).Split('_');
+                if (metadata.Length != 3 || ReleaseChecks.Parse(metadata[0]) == null || metadata[1].Length != 64) continue;
+                assets.Add(new Asset(metadata[0], metadata[1], null, new FileInfo(path).Length, path));
+            }
+            return assets;
+        }
+
+        internal static async Task<string> Stage(ModRow row, Asset asset, Action<long, long> progress, Action verifying, CancellationToken token, List<ModRow> inventory = null)
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+            timeout.CancelAfter(TimeSpan.FromSeconds(60));
+            token = timeout.Token;
+            var folder = Path.Combine(Root, "Staging");
+            Directory.CreateDirectory(folder);
+            string path = Path.Combine(folder, Guid.NewGuid().ToString("N") + ".stage");
+            try
+            {
+                if (asset.Backup != null) File.Copy(asset.Backup, path);
+                else
+                {
+                    progress(0, asset.Size);
+                    Uri url = asset.Url;
+                    using var initial = await Http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
+                    using var redirect = (int)initial.StatusCode is 301 or 302 or 303 or 307 or 308
+                        ? await Http.GetAsync(ValidateRedirect(initial.Headers.Location), HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false)
+                        : null;
+                    var response = redirect ?? initial;
+                    response.EnsureSuccessStatusCode();
+                    if (response.Content.Headers.ContentLength is long length && length != asset.Size)
+                        throw new IOException("Release file length does not match the published size.");
+                    using var input = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
+                    using var output = File.Create(path);
+                    var buffer = new byte[8192];
+                    long received = 0;
+                    int count;
+                    while ((count = await input.ReadAsync(buffer, 0, buffer.Length, token).ConfigureAwait(false)) > 0)
+                    {
+                        received += count;
+                        if (received > asset.Size) throw new IOException("Release file exceeds its published size.");
+                        await output.WriteAsync(buffer, 0, count, token).ConfigureAwait(false);
+                        progress(received, asset.Size);
+                    }
+                    if (received != asset.Size) throw new IOException("Release download ended early.");
+                }
+                verifying();
+                token.ThrowIfCancellationRequested();
+                if (Digest(path) != asset.Digest) throw new IOException("SHA-256 verification failed.");
+                if (row != null) VerifyIdentity(row, path, asset.Version,
+                    row.State == ModState.FailedToLoad && asset.Backup != null ? inventory : null);
+                return path;
+            }
+            catch
+            {
+                File.Delete(path);
+                throw;
+            }
+        }
+
+        private static void VerifyIdentity(ModRow row, string path, string version, List<ModRow> recoveryInventory = null)
+        {
+            using var assembly = AssemblyDefinition.ReadAssembly(path);
+            using var baseline = AssemblyDefinition.ReadAssembly(row.Path);
+            if (assembly.Name.Name != baseline.Name.Name) throw new IOException("Assembly identity changed.");
+            if (recoveryInventory != null)
+            {
+                var remaining = recoveryInventory.FindAll(item => item != row);
+                var recovered = InspectInstall(path, version, remaining);
+                if (recovered.Name != row.Name) throw new IOException("The backup belongs to a different mod.");
+                return;
+            }
+            CheckDependencies(assembly, baseline);
+            CheckRuntimeAttributes(assembly, baseline);
+            foreach (var attribute in assembly.CustomAttributes)
+                if (attribute.AttributeType.FullName == "MelonLoader.MelonInfoAttribute" && attribute.ConstructorArguments.Count >= 3 &&
+                    attribute.ConstructorArguments[1].Value as string == row.Name &&
+                    ReleaseChecks.Parse(attribute.ConstructorArguments[2].Value as string) == ReleaseChecks.Parse(version)) return;
+            throw new IOException("The DLL identity or version does not match the requested package.");
+        }
+
+        private static HashSet<string> StringAttributes(AssemblyDefinition assembly, string attributeName)
+        {
+            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var attribute in assembly.CustomAttributes)
+                if (attribute.AttributeType.Name == attributeName)
+                    foreach (var argument in attribute.ConstructorArguments)
+                        if (argument.Value is CustomAttributeArgument[] items)
+                            foreach (var item in items)
+                                if (item.Value is string name) names.Add(name);
+            return names;
+        }
+
+        private static HashSet<string> Required(AssemblyDefinition assembly)
+        {
+            var required = StringAttributes(assembly, "MelonAdditionalDependenciesAttribute");
+            var optional = StringAttributes(assembly, "MelonOptionalDependenciesAttribute");
+            foreach (var reference in assembly.MainModule.AssemblyReferences)
+                if (!optional.Contains(reference.Name)) required.Add(reference.Name);
+            return required;
+        }
+
+        internal static bool CanDisable(ModRow row, List<ModRow> rows)
+        {
+            if (row.State == ModState.Disabled) return true;
+            using var target = AssemblyDefinition.ReadAssembly(row.Path);
+            foreach (var other in rows)
+            {
+                if (other == row || other.Path == row.Path || other.Path == null || other.State != ModState.Enabled) continue;
+                using var assembly = AssemblyDefinition.ReadAssembly(other.Path);
+                if (Required(assembly).Contains(target.Name.Name)) return false;
+            }
+            return true;
+        }
+
+        internal static bool CanEnable(ModRow row, List<ModRow> rows)
+        {
+            using var target = AssemblyDefinition.ReadAssembly(row.Path);
+            var required = Required(target);
+            var enabled = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var disabled = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var other in rows)
+            {
+                if (other == row || other.Path == null) continue;
+                using var assembly = AssemblyDefinition.ReadAssembly(other.Path);
+                if (other.State == ModState.Enabled) enabled.Add(assembly.Name.Name);
+                else disabled.Add(assembly.Name.Name);
+            }
+            foreach (var name in required)
+                if (disabled.Contains(name) && !enabled.Contains(name)) return false;
+            foreach (var name in StringAttributes(target, "MelonAdditionalDependenciesAttribute"))
+                if (!enabled.Contains(name)) return false;
+            return true;
+        }
+
+        private static void CheckRuntimeAttributes(AssemblyDefinition candidate, AssemblyDefinition baseline)
+        {
+            var attributes = new HashSet<string>(StringComparer.Ordinal)
+            {
+                "MelonGameAttribute", "MelonGameVersionAttribute", "MelonPlatformAttribute",
+                "MelonPlatformDomainAttribute", "VerifyLoaderVersionAttribute", "VerifyLoaderBuildAttribute"
+            };
+            foreach (var attribute in candidate.CustomAttributes)
+            {
+                if (!attributes.Contains(attribute.AttributeType.Name)) continue;
+                bool matched = false;
+                foreach (var previous in baseline.CustomAttributes)
+                {
+                    if (previous.AttributeType.FullName != attribute.AttributeType.FullName ||
+                        previous.ConstructorArguments.Count != attribute.ConstructorArguments.Count) continue;
+                    matched = true;
+                    for (int i = 0; i < previous.ConstructorArguments.Count; i++)
+                        if (!Equals(previous.ConstructorArguments[i].Value, attribute.ConstructorArguments[i].Value))
+                            matched = false;
+                    if (matched) break;
+                }
+                if (!matched) throw new IOException("The new DLL changes its runtime requirements: " + attribute.AttributeType.Name);
+            }
+        }
+
+        private static void CheckDependencies(AssemblyDefinition candidate, AssemblyDefinition baseline)
+        {
+            var required = Required(candidate);
+            var previous = Required(baseline);
+            foreach (var name in required)
+                if (!previous.Contains(name))
+                    throw new IOException("The new DLL adds a required assembly: " + name);
+            var baselineReferences = new Dictionary<string, Version>(StringComparer.OrdinalIgnoreCase);
+            foreach (var reference in baseline.MainModule.AssemblyReferences)
+                baselineReferences[reference.Name] = reference.Version;
+            foreach (var reference in candidate.MainModule.AssemblyReferences)
+            {
+                if (!required.Contains(reference.Name)) continue;
+                if (baselineReferences.TryGetValue(reference.Name, out var previousVersion) && reference.Version > previousVersion)
+                    throw new IOException("The new DLL requires a newer assembly: " + reference.Name);
+            }
+        }
+
+        private static Uri ValidateRedirect(Uri uri)
+        {
+            if (uri == null || !uri.IsAbsoluteUri || uri.Scheme != "https" || !uri.IsDefaultPort ||
+                uri.UserInfo.Length != 0 || uri.IdnHost is not ("release-assets.githubusercontent.com" or "objects.githubusercontent.com"))
+                throw new IOException("Unexpected GitHub release download location.");
+            return uri;
+        }
+
+        internal static object CreateOperation(ModRow row, bool current, bool target, string path, string hash)
+        {
+            string source = Target(row, current);
+            string destination = Target(row, target);
+            VerifyIdentity(row, source, row.Version);
+            return new { Source = source, Destination = destination, Original = Digest(source), row.Version, Staged = path, Hash = hash };
+        }
+
+        internal readonly record struct PackageIdentity(string Name, string Author, string Version, string Assembly, string[] RequiredMods);
+
+        internal static PackageIdentity InspectInstall(string path, string version, List<ModRow> inventory)
+        {
+            using var assembly = AssemblyDefinition.ReadAssembly(path);
+            var assemblies = new Dictionary<string, Version>(StringComparer.OrdinalIgnoreCase);
+            foreach (var loaded in AppDomain.CurrentDomain.GetAssemblies())
+            {
+                var name = loaded.GetName();
+                assemblies[name.Name] = name.Version;
+            }
+
+            var modDependencies = StringAttributes(assembly, "MelonAdditionalDependenciesAttribute");
+            var incompatible = StringAttributes(assembly, "MelonIncompatibleAssembliesAttribute");
+            var required = Required(assembly);
+            foreach (var row in inventory)
+            {
+                if (row.Path == null) continue;
+                using var existing = AssemblyDefinition.ReadAssembly(row.Path);
+                if (existing.Name.Name.Equals(assembly.Name.Name, StringComparison.OrdinalIgnoreCase))
+                    throw new IOException("This assembly is already installed. Use Manual Update.");
+                if (row.State == ModState.Enabled && (incompatible.Contains(existing.Name.Name) ||
+                    StringAttributes(existing, "MelonIncompatibleAssembliesAttribute").Contains(assembly.Name.Name)))
+                    throw new IOException("The DLL conflicts with enabled mod: " + row.Name);
+                if (required.Contains(existing.Name.Name)) modDependencies.Add(existing.Name.Name);
+            }
+            var enabled = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var row in inventory)
+                if (row.State == ModState.Enabled && row.Path != null)
+                {
+                    using var existing = AssemblyDefinition.ReadAssembly(row.Path);
+                    enabled.Add(existing.Name.Name);
+                }
+            foreach (string dependency in modDependencies)
+                if (!enabled.Contains(dependency)) throw new IOException("Required mod is missing or disabled: " + dependency);
+            foreach (var reference in assembly.MainModule.AssemblyReferences)
+                if (required.Contains(reference.Name) &&
+                    (!assemblies.TryGetValue(reference.Name, out var installed) ?
+                        !HasRuntimeReference(reference) : reference.Version > installed))
+                    throw new IOException("Required assembly is missing or older: " + reference.Name);
+
+            PackageIdentity identity = default;
+            bool gameMatched = false;
+            foreach (var attribute in assembly.CustomAttributes)
+            {
+                if (attribute.AttributeType.Scope.Name != "MelonLoader") continue;
+                var arguments = attribute.ConstructorArguments;
+                switch (attribute.AttributeType.Name)
+                {
+                    case "MelonInfoAttribute" when arguments.Count >= 4:
+                        if (arguments[0].Value is not TypeReference entry || !IsModEntry(entry.Resolve()))
+                            throw new IOException("The DLL must declare a MelonMod entry point.");
+                        identity = new PackageIdentity(arguments[1].Value as string, arguments[3].Value as string,
+                            arguments[2].Value as string, assembly.Name.Name, new List<string>(modDependencies).ToArray());
+                        break;
+                    case "MelonGameAttribute" when arguments.Count >= 2:
+                        gameMatched |= arguments[0].Value as string == "Hinterland" && arguments[1].Value as string == "TheLongDark";
+                        break;
+                    case "MelonGameVersionAttribute" when arguments.Count == 1:
+                        if (!(arguments[0].Value is string gameVersion) || ReleaseChecks.Parse(gameVersion) == null ||
+                            ReleaseChecks.Parse(gameVersion) != ReleaseChecks.Parse(ReleaseChecks.GameVersion))
+                            throw new IOException("The DLL declares a different game version.");
+                        break;
+                    case "VerifyLoaderVersionAttribute":
+                        VerifyLoaderRequirement(arguments);
+                        break;
+                    case "MelonPlatformAttribute" when arguments.Count == 1 && arguments[0].Value is CustomAttributeArgument[] platforms:
+                        int expected = Environment.Is64BitProcess
+                            ? (int)MelonLoader.MelonPlatformAttribute.CompatiblePlatforms.WINDOWS_X64
+                            : (int)MelonLoader.MelonPlatformAttribute.CompatiblePlatforms.WINDOWS_X86;
+                        if (!Array.Exists(platforms, platform => Convert.ToInt32(platform.Value) == expected || Convert.ToInt32(platform.Value) == 0))
+                            throw new IOException("The DLL does not support this Windows platform.");
+                        break;
+                    case "MelonPlatformDomainAttribute" when arguments.Count == 1:
+                        var domain = (MelonLoader.MelonPlatformDomainAttribute.CompatibleDomains)Convert.ToInt32(arguments[0].Value);
+                        if (domain != MelonLoader.MelonPlatformDomainAttribute.CompatibleDomains.IL2CPP &&
+                            domain != MelonLoader.MelonPlatformDomainAttribute.CompatibleDomains.UNIVERSAL)
+                            throw new IOException("The DLL does not support IL2CPP.");
+                        break;
+                    case "VerifyLoaderBuildAttribute":
+                    case "MelonPlatformAttribute":
+                    case "MelonPlatformDomainAttribute":
+                        throw new IOException("The DLL declares a runtime restriction this installer cannot verify.");
+                }
+            }
+            if (!gameMatched || string.IsNullOrWhiteSpace(identity.Name) || ReleaseChecks.Parse(identity.Version) == null ||
+                (version != null && ReleaseChecks.Parse(identity.Version) != ReleaseChecks.Parse(version)))
+                throw new IOException("The DLL must target The Long Dark and match the selected version.");
+            foreach (var row in inventory)
+                if (row.Name.Equals(identity.Name, StringComparison.OrdinalIgnoreCase))
+                    throw new IOException("A mod with this identity is already installed. Use Manual Update.");
+            return identity;
+        }
+
+        private static bool HasRuntimeReference(AssemblyNameReference reference)
+        {
+            string framework = System.Runtime.InteropServices.RuntimeEnvironment.GetRuntimeDirectory();
+            foreach (string candidate in new[] { Path.Combine(framework, reference.Name + ".dll"),
+                Path.Combine(MelonEnvironment.GameRootDirectory, "MelonLoader", "Il2CppAssemblies", reference.Name + ".dll") })
+            {
+                if (!File.Exists(candidate)) continue;
+                var name = System.Reflection.AssemblyName.GetAssemblyName(candidate);
+                if (name.Name == reference.Name && name.Version >= reference.Version) return true;
+            }
+            return false;
+        }
+
+        private static void VerifyLoaderRequirement(IList<CustomAttributeArgument> arguments)
+        {
+            Version required = null;
+            if (arguments.Count > 0 && arguments[0].Value is string text) required = ReleaseChecks.Parse(text);
+            else if (arguments.Count >= 3 && arguments[0].Value is int major &&
+                arguments[1].Value is int minor && arguments[2].Value is int build &&
+                (arguments.Count != 5 || string.IsNullOrEmpty(arguments[3].Value as string)))
+                required = new Version(major, minor, build, 0);
+            if (required == null) throw new IOException("The DLL declares an unsupported MelonLoader version restriction.");
+            bool exact = arguments[arguments.Count - 1].Value is true;
+            var installed = ReleaseChecks.Parse(ReleaseChecks.LoaderVersion);
+            if (installed < required || (exact && installed != required))
+                throw new IOException("The DLL declares a different MelonLoader requirement.");
+        }
+
+        private static bool IsModEntry(TypeDefinition entry)
+        {
+            for (int depth = 0; entry?.BaseType != null && depth < 16; depth++)
+            {
+                var parent = entry.BaseType;
+                if (parent.FullName == "MelonLoader.MelonMod" && parent.Scope.Name == "MelonLoader") return true;
+                if (parent.Scope != entry.Module) return false;
+                entry = parent.Resolve();
+            }
+            return false;
+        }
+
+        internal static string InstallTarget(string file)
+        {
+            if (string.IsNullOrEmpty(file) || file != Path.GetFileName(file) ||
+                file.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
+                !file.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) ||
+                file.Equals("TldModManager.dll", StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(file, file.Trim(), StringComparison.Ordinal))
+                throw new IOException("Choose a valid single DLL filename.");
+            foreach (string folder in new[] { MelonEnvironment.ModsDirectory, MelonEnvironment.PluginsDirectory,
+                Path.Combine(Root, "Disabled", "Mods"), Path.Combine(Root, "Disabled", "Plugins") })
+                if (File.Exists(Path.Combine(folder, file))) throw new IOException("A DLL with this filename is already installed.");
+            return Path.Combine(MelonEnvironment.ModsDirectory, file);
+        }
+
+        internal static bool HasAssemblyName(string file, string name)
+        {
+            using var assembly = AssemblyDefinition.ReadAssembly(file);
+            return assembly.Name.Name.Equals(name, StringComparison.OrdinalIgnoreCase);
+        }
+
+        internal static object InstallOperation(string file, string path, string digest, string repo) =>
+            new { Kind = "Install", Destination = InstallTarget(file), Staged = path, Hash = digest, Repository = repo };
+
+        internal static object RemoveOperation(ModRow row)
+        {
+            if (!Supports(row) || row.File.Equals("TldModManager.dll", StringComparison.OrdinalIgnoreCase))
+                throw new IOException("This mod cannot be uninstalled.");
+            VerifyIdentity(row, row.Path, row.Version);
+            return new { Kind = "Uninstall", Source = row.Path, Original = Digest(row.Path), row.Version };
+        }
+
+        internal static void Schedule(List<object> operations, bool restart)
+        {
+            Directory.CreateDirectory(Root);
+            string plan = Path.Combine(Root, Guid.NewGuid().ToString("N") + ".json");
+            string helper = Path.Combine(Root, "ApplyPackage.ps1");
+            using (var script = typeof(DllPackage).Assembly.GetManifestResourceStream("ApplyPackage.ps1"))
+            using (var file = File.Create(helper)) script.CopyTo(file);
+            using var game = Process.GetCurrentProcess();
+            File.WriteAllText(plan, JsonSerializer.Serialize(new
+            {
+                GamePid = game.Id, Started = game.StartTime.ToUniversalTime().Ticks.ToString(), Operations = operations, Restart = restart, Mods = MelonEnvironment.ModsDirectory
+            }));
+            var start = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe"))
+                { UseShellExecute = false, CreateNoWindow = true };
+            foreach (var arg in new[] { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", helper, "-Plan", plan })
+                start.ArgumentList.Add(arg);
+            using var process = Process.Start(start) ?? throw new IOException("Could not start the restart helper.");
+        }
+    }
+}
+
+
+
+
+

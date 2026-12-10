@@ -1,0 +1,37 @@
+using System;
+using System.IO;
+using System.Net;
+using System.Net.Http;
+using System.Text.Json;
+using UnityEngine;
+
+namespace TldModManager
+{
+    public sealed partial class ManagerMod
+    {
+        private GUIStyle messageStyle;
+        private void DrawMessage(Rect area, string message, Color color)
+        {
+            if (string.IsNullOrWhiteSpace(message)) return;
+            messageStyle ??= new GUIStyle(LabelStyle(16, false, TextAnchor.UpperLeft)) { wordWrap = true };
+            messageStyle.normal.textColor = color;
+            GUI.Label(area, new GUIContent(message, message), messageStyle);
+        }
+
+        private static string FriendlyError(Exception error) => error switch
+        {
+            HttpRequestException http when http.StatusCode == HttpStatusCode.NotFound =>
+                "GitHub repository or release not found. Check the address and selected release.",
+            HttpRequestException http when http.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.TooManyRequests =>
+                "GitHub refused or rate-limited the request. Try again later.",
+            HttpRequestException => "Could not reach GitHub or download the release asset. Try again.",
+            OperationCanceledException => "The request timed out or was canceled.",
+            BadImageFormatException => "The selected file is not a valid managed mod DLL.",
+            Mono.Cecil.AssemblyResolutionException => "The DLL references an assembly that could not be resolved.",
+            JsonException => "The server returned invalid release data.",
+            UnauthorizedAccessException => "Windows denied access to the package file.",
+            IOException => error.Message,
+            _ => "The package could not be verified. See the MelonLoader log for details."
+        };
+    }
+}

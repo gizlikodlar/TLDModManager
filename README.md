@@ -1,2 +1,112 @@
-# TLDModManager
-In-game mod management for The Long Dark on Steam.
+# TLD Mod Manager
+
+[![Version](docs/badges/version.svg)](https://github.com/gizlikodlar/TLDModManager/releases/tag/v0.9.0)
+[![Total Downloads](docs/badges/total-downloads.svg)](https://github.com/gizlikodlar/TLDModManager/releases)
+[![Latest Downloads](docs/badges/latest-downloads.svg)](https://github.com/gizlikodlar/TLDModManager/releases/tag/v0.9.0)
+[![Stars](docs/badges/stars.svg)](https://github.com/gizlikodlar/TLDModManager/stargazers)
+[![Watchers](docs/badges/watchers.svg)](https://github.com/gizlikodlar/TLDModManager/watchers)
+
+Manage The Long Dark mods from the game's main menu. Review your installed mods, find releases, and queue supported changes for when the game closes.
+
+[![Download Latest Release](docs/badges/download.svg)](https://github.com/gizlikodlar/TLDModManager/releases/tag/v0.9.0)
+
+This is a private Windows beta. Repository and download links require access to the private project. Statistic badges display their availability without sending private repository data to a third-party badge service.
+
+## Requirements and installation
+
+| Requirement | Supported setup |
+| --- | --- |
+| The Long Dark | Steam on Windows, tested on 2.61 |
+| MelonLoader | [0.7.2](https://github.com/LavaGang/MelonLoader/releases/tag/v0.7.2) |
+| Other mods and DLC | None required by Mod Manager |
+
+1. Close The Long Dark.
+2. Download `TldModManager.dll` from the beta release.
+3. In Steam, select **The Long Dark → Manage → Browse local files**. Copy the DLL into the game's `Mods` folder.
+4. Launch the game and select **Mods** in the lower-right corner of the main menu.
+
+The DLL includes the exit helper and interface resources. MelonLoader is installed separately.
+
+<img src="docs/images/launcher.jpg" width="280" alt="Mods button on the game main menu">
+
+## Manage installed mods
+
+<img src="docs/images/panel.jpg" width="540" alt="Main Mod Manager panel in The Long Dark">
+
+The panel lists detected mods and their installed versions. Its update indicator checks known GitHub sources in the background. Click the refresh icon to run another check. Click a mod's gear beside its version to open **Manage Mod**.
+
+- **Enable or disable.** Use a row's switch. The manager moves disabled DLLs into its reserved folder and returns them to their original path when enabled. Switching back before exit cancels the pending switch change.
+- **Update.** Choose **Update** for a particular release, or **Update All** for updates with sufficient compatibility evidence. Follow the per-mod download and verification status. A staged transfer can be canceled before it is applied.
+- **Rollback.** Open **Manage Mod** and select **Restore** beside a previous version. A verified local backup can be used offline. A remote release must pass the same verification as an update.
+- **Apply.** Quit normally, or use **Restart Game** to close the game, apply the queued operations and reopen it through Steam.
+
+Release update as seen in game:
+
+| Update available | Downloading | Pending restart |
+| --- | --- | --- |
+| ![Available update](docs/images/update.jpg) | ![Download progress](docs/images/downloading.jpg) | ![Verified package pending restart](docs/images/update-pending.jpg) |
+
+<img src="docs/images/manage.jpg" width="580" alt="Manage Mod window with version history and local backup">
+
+### Repository connections and local mods
+
+<img src="docs/images/connect.jpg" width="580" alt="Connect Repository fields in the Manage Mod window">
+
+Use **Connect Repository** or **Edit Repository** to supply a GitHub repository, choose an exact DLL asset, and optionally set a release tag prefix or include pre-releases. The installed DLL must match the selected release stream. Separate DLLs in the same repository can use different settings. **Disconnect** removes online tracking for that mod.
+
+**Local Mod** entries can be enabled, disabled, backed up, restored and uninstalled. **Manual Update** opens a local DLL picker and verifies the replacement against the installed assembly.
+
+## Add and remove mods
+
+<img src="docs/images/add.jpg" width="620" alt="Add Mod menu in the game">
+
+Use **+ Add Mod** in the footer.
+
+| Option | What it does |
+| --- | --- |
+| **Install from File** | Select a single DLL from your computer and review its identity, requirements and target. |
+| **Install from GitHub** | Enter a repository URL, select an official DLL asset and release, then review the verified package. |
+| **Browse Mods** | Search community ModLists entries and inspect publisher, version, compatibility, dependencies and installed status. Supported DLLs can be queued from the catalog. |
+| **Restore Uninstalled Mods** | Reinstall a previously removed mod from a verified local backup. |
+
+<img src="docs/images/catalog.jpg" width="620" alt="Browse Mods showing compatibility, a dependency, and a disabled ZIP installation action">
+
+<img src="docs/images/restore.jpg" width="620" alt="Restore Uninstalled Mods showing a verified local backup">
+
+Under **Manage Mod**, choose **Uninstall Mod** and confirm. A pending uninstall can be canceled before the game closes. Uninstall preserves the mod's settings, its repository connection and a verified DLL backup. The manager's own uninstall and disable controls are locked.
+
+## Verification and recovery
+
+Mod Manager inspects DLL metadata without executing the candidate. It checks declared dependencies and runtime requirements, rejects filename and assembly conflicts, and verifies online asset length and SHA-256. Compatibility checks use available metadata and cannot predict every runtime failure. Existing DLLs are backed up before replacement or removal. The exit helper verifies file hashes again after the game process closes.
+
+| Location under the game folder | Contents |
+| --- | --- |
+| `UserData/TldModManager/Backups` | Previous versions saved before updates and switches |
+| `UserData/TldModManager/Uninstalled` | Verified copies of uninstalled mods |
+| `UserData/TldModManager/Disabled/Mods` | Disabled DLLs |
+| `UserData/TldModManager/Operations.log` | File operations and recovery details |
+| `MelonLoader/Latest.log` | Loader and startup diagnostics |
+
+If a mod is present on disk but failed to register, look for **Failed to Load**. From the main menu, a supported DLL in this state can be disabled, uninstalled or rolled back to a local backup.
+
+If the game crashes before reaching the main menu, close it completely, check `MelonLoader/Latest.log`, and move the suspect DLL out of the active `Mods` or `Plugins` folder. A verified backup can be copied back to its original DLL path with the game closed. As a startup diagnostic, MelonLoader 0.7.2 accepts `--no-mods` in Steam launch options. This also disables Mod Manager for that launch. Remove the option before normal modded play. [MelonLoader 0.7.2 documentation](https://github.com/LavaGang/MelonLoader/blob/v0.7.2/README.md)
+
+See the [beta verification notes](TESTING.md) for completed checks and scenarios still pending.
+
+## Limitations and roadmap
+
+| Available in this beta | Planned |
+| --- | --- |
+| Verified single DLLs in the game's Mods folder | ZIP, multi-file packages and file-ownership manifests |
+| Manual downloads and post-exit application | Manager and helper self-update |
+| In-game recovery controls and local backups | Dedicated external recovery tooling |
+
+ZIP and unsupported catalog entries remain visible for inspection with installation disabled. Packages requiring additional files or plugins should use the original author's installation instructions. The beta targets Steam Windows.
+
+## Build and license
+
+Use PowerShell with a local The Long Dark installation containing MelonLoader and its generated IL2CPP assemblies. Run `Build.ps1` with a .NET SDK installed. For a custom installation supply `-GameDir`, `-RuntimeDir` or `-Compiler`. Output is written to `dist/TldModManager.dll`.
+
+TLD Mod Manager is free for personal use under the [project license](LICENSE). The icons are covered by the [Lucide license](assets/lucide/LICENSE). This is an unofficial community project.
+
+Report problems through [GitHub Issues](https://github.com/gizlikodlar/TLDModManager/issues). Include the game, MelonLoader and mod versions, reproduction steps, and relevant log excerpts.
