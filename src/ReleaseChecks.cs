@@ -173,10 +173,14 @@ namespace TldModManager
             string saved = null;
             try
             {
+                if (IsManagerRow(row))
+                {
+                    saved = "gizlikodlar/TLDModManager";
+                    return await Verify(row, saved, "Official Mod Manager repository", entries, token)
+                        .ConfigureAwait(false);
+                }
                 if (IsDisconnected(row)) return new Result(row, null, "Local Mod", new List<DllPackage.Asset>());
                 saved = GetBinding(row);
-                if (row.File == "TldModManager.dll" && row.Name == "TLD Mod Manager")
-                    return new Result(row, null, "Local Mod", new List<DllPackage.Asset>());
                 if (saved != null)
                 {
                     var known = await Verify(row, saved, "Saved GitHub connection", entries, token).ConfigureAwait(false);
@@ -380,8 +384,14 @@ namespace TldModManager
             File.Move(temp, RegistryPath, true);
         }
 
+        private static bool IsManagerRow(ModRow row) =>
+            string.Equals(row.File, "TldModManager.dll", StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(row.Name, "TLD Mod Manager", StringComparison.Ordinal);
+
         internal static SourceOptions Options(ModRow row, string repo = null)
         {
+            if (IsManagerRow(row) && string.Equals(repo, "gizlikodlar/TLDModManager", StringComparison.OrdinalIgnoreCase))
+                return new SourceOptions(repo, "TldModManager.dll", "", false);
             lock (RegistryLock)
             {
                 var data = ReadRegistry();

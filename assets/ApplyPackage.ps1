@@ -370,6 +370,15 @@ try {
         ApplyUninstall $job $batch.Mods
         continue
     }
+    if ([IO.Path]::GetFileName($job.Source) -eq 'TldModManager.dll' -or
+        [IO.Path]::GetFileName($job.Destination) -eq 'TldModManager.dll') {
+        $manager = [IO.Path]::GetFullPath((Join-Path $batch.Mods 'TldModManager.dll'))
+        if (!$job.Staged -or [IO.Path]::GetFullPath($job.Source) -ne $manager -or
+            [IO.Path]::GetFullPath($job.Destination) -ne $manager) {
+            throw 'Mod Manager can only be updated in place with a staged DLL.'
+        }
+        RequireChild $job.Staged (Join-Path $root 'Staging')
+    }
     if ((Digest $job.Source) -ne $job.Original) { throw 'The installed DLL changed since the operation was scheduled.' }
     if ($job.Source -ne $job.Destination -and (Test-Path -LiteralPath $job.Destination)) { throw 'The destination is occupied.' }
     if ($job.Staged -and (Digest $job.Staged) -ne $job.Hash) { throw 'The staged DLL failed SHA-256 verification.' }
