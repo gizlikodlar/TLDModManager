@@ -249,6 +249,9 @@ namespace TldModManager
                         : "SHA-256 mismatch. Select the matching asset or reinstall the official DLL for this version.";
                 return new Result(row, null, reason, new List<DllPackage.Asset>());
             }
+            if (IsManagerRow(row))
+                assets.RemoveAll(asset => asset.Prerelease &&
+                    (Parse(asset.Version) != Parse(row.Version) || asset.Digest != verifiedHash));
             assets = SelectUniqueVersions(assets);
             SaveBinding(row, repo, row.State == ModState.Enabled ? current : null, options, proposed.HasValue);
             for (int i = 0; i < assets.Count; i++)
@@ -391,7 +394,7 @@ namespace TldModManager
         internal static SourceOptions Options(ModRow row, string repo = null)
         {
             if (IsManagerRow(row) && string.Equals(repo, "gizlikodlar/TLDModManager", StringComparison.OrdinalIgnoreCase))
-                return new SourceOptions(repo, "TldModManager.dll", "", false);
+                return new SourceOptions(repo, "TldModManager.dll", "", true);
             lock (RegistryLock)
             {
                 var data = ReadRegistry();
