@@ -3,8 +3,8 @@
 [![Version](docs/badges/version.svg)](https://github.com/gizlikodlar/TLDModManager/releases/tag/v0.9.0)
 [![Total Downloads](https://img.shields.io/github/downloads/gizlikodlar/TLDModManager/TldModManager.dll?label=Total%20Downloads&displayAssetName=false&color=18743a)](https://github.com/gizlikodlar/TLDModManager/releases)
 [![Latest Downloads](https://img.shields.io/github/downloads/gizlikodlar/TLDModManager/v0.9.0/TldModManager.dll?label=Latest%20Downloads&displayAssetName=false&color=28679b)](https://github.com/gizlikodlar/TLDModManager/releases/tag/v0.9.0)
-[![Stars](https://img.shields.io/github/stars/gizlikodlar/TLDModManager?label=Stars&color=925c00)](https://github.com/gizlikodlar/TLDModManager/stargazers)
-[![Watchers](https://img.shields.io/github/watchers/gizlikodlar/TLDModManager?label=Watchers&color=6741a6)](https://github.com/gizlikodlar/TLDModManager/watchers)
+[![Stars](https://img.shields.io/github/stars/gizlikodlar/TLDModManager?label=Stars&color=925c00)](https://github.com/gizlikodlar/TLDModManager)
+[![Watchers](https://img.shields.io/github/watchers/gizlikodlar/TLDModManager?label=Watchers&color=6741a6)](https://github.com/gizlikodlar/TLDModManager)
 
 Manage The Long Dark mods from the game's main menu. Review your installed mods, find releases, and queue supported changes for when the game closes.
 
