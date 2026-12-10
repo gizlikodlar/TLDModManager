@@ -12,6 +12,10 @@ Manage The Long Dark mods from the game's main menu. Review your installed mods,
 
 This is a Windows beta. The download button and version badge open the v0.9.0 pre-release.
 
+<img src="docs/images/main-menu-overlay.jpg" width="960" alt="Mod Manager open on The Long Dark main menu">
+
+*Screenshots show the current Steam development build. The download above is the v0.9.0 beta.*
+
 ## Development source
 
 The repository also contains ongoing development beyond the downloadable v0.9.0 beta. The download link above always opens that published beta.
@@ -41,11 +45,9 @@ On the current Windows Steam candidate, a player verified normal startup, the ma
 
 The DLL includes the exit helper and interface resources. MelonLoader is installed separately.
 
-<img src="docs/images/launcher.jpg" width="280" alt="Mods button on the game main menu">
 
 ## Manage installed mods
 
-<img src="docs/images/panel.jpg" width="540" alt="Main Mod Manager panel in The Long Dark">
 
 The panel lists detected mods and their installed versions. Its update indicator checks known GitHub sources in the background. Click the refresh icon to run another check. Click a mod's gear beside its version to open **Manage Mod**.
 
@@ -54,25 +56,29 @@ The panel lists detected mods and their installed versions. Its update indicator
 - **Rollback.** Open **Manage Mod** and select **Restore** beside a previous version. A verified local backup can be used offline. A remote release must pass the same verification as an update.
 - **Apply.** Quit normally, or use **Restart Game** to close the game, apply the queued operations and reopen it through Steam.
 
-Release update as seen in game:
+<img src="docs/images/manage-mod-version-history.jpg" width="580" alt="Manage Mod window with version history and local backup">
 
-| Update available | Downloading | Pending restart |
-| --- | --- | --- |
-| ![Available update](docs/images/update.jpg) | ![Download progress](docs/images/downloading.jpg) | ![Verified package pending restart](docs/images/update-pending.jpg) |
+<details>
+<summary>See the reinstall confirmation</summary>
 
-<img src="docs/images/manage.jpg" width="580" alt="Manage Mod window with version history and local backup">
+<img src="docs/images/confirm-reinstall.jpg" width="620" alt="Confirmation for reinstalling the installed mod version">
+
+</details>
 
 ### Repository connections and local mods
 
-<img src="docs/images/connect.jpg" width="580" alt="Connect Repository fields in the Manage Mod window">
 
 Use **Connect Repository** or **Edit Repository** to supply a GitHub repository, choose an exact DLL asset, and optionally set a release tag prefix or include pre-releases. The installed DLL must match the selected release stream. Separate DLLs in the same repository can use different settings. **Disconnect** removes online tracking for that mod.
 
 **Local Mod** entries can be enabled, disabled, backed up, restored and uninstalled. **Update from File** opens a local DLL picker and verifies the replacement against the installed assembly.
 
+### Compatibility and update status
+
+**Up to date** describes release availability. Browse Mods separately shows **Working**, **Still Working**, **Not Tested**, **Not Working**, or **Unknown** for the detected game version. A confirmed incompatibility blocks catalog installation. Untested or unknown compatibility can be reviewed before installation.
+
 ## Add and remove mods
 
-<img src="docs/images/add.jpg" width="620" alt="Add Mod menu in the game">
+<img src="docs/images/add-mod-menu.jpg" width="620" alt="Add Mod menu in the game">
 
 Use **+ Add Mod** in the footer.
 
@@ -83,11 +89,15 @@ Use **+ Add Mod** in the footer.
 | **Browse Mods** | Search community ModLists entries and inspect publisher, version, compatibility, dependencies and installed status. Supported DLLs can be queued from the catalog. |
 | **Restore Uninstalled Mods** | Reinstall a previously removed mod from a verified local backup. |
 
-<img src="docs/images/catalog.jpg" width="620" alt="Browse Mods showing compatibility, a dependency, and a disabled ZIP installation action">
+<img src="docs/images/browse-mods-catalog.jpg" width="620" alt="Browse Mods showing catalog entries, compatibility labels, and install availability">
 
-<img src="docs/images/restore.jpg" width="620" alt="Restore Uninstalled Mods showing a verified local backup">
+<img src="docs/images/restore-uninstalled-mods.jpg" width="620" alt="Restore Uninstalled Mods showing a verified local backup">
 
 Under **Manage Mod**, choose **Uninstall Mod** and confirm. A pending uninstall can be canceled before the game closes. Uninstall preserves the mod's settings, its repository connection and a verified DLL backup. The manager's own uninstall and disable controls are locked.
+
+<img src="docs/images/review-installation.jpg" width="620" alt="Review Installation with dependency and restart details">
+
+<img src="docs/images/review-uninstallation.jpg" width="620" alt="Review Uninstallation with backup and restart information">
 
 ## Verification and recovery
 

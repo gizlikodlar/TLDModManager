@@ -85,7 +85,7 @@ Only actionable work is tracked. Evidence in parentheses applies to the complete
 
 ## 16. UI
 
-- **Not Started** — Verify panel order, footer, independent scrollbars, modalities, Add Mod icons, Manage Mod layout and actionable review at multiple resolutions
+- **Partially Completed** — Verify panel order, footer, independent scrollbars, modalities, Add Mod icons, Manage Mod layout and actionable review at multiple resolutions. Current F12 screenshots show the main panel, Add Mod, Browse Mods, version history, reinstall, uninstall and a dependency installation plan. Interaction and multiple-resolution checks remain open.
 
 ## 17. Architecture
 
@@ -104,7 +104,7 @@ Only actionable work is tracked. Evidence in parentheses applies to the complete
 
 ## 20. Screenshots and badges
 
-- **Not Started** — Capture actual current UI and update badge links while retaining Stars and Watchers. Foreground client capture produced a black frame during Steam startup and was not accepted as a screenshot. Gameplay-visible verification remains open.
+- **Completed** — Reviewed all 15 current 3840×2160 Steam F12 captures and published eight optimized screenshots under docs/images/. README identifies the current development build and retains the published beta links.
 
 ## 21. Stable release
 
