@@ -263,8 +263,7 @@ namespace TldModManager
                 return new Result(row, null, reason, new List<DllPackage.Asset>());
             }
             if (IsManagerRow(row))
-                assets.RemoveAll(asset => asset.Prerelease &&
-                    (Parse(asset.Version) != Parse(row.Version) || asset.Digest != verifiedHash));
+                assets = SelectManagerReleaseChannel(assets, Parse(row.Version), verifiedHash);
             assets = SelectUniqueVersions(assets);
             SaveBinding(row, repo, row.State == ModState.Enabled ? current : null, options, proposed.HasValue);
             for (int i = 0; i < assets.Count; i++)
@@ -327,6 +326,11 @@ namespace TldModManager
             catch (Exception failure) when (failure is IOException or UnauthorizedAccessException or JsonException) { }
             return new Result(row, repository, "Saved GitHub connection", new List<DllPackage.Asset>(), error);
         }
+
+        private static List<DllPackage.Asset> SelectManagerReleaseChannel(
+            List<DllPackage.Asset> assets, Version installed, string digest) =>
+            assets.FindAll(asset => !asset.Prerelease ||
+                (Parse(asset.Version) == installed && asset.Digest == digest));
 
         private static List<DllPackage.Asset> SelectUniqueVersions(List<DllPackage.Asset> assets)
         {
