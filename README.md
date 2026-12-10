@@ -65,10 +65,21 @@ The panel lists detected mods and their installed versions. Its update indicator
 
 </details>
 
+<details>
+<summary>See a queued change before restart</summary>
+
+<img src="docs/images/disable-pending.jpg" width="520" alt="Disable Pending (Restart Required) with Cancel and Restart Game controls">
+
+</details>
+
 ### Repository connections and local mods
 
 
 Use **Connect Repository** or **Edit Repository** to supply a GitHub repository, choose an exact DLL asset, and optionally set a release tag prefix or include pre-releases. The installed DLL must match the selected release stream. Separate DLLs in the same repository can use different settings. **Disconnect** removes online tracking for that mod.
+
+<img src="docs/images/connect-repository-form.jpg" width="660" alt="Connect Repository with GitHub URL, release asset, tag prefix and pre-release controls">
+
+<img src="docs/images/repository-connected.jpg" width="660" alt="Verified Smart Fire Test Kit connection using its own DLL and testkit tag prefix">
 
 **Local Mod** entries can be enabled, disabled, backed up, restored and uninstalled. **Update from File** opens a local DLL picker and verifies the replacement against the installed assembly.
 
@@ -120,6 +131,12 @@ See the [beta verification notes](TESTING.md) for completed checks and scenarios
 ### Recover Mod Manager after a failed self-update
 
 The development repository includes an [offline recovery guide and script](RECOVERY.md). Close the game and select a verified backup from your installation. Recovery retains the previous DLL and leaves settings and source links in UserData. The published beta does not bundle this script.
+
+## Troubleshooting
+
+**Repository not found:** Try the repository URL in the form `https://github.com/owner/repository`. Use **Find DLLs**, choose the asset for your installed mod, and select **Verify & Save**. For projects that publish several DLLs, check the exact asset, tag prefix, and pre-release setting.
+
+**A change is pending:** Changes apply when the game exits. Use **Cancel** beside the pending operation to keep the current state.
 
 ## Limitations and roadmap
 

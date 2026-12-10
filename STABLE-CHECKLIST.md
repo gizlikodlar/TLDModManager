@@ -60,6 +60,8 @@ Only actionable work is tracked. Evidence in parentheses applies to the complete
 
 ## 11. Repository bindings
 
+- **Completed** — User observed rejection of an incorrect GitHub URL and successfully verified and saved the correct Smart Fire Test Kit repository in Steam. The saved view shows SmartFireTestKit.dll, testkit- and pre-releases enabled (docs/images/repository-connected.jpg).
+
 - **Partially Completed** — Verify Smart Fire Starting disconnect/reconnect (Steam log 16:35)
 - **Not Started** — Test direct release URL, asset, tag prefix, prerelease, Test Kit separation and persistence
 
@@ -80,6 +82,8 @@ Only actionable work is tracked. Evidence in parentheses applies to the complete
 - **Not Started** — Verify View Error, Retry and Dismiss
 
 ## 15. Pending operations
+
+- **Completed** — Current Steam capture shows Disable Pending (Restart Required), Cancel, and Restart Game. This verifies visual staging, not application after exit (docs/images/disable-pending.jpg).
 
 - **Not Started** — Verify seven status labels, conflicts, cancellation, dependency consistency and apply after exit
 
