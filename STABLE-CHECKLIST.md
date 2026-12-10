@@ -41,7 +41,7 @@ Only actionable work is tracked. Evidence in parentheses applies to the complete
 ## 8. Rate limit and cache
 
 - **Partially Completed** — Inspect deduplication, reset parsing, persisted cooldown and verified-cache fallback (DllPackage.cs and ReleaseChecks.cs)
-- **Partially Completed** — Test current cooldown persistence across restart, expiry and stale cache fallbacks. Header simulation passed 5 cases from DllPackage.RateLimitReset: ordinary 403, exhausted 403, Retry-After precedence, 429 fallback and 503.
+- **Partially Completed** — Test current cooldown persistence across restart, expiry and stale cache fallbacks. In isolated .NET processes, current read/write source preserved an active cooldown across process restart and ignored expired or malformed records. Live MelonLoader restart remains open. Header simulation passed 5 cases from DllPackage.RateLimitReset: ordinary 403, exhausted 403, Retry-After precedence, 429 fallback and 503.
 
 ## 9. Browse Mods
 
@@ -50,7 +50,7 @@ Only actionable work is tracked. Evidence in parentheses applies to the complete
 
 ## 10. BetterFlasks and packages
 
-- **Partially Completed** — Inspect v1.0.1 asset and existing package gate
+- **Partially Completed** — Inspect v1.0.1 asset and existing package gate. GitHub lists one DLL with digest 9b37c8ae…; the live catalog declares 1.0.1 but points to v1.0.2 and a latest alias for the same filename. The multiple-URL gate is conservative; the version mismatch independently prevents treating this as a verified v1.0.1 recipe.
 - **Not Started** — Verify authoritative layout and hashes before permitting installation
 - **Not Started** — Test ZIP path validation, package rollback and settings preservation
 
