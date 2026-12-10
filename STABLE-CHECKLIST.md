@@ -58,7 +58,7 @@ Only actionable work is tracked. Evidence in parentheses applies to the complete
 
 - **Partially Completed** — Inspect v1.0.1 asset and existing package gate. GitHub lists one DLL with digest 9b37c8ae…; the live catalog declares 1.0.1 but points to v1.0.2 and a latest alias for the same filename. The multiple-URL gate is conservative; the version mismatch independently prevents treating this as a verified v1.0.1 recipe.
 - **Not Started** — Verify authoritative layout and hashes before permitting installation
-- **Not Started** — Test ZIP path validation, package rollback and settings preservation
+- **Partially Completed** — Current exit helper passed isolated Install, ReplacePackage, Uninstall and Restore operations. The fixture verified ownership receipt creation/removal and exact hashes of the companion file and saved JSON. Steam ZIP staging and live restart remain open. Two inert ZIP fixtures are prepared locally.
 
 ## 11. Repository bindings
 
@@ -68,6 +68,8 @@ Only actionable work is tracked. Evidence in parentheses applies to the complete
 - **Not Started** — Test direct release URL, asset, tag prefix, prerelease, Test Kit separation and persistence
 
 ## 12. Dependencies
+
+- **Partially Completed** — Re-ran eight dependency graph assertions and four current-helper scenarios covering grouped Enable/Disable, destination collision and second-move rollback. Archived Steam QA also covered transitive activation, optional dependencies and group cancellation. Missing-dependency remote installation, dependent uninstall and Update All on the current candidate remain open.
 
 - **Not Started** — Verify recursive install and enable, shared dependencies, cycles, version conflicts and review order
 - **Not Started** — Verify disable, uninstall, Required By and group cancellation
