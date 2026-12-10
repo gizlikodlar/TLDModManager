@@ -20,7 +20,7 @@ Only actionable work is tracked. Evidence in parentheses applies to the complete
 ## 4. Self-update
 
 - **Partially Completed** — Verify detection, review, download, identity, digest, staging, backup and restart (ReleaseChecks.cs, ApplyPackage.ps1 and historical self-restart.log)
-- **Not Started** — Verify offline recovery, retained data and failure behavior with current candidate
+- **Partially Completed** — Verify offline recovery in Steam. Isolated recovery passed valid restore and corrupt backup rejection and preserved pre-recovery DLL and settings hashes (tools/Restore-ModManager.ps1 and RECOVERY.md).
 - **Blocked** — Verify real official-channel upgrade: no newer stable asset
 
 ## 5. Startup
