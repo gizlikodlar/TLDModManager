@@ -507,9 +507,9 @@ namespace TldModManager
                             fileMessages.Remove(row);
                         }
                         GUI.Label(area, new GUIContent("", transfer.Error ?? "Transfer failed"));
-                        var retry = new Rect(area.xMax - 73, area.y + 32, 73, 25);
-                        if (attempts.ContainsKey(row)) Text(retry, "Retry", 16, Muted, alignment: TextAnchor.MiddleRight);
-                        if (attempts.ContainsKey(row) && MainControlsEnabled && Click(retry, "Retry transfer")) RetryTransfer(row);
+                        var retry = new Rect(area.xMax - 74, area.y + 31, 74, 29);
+                        if (attempts.ContainsKey(row) && Control(retry, "Retry", Muted, MainControlsEnabled))
+                            RetryTransfer(row);
                         break;
                 }
                 return;
