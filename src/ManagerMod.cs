@@ -44,7 +44,6 @@ namespace TldModManager
         private GUIStyle titleStyle;
         private Font regularFont;
         private Font mediumFont;
-        private GUIStyle updateStyle;
         private Font semiboldFont;
         private readonly Dictionary<(int, bool, TextAnchor), GUIStyle> labels = new();
         private readonly List<UICamera> suspendedCameras = new();
@@ -297,7 +296,7 @@ namespace TldModManager
             style.normal.textColor = ErrorColor;
             string message = failure.Error ?? "Transfer failed.";
             float height = style.CalcHeight(new GUIContent(message), view.width - 24) + 8;
-            failedScroll = GUI.BeginScrollView(view, failedScroll, new Rect(0, 0, view.width - 20, height));
+            failedScroll = BeginManagerScroll(view, failedScroll, new Rect(0, 0, view.width - 20, height));
             try { GUI.Label(new Rect(0, 0, view.width - 24, height), message, style); }
             finally { GUI.EndScrollView(); }
         }
@@ -322,8 +321,8 @@ namespace TldModManager
                     scroll.y = Mathf.Clamp(scroll.y + Event.current.delta.y * 48, 0, max);
                     Event.current.Use();
                 }
-                if (MainControlsEnabled) scroll.y = GUI.VerticalSlider(new Rect(w - 16, list.y + 3, 6, list.height - 6),
-                    Mathf.Clamp(scroll.y, 0, max), 0, max, scrollTrack, scrollThumb);
+                if (MainControlsEnabled) scroll.y = DrawManagerScrollbar(new Rect(w - 16, list.y + 3, 6, list.height - 6),
+                    Mathf.Clamp(scroll.y, 0, max), max);
             }
             else scroll.y = 0;
 
@@ -389,8 +388,8 @@ namespace TldModManager
             foreach (var entry in transfers.Values)
                 if (entry.Phase == TransferPhase.Ready) previews++;
             Text(new Rect(Inset, h - 74, w - 2 * Inset - 340, 42), $"{previews} {(previews == 1 ? "change" : "changes")} pending restart", 18, previews == 0 ? Muted : Pending);
-            if (ActionPill(new Rect(w - Inset - 320, h - 74, 140, 42), "Update All", HasUpdate())) UpdateAll();
-            if (ActionPill(new Rect(w - Inset - 170, h - 74, 170, 42), "Restart Game", previews > 0 && activeTransfer == null && queuedTransfers.Count == 0)) RestartGame();
+            if (Control(new Rect(w - Inset - 320, h - 74, 140, 42), "Update All", Green, MainControlsEnabled && HasUpdate())) UpdateAll();
+            if (Control(new Rect(w - Inset - 170, h - 74, 170, 42), "Restart Game", Muted, MainControlsEnabled && previews > 0 && activeTransfer == null && queuedTransfers.Count == 0)) RestartGame();
         }
 
         private int AvailableUpdateCount()
@@ -545,15 +544,9 @@ namespace TldModManager
             }
             else if (release?.Status == ReleaseStatus.Available && CanDownload(row, Latest(row)))
             {
-                var style = updateStyle ??= new GUIStyle(LabelStyle(18, false, TextAnchor.MiddleLeft));
-                if (mediumFont) style.font = mediumFont;
-                style.normal.textColor = Green;
-                var updateLabel = new GUIContent("Update");
-                float labelWidth = style.CalcSize(updateLabel).x;
-                var button = new Rect(area.xMax - labelWidth - 24, area.y, labelWidth + 24, area.height);
-                Icon(downloadIcon, new Rect(button.x, button.center.y - 8, 16, 16), Green);
-                GUI.Label(new Rect(button.x + 24, button.y, labelWidth + 1, button.height), updateLabel, style);
-                if (CanManage(row) && MainControlsEnabled && Click(button, "Review update")) BeginTransfer(row, Latest(row), false);
+                var button = new Rect(area.xMax - 113, area.center.y - 18, 113, 36);
+                if (Control(button, "Update", Green, CanManage(row) && MainControlsEnabled, icon: downloadIcon))
+                    BeginTransfer(row, Latest(row), false);
             }
         }
 
@@ -616,7 +609,7 @@ namespace TldModManager
             float detailsHeight = measuredDetailsHeight;
             if (reinstallMessages.ContainsKey(row)) detailsHeight += 48;
             float versionHeight = Mathf.Min(5, versions.Length) * versionRowHeight;
-            historyScroll = GUI.BeginScrollView(viewport, historyScroll,
+            historyScroll = BeginManagerScroll(viewport, historyScroll,
                 new Rect(0, 0, viewport.width - 16, detailsHeight + versionHeight), false, false);
             try
             {
@@ -628,7 +621,7 @@ namespace TldModManager
                     versionStart += 48;
                 }
                 var versionView = new Rect(0, versionStart, viewport.width - 18, versionHeight);
-                versionScroll = GUI.BeginScrollView(versionView, versionScroll,
+                versionScroll = BeginManagerScroll(versionView, versionScroll,
                     new Rect(0, 0, versionView.width - 16, versions.Length * versionRowHeight), false, false);
                 try
                 {
@@ -719,13 +712,6 @@ namespace TldModManager
         }
 
         private void Title(Rect rect, string text) => GUI.Label(rect, text, TitleStyle());
-
-        private bool ActionPill(Rect rect, string label, bool outlined)
-        {
-            Rounded(rect, outlined && MainControlsEnabled && rect.Contains(Event.current.mousePosition) ? ChipColor : Surface, outlined ? new Color32(69, 69, 69, 255) : ChipColor, 15.75f);
-            Text(rect, label, 20, outlined ? Ink : Muted, true, TextAnchor.MiddleCenter);
-            return outlined && MainControlsEnabled && Click(rect, label);
-        }
 
         private readonly record struct ToggleMotion(float From, bool Target, float Started)
         {
@@ -843,7 +829,7 @@ namespace TldModManager
             settingsIcon = LoadIcon("settings");
             scrollTrack = new GUIStyle(GUIStyle.none) { fixedWidth = 6 };
             scrollThumb = new GUIStyle(GUIStyle.none) { fixedWidth = 6, fixedHeight = 15 };
-            scrollTrack.normal.background = Solid(Surface);
+            scrollTrack.normal.background = Solid(ChipColor);
             scrollThumb.normal.background = Solid(new Color32(96, 96, 96, 255));
         }
 

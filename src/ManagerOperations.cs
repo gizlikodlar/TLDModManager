@@ -390,7 +390,33 @@ namespace TldModManager
 
         private void ConfirmUpdateAll()
         {
-            foreach (var item in updateReview) QueueTransfer(item.Row, item.Asset);
+            try
+            {
+                dependencyGraph ??= DllPackage.ReadDependencies(rows);
+                var candidates = new Dictionary<ModRow, DllPackage.Asset>();
+                foreach (var item in updateReview) candidates[item.Row] = item.Asset;
+                var ordered = new List<ModRow>();
+                var visiting = new HashSet<ModRow>();
+                var visited = new HashSet<ModRow>();
+                foreach (var item in updateReview) Visit(item.Row);
+                foreach (var row in ordered) QueueTransfer(row, candidates[row]);
+
+                void Visit(ModRow row)
+                {
+                    if (visited.Contains(row)) return;
+                    if (!visiting.Add(row)) throw new IOException("Update All has a circular dependency at " + row.Name);
+                    foreach (var dependency in dependencyGraph.Dependencies(row))
+                        if (candidates.ContainsKey(dependency)) Visit(dependency);
+                    visiting.Remove(row);
+                    visited.Add(row);
+                    ordered.Add(row);
+                }
+            }
+            catch (IOException error)
+            {
+                if (updateReview.Count > 0) rowMessages[updateReview[0].Row] = error.Message;
+                LoggerInstance.Warning(error.Message);
+            }
             ClearUpdateReview();
         }
 
@@ -591,7 +617,9 @@ namespace TldModManager
         {
             var operations = new List<object>();
             var activation = CollectActivationOperations(operations);
-            foreach (var row in rows)
+            var exitOrder = rows.FindAll(row => !staged.ContainsKey(row));
+            exitOrder.AddRange(staged.Keys);
+            foreach (var row in exitOrder)
             {
                 if (removals.Contains(row))
                 {

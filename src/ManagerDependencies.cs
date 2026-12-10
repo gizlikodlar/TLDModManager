@@ -136,7 +136,7 @@ namespace TldModManager
             Rounded(popup, Surface, Border, 22);
             Text(new Rect(popup.x + 24, popup.y + 12, popup.width - 48, 43), updating ? "Confirm " + (transferReview?.Kind ?? "updates") : "Confirm dependency changes", 25, Ink, true);
             var list = new Rect(popup.x + 24, popup.y + 65, popup.width - 48, popup.height - 126);
-            activationScroll = GUI.BeginScrollView(list, activationScroll,
+            activationScroll = BeginManagerScroll(list, activationScroll,
                 new Rect(0, 0, list.width - 16, Math.Max(1, changes.Count * 32)));
             try
             {

@@ -52,10 +52,10 @@ namespace TldModManager
             var panel = Logical(RevealedPanel());
             bool browsing = addPage == AddPage.Catalog;
             if (!browsing) return Logical(PanelRect);
-            float width = Mathf.Min(panel.width, Screen.width / Scale - 36);
+            float width = panel.width;
             float height = Mathf.Min(browsing ? Mathf.Max(900, panel.height) : 560, Screen.height / Scale - 36);
             return new Rect(Mathf.Clamp(panel.xMax - width, 9, Screen.width / Scale - width - 9),
-                Mathf.Clamp(panel.yMax - height, 9, Screen.height / Scale - height - 9), width, height);
+                Mathf.Clamp(panel.y, 9, Screen.height / Scale - height - 9), width, height);
         }
 
         private void ShowAdd(AddPage page)
@@ -89,7 +89,7 @@ namespace TldModManager
             Control(area, label, color, enabled, alignment: TextAnchor.MiddleLeft);
 
         private bool Control(Rect area, string label, Color color, bool enabled = true,
-            bool selected = false, bool primary = false, TextAnchor alignment = TextAnchor.MiddleCenter, int size = 18, Color? hoverColor = null)
+            bool selected = false, bool primary = false, TextAnchor alignment = TextAnchor.MiddleCenter, int size = 18, Color? hoverColor = null, Texture2D icon = null, bool trash = false)
         {
             bool hovered = enabled && area.Contains(Event.current.mousePosition);
             bool positive = color.Equals(Green) || primary;
@@ -99,7 +99,17 @@ namespace TldModManager
                 (hovered ? new Color32(83, 45, 45, 255) : new Color32(53, 34, 34, 255)) :
                 hovered ? Border : ChipColor;
             Rounded(area, fill, selected ? Border : null, 6);
-            Text(area, label, size, !enabled ? Muted : negative ? RemoveColor : hovered ? hoverColor ?? color : color, alignment: alignment);
+            Color ink = !enabled ? Muted : negative ? RemoveColor : hovered ? hoverColor ?? color : color;
+            if (icon || trash)
+            {
+                const float iconWidth = 18, gap = 8;
+                float textWidth = LabelStyle(size, false, TextAnchor.MiddleLeft).CalcSize(new GUIContent(label)).x;
+                float left = area.center.x - (iconWidth + gap + textWidth) / 2;
+                if (trash) DrawTrash(left, area.center.y - 9);
+                else Icon(icon, new Rect(left, area.center.y - 9, iconWidth, iconWidth), ink);
+                Text(new Rect(left + iconWidth + gap, area.y, textWidth + 2, area.height), label, size, ink);
+            }
+            else Text(area, label, size, ink, alignment: alignment);
             return enabled && Click(area, label);
         }
 
@@ -168,7 +178,7 @@ namespace TldModManager
                 LoadRemoved();
             }
             var view = new Rect(x, y + 199, w, AddRect().yMax - y - 259);
-            addScroll = GUI.BeginScrollView(view, addScroll, new Rect(0, 0, w - 16, newInstalls.Count * 38));
+            addScroll = BeginManagerScroll(view, addScroll, new Rect(0, 0, w - 16, newInstalls.Count * 38));
             try
             {
                 for (int i = 0; i < newInstalls.Count; i++)
@@ -207,7 +217,7 @@ namespace TldModManager
             y += 48;
             if (addReleases == null) return;
             var viewport = new Rect(x, y, w, Mathf.Max(1, bottom - y));
-            addScroll = GUI.BeginScrollView(viewport, addScroll, new Rect(0, 0, w - 17, addReleases.Count * 43));
+            addScroll = BeginManagerScroll(viewport, addScroll, new Rect(0, 0, w - 17, addReleases.Count * 43));
             try
             {
                 for (int i = 0; i < addReleases.Count; i++)
@@ -244,7 +254,7 @@ namespace TldModManager
                 rowHeights[i] = Mathf.Max(33, nameStyle.CalcHeight(new GUIContent(results[i].Name), nameWidth)) + 78;
                 listHeight += rowHeights[i];
             }
-            catalogScroll = GUI.BeginScrollView(viewport, catalogScroll, new Rect(0, 0, w - 16, listHeight));
+            catalogScroll = BeginManagerScroll(viewport, catalogScroll, new Rect(0, 0, w - 16, listHeight));
             try
             {
                 float top = 0;
@@ -308,7 +318,7 @@ namespace TldModManager
             var available = removedPackages.FindAll(item => !rows.Exists(row => SameName(row.File, item.File) || SameName(row.Name, item.Name)));
             if (available.Count == 0) Text(new Rect(x, y, w, 38), "No uninstalled mods with local backups.", 19, Muted);
             var viewport = new Rect(x, y, w, Mathf.Max(1, bottom - y));
-            addScroll = GUI.BeginScrollView(viewport, addScroll, new Rect(0, 0, w - 16, available.Count * 65));
+            addScroll = BeginManagerScroll(viewport, addScroll, new Rect(0, 0, w - 16, available.Count * 65));
             try
             {
                 for (int i = 0; i < available.Count; i++)
@@ -346,7 +356,7 @@ namespace TldModManager
                 foreach (var dependency in draftPlan.Enable) lines.Add("Enable: " + dependency.Name);
                 foreach (var dependency in draftPlan.AlreadyInstalled) lines.Add("Already Installed: " + dependency);
                 var viewport = new Rect(x, y + 179, w, Mathf.Max(35, AddRect().yMax - y - 289));
-                addScroll = GUI.BeginScrollView(viewport, addScroll, new Rect(0, 0, w - 16, lines.Count * 25));
+                addScroll = BeginManagerScroll(viewport, addScroll, new Rect(0, 0, w - 16, lines.Count * 25));
                 try
                 {
                     for (int i = 0; i < lines.Count; i++)
@@ -354,7 +364,7 @@ namespace TldModManager
                 }
                 finally { GUI.EndScrollView(); }
             }
-            if (AddLink(new Rect(x, AddRect().yMax - 103, w, 42), item.Origin == "Local backup" ? "Confirm Restore" : "Confirm Installation", Green)) QueueInstall();
+            if (Control(new Rect(x, AddRect().yMax - 103, w, 42), item.Origin == "Local backup" ? "Confirm Restore" : "Confirm Installation", Green)) QueueInstall();
         }
 
         private void DrawRemove(ModRow row, Rect popup)
@@ -369,8 +379,8 @@ namespace TldModManager
                 return;
             }
             float center = popup.center.x;
-            DrawTrash(center - 87, y + 14);
-            if (AddLink(new Rect(center - 62, y + 5, 154, 36), "Uninstall Mod", RemoveColor, !Busy(row) && !staged.ContainsKey(row)))
+
+            if (Control(new Rect(center - 106, y + 5, 212, 36), "Uninstall Mod", RemoveColor, !Busy(row) && !staged.ContainsKey(row), trash: true))
             {
                 try
                 {
@@ -403,7 +413,7 @@ namespace TldModManager
             var dependents = new List<ModRow>(removalReview);
             dependents.Sort((left, right) => StringComparer.OrdinalIgnoreCase.Compare(left.Name, right.Name));
             var viewport = new Rect(x, y + 143, width, Mathf.Max(32, bottom - y - 252));
-            addScroll = GUI.BeginScrollView(viewport, addScroll, new Rect(0, 0, width - 18, Math.Max(32, dependents.Count * 35)));
+            addScroll = BeginManagerScroll(viewport, addScroll, new Rect(0, 0, width - 18, Math.Max(32, dependents.Count * 35)));
             try
             {
                 if (dependents.Count == 0) Text(new Rect(0, 0, width - 25, 35), "None", 17, Muted);
