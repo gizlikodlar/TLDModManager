@@ -1,16 +1,16 @@
 # TLD Mod Manager
 
 [![Version](docs/badges/version.svg)](https://github.com/gizlikodlar/TLDModManager/releases/tag/v0.9.0)
-[![Total Downloads](docs/badges/total-downloads.svg)](https://github.com/gizlikodlar/TLDModManager/releases)
-[![Latest Downloads](docs/badges/latest-downloads.svg)](https://github.com/gizlikodlar/TLDModManager/releases/tag/v0.9.0)
-[![Stars](docs/badges/stars.svg)](https://github.com/gizlikodlar/TLDModManager/stargazers)
-[![Watchers](docs/badges/watchers.svg)](https://github.com/gizlikodlar/TLDModManager/watchers)
+[![Total Downloads](https://img.shields.io/github/downloads/gizlikodlar/TLDModManager/TldModManager.dll?label=Total%20Downloads&displayAssetName=false&color=18743a)](https://github.com/gizlikodlar/TLDModManager/releases)
+[![Latest Downloads](https://img.shields.io/github/downloads/gizlikodlar/TLDModManager/v0.9.0/TldModManager.dll?label=Latest%20Downloads&displayAssetName=false&color=28679b)](https://github.com/gizlikodlar/TLDModManager/releases/tag/v0.9.0)
+[![Stars](https://img.shields.io/github/stars/gizlikodlar/TLDModManager?label=Stars&color=925c00)](https://github.com/gizlikodlar/TLDModManager/stargazers)
+[![Watchers](https://img.shields.io/github/watchers/gizlikodlar/TLDModManager?label=Watchers&color=6741a6)](https://github.com/gizlikodlar/TLDModManager/watchers)
 
 Manage The Long Dark mods from the game's main menu. Review your installed mods, find releases, and queue supported changes for when the game closes.
 
 [![Download Latest Release](docs/badges/download.svg)](https://github.com/gizlikodlar/TLDModManager/releases/tag/v0.9.0)
 
-This is a private Windows beta. Repository and download links require access to the private project. Statistic badges display their availability without sending private repository data to a third-party badge service.
+This is a Windows beta. The download button and version badge open the v0.9.0 pre-release.
 
 ## Requirements and installation
 
