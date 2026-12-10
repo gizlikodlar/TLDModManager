@@ -83,9 +83,11 @@ Only actionable work is tracked. Evidence in parentheses applies to the complete
 
 ## 15. Pending operations
 
+- **Completed** — On the Steam v1.0.0 candidate (SHA-256 CBF41644168F0171AC7F13C51C55FE4E1E326BCD6C986AC22DBE60C19CFF290D), the player verified that Cancel restored the switch and cleared Pending. Restart Game applied Enable, then applied Disable on a second restart. Both launches reached the menu and the final state was Disabled with zero pending operations. Operations.log independently records both SmartFireTestKit.dll moves.
+
 - **Completed** — Current Steam capture shows Disable Pending (Restart Required), Cancel, and Restart Game. This verifies visual staging, not application after exit (docs/images/disable-pending.jpg).
 
-- **Not Started** — Verify seven status labels, conflicts, cancellation, dependency consistency and apply after exit
+- **Not Started** — Verify the remaining operation labels, conflicting actions, group cancellation and dependency consistency. Single-mod Enable/Disable and Cancel are verified above.
 
 ## 16. UI
 
