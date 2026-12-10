@@ -72,6 +72,8 @@ Only actionable work is tracked. Evidence in parentheses applies to the complete
 
 ## 13. Update and history
 
+- **Completed** — Live Smart Fire Starting v1.1.2 exact-version GitHub reinstall on candidate CBF41644… . Player observed Reinstall Pending and used Restart Game. Operations.log records the verified backup and Applied SHA-256 at 23:30:29 UTC. Installed DLL, new backup and official GitHub asset all match B4CC9243CEE71FCE739942267FAF961748066C728E57EC861FED73BCC3CB5F3C. Latest.log confirms v1.1.2 loaded from Mods. No pending helper plan remained. Two staging files predate the test.
+
 - **Not Started** — Verify Downloads picker, wrong DLL refusal, reinstall exact version, disabled Update All and dependency ordering
 - **Not Started** — Verify local and remote history, five rows and restore compatibility
 
