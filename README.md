@@ -1,34 +1,32 @@
 # TLD Mod Manager
 
-[![Version](docs/badges/version.svg)](https://github.com/gizlikodlar/TLDModManager/releases/tag/v0.9.0)
+[![Version](docs/badges/version.svg)](https://github.com/gizlikodlar/TLDModManager/releases/tag/v1.0.0)
 [![Total Downloads](https://img.shields.io/github/downloads/gizlikodlar/TLDModManager/TldModManager.dll?label=Total%20Downloads&displayAssetName=false&color=18743a)](https://github.com/gizlikodlar/TLDModManager/releases)
-[![Latest Downloads](https://img.shields.io/github/downloads/gizlikodlar/TLDModManager/v0.9.0/TldModManager.dll?label=Latest%20Downloads&displayAssetName=false&color=28679b)](https://github.com/gizlikodlar/TLDModManager/releases/tag/v0.9.0)
+[![Latest Downloads](https://img.shields.io/github/downloads/gizlikodlar/TLDModManager/v1.0.0/TldModManager.dll?label=Latest%20Downloads&displayAssetName=false&color=28679b)](https://github.com/gizlikodlar/TLDModManager/releases/tag/v1.0.0)
 [![Stars](https://img.shields.io/github/stars/gizlikodlar/TLDModManager.svg?style=flat&label=Stars&labelColor=41454a&color=925c00)](https://github.com/gizlikodlar/TLDModManager/stargazers)
 [![Watchers](https://img.shields.io/github/watchers/gizlikodlar/TLDModManager.svg?style=flat&label=Watchers&labelColor=41454a&color=6741a6)](https://github.com/gizlikodlar/TLDModManager/watchers)
 
 Manage The Long Dark mods from the game's main menu. Review your installed mods, find releases, and queue supported changes for when the game closes.
 
-[![Download Latest Release](docs/badges/download.svg)](https://github.com/gizlikodlar/TLDModManager/releases/tag/v0.9.0)
+[![Download Latest Release](docs/badges/download.svg)](https://github.com/gizlikodlar/TLDModManager/releases/tag/v1.0.0)
 
-The current downloadable release is v0.9.0 Beta for Windows Steam.
+The current stable release is v1.0.0 for Steam on Windows.
 
 <img src="docs/images/main-menu-overlay.jpg" width="960" alt="Mod Manager open on The Long Dark main menu">
 
-*Screenshots show the current Steam development build. The download above is the v0.9.0 beta.*
+*Screenshots show the v1.0.0 interface in Steam.*
 
-## Development source
+## What v1.0.0 adds
 
-The following sections describe the current development source. See the feature status table for the scope of the downloadable beta.
+v1.0.0 adds review dialogs for updates and restores, exact-version **Reinstall from GitHub**, a cached release history for temporary outages, and dependency-aware installation and activation plans. Compatibility information is separate from release availability and reflects the evidence available for the current game and loader.
 
-The development build adds review dialogs for updates and restores, exact-version **Reinstall from GitHub**, a cached release history for temporary outages, and dependency-aware installation and activation plans. Compatibility information is separate from release availability and reflects the evidence available for the current game and loader.
-
-Supported ZIP packages contain one mod DLL and its companion files. The development build records package ownership, verifies files before application, and preserves backed-up settings during removal and restoration. Package operations are applied after game exit or through **Restart Game**. **Update from File** also supports a complete ZIP for an installed managed package.
+Supported ZIP packages contain one mod DLL and its companion files. v1.0.0 records package ownership, verifies files before application, and preserves backed-up settings during removal and restoration. Package operations are applied after game exit or through **Restart Game**. **Update from File** also supports a complete ZIP for an installed managed package.
 
 The validator checks assembly identity and version against the installed runtime and the planned mod environment. A GitHub asset without a published SHA-256 is unavailable for automatic installation. The manager's local update and backup machinery is available for controlled testing. Development builds are excluded from public self-update distribution.
 
-### Development validation
+### Verification
 
-On the current Windows Steam candidate, a player verified normal startup, the main menu, the Mods panel, Add Mod, and a populated Browse Mods list. The offline recovery script also restored a verified backup on the Steam installation without changing Mod Manager settings. See the [release checklist](STABLE-CHECKLIST.md) for the remaining tests, including a full official-channel upgrade.
+On Steam for Windows, a player verified normal startup, the main menu, the Mods panel, Add Mod, and a populated Browse Mods list. The offline recovery script also restored a verified backup on the Steam installation without changing Mod Manager settings. See the [release checklist](STABLE-CHECKLIST.md) for the remaining tests, including a full official-channel upgrade.
 
 ## Requirements and installation
 
@@ -39,7 +37,7 @@ On the current Windows Steam candidate, a player verified normal startup, the ma
 | Other mods and DLC | None required by Mod Manager |
 
 1. Close The Long Dark.
-2. Download `TldModManager.dll` from the beta release.
+2. Download `TldModManager.dll` from the stable release. The optional ZIP includes the same DLL, its checksum, and offline recovery files.
 3. In Steam, select **The Long Dark → Manage → Browse local files**. Copy the DLL into the game's `Mods` folder.
 4. Launch the game and select **Mods** in the lower-right corner of the main menu.
 
@@ -130,11 +128,11 @@ See [TESTING.md](TESTING.md) and the [release checklist](STABLE-CHECKLIST.md) fo
 
 ### Recover Mod Manager after a failed self-update
 
-The development repository includes an [offline recovery guide and script](RECOVERY.md). Close the game and select a verified backup from your installation. Recovery retains the previous DLL and leaves settings and source links in UserData. The published beta does not bundle this script.
+The release ZIP includes an [offline recovery guide and script](RECOVERY.md). Close the game and select a verified backup from your installation. Recovery retains the previous DLL and leaves settings and source links in UserData.
 
 ## Troubleshooting
 
-**Refresh and GitHub limits:** The development build reuses successful GitHub release metadata for five minutes. A rate limit delays new network requests until the reset time. Previously verified information can remain visible, while remote changes still require source and file validation.
+**Refresh and GitHub limits:** v1.0.0 reuses successful GitHub release metadata for five minutes. A rate limit delays new network requests until the reset time. Previously verified information can remain visible, while remote changes still require source and file validation.
 
 **Repository not found:** Try the repository URL in the form `https://github.com/owner/repository`. Use **Find DLLs**, choose the asset for your installed mod, and select **Verify & Save**. For projects that publish several DLLs, check the exact asset, tag prefix, and pre-release setting.
 
@@ -144,12 +142,12 @@ The development repository includes an [offline recovery guide and script](RECOV
 
 | Feature | Current source and verification |
 | --- | --- |
-| Single-DLL management | Available in the published beta and current development source. |
-| ZIP installation | Implemented in the development source for supported layouts with one mod DLL and companion files. The full live package regression matrix is open. |
+| Single-DLL management | Available in the stable release. |
+| ZIP installation | Supported for layouts with one mod DLL and companion files. Install, update, rollback, uninstall, restore, and activation were verified with a Steam test package. |
 | Multi-file packages | Supported within those managed ZIP layouts. Arbitrary multi-DLL bundles, loose multi-file releases, and shared-file layouts remain outside that scope. |
 | File ownership manifests | Implemented for managed ZIP packages. The exit helper records a package inventory under UserData and uses it for managed replacement, removal, and restore. |
-| Manager self-update | Official release matching, download verification, and post-exit replacement are implemented in the development source. A controlled local HTTP download passed staging, Steam restart into a newer QA build, and offline recovery to the original DLL. Official GitHub release discovery was validated separately; an official-channel upgrade has not been observed. |
-| External recovery | An independent [PowerShell recovery script](RECOVERY.md) is available from the repository. Verified restore and corrupt-backup rejection were tested in isolation, and verified restore was also tested on the Steam installation. The published beta does not bundle the script. |
+| Manager self-update | Official release matching, download verification, and post-exit replacement are included in v1.0.0. A controlled local HTTP download passed staging, Steam restart into a newer QA build, and offline recovery to the original DLL. Official GitHub release discovery was validated separately; an official-channel upgrade has not been observed. |
+| External recovery | An independent [PowerShell recovery script](RECOVERY.md) is bundled with the release ZIP. Verified restore and corrupt-backup rejection were tested in isolation, and verified restore was also tested on the Steam installation. |
 
 Unsupported catalog layouts remain visible for inspection. For a multi-file entry marked Unavailable, use **View GitHub Releases** when a valid publisher address is listed. Follow the publisher's installation instructions.
 
