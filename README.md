@@ -16,11 +16,46 @@ The current stable release is v1.0.0 for Steam on Windows.
 
 *Screenshots show the v1.0.0 interface in Steam.*
 
-## What v1.0.0 adds
+## Key Features
 
-v1.0.0 adds review dialogs for updates and restores, exact-version **Reinstall from GitHub**, a cached release history for temporary outages, and dependency-aware installation and activation plans. Compatibility information is separate from release availability and reflects the evidence available for the current game and loader.
+### Browse & Install
 
-Supported ZIP packages contain one mod DLL and its companion files. v1.0.0 records package ownership, verifies files before application, and preserves backed-up settings during removal and restoration. Package operations are applied after game exit or through **Restart Game**. **Update from File** also supports a complete ZIP for an installed managed package.
+- Browse the [tldmods.net community catalog](https://tldmods.net/) from the game's main menu and install supported mods without copying DLLs by hand.
+- See recognized mods already installed in the Mods folder, including those installed manually.
+- Install supported releases from GitHub or choose a local DLL or supported ZIP.
+
+### Mod Management
+
+- Enable, disable, update, reinstall, and uninstall supported mods from one panel.
+- Review changes before confirming them, then apply queued operations with a single game restart.
+
+### Automatic Updates
+
+- Connect manually installed mods to verified GitHub releases, including mods outside the community catalog.
+- Check for new releases automatically and see in-game update notifications and counts.
+- Choose **Update** or **Update All** to review and approve downloads. Apply verified updates on restart.
+
+### Smart Dependency Management
+
+- Find missing required dependencies and include supported downloads in the installation review.
+- Review which dependent mods will be disabled when you uninstall a required dependency.
+- When re-enabling a dependent mod, include required mods that are disabled or offer to reinstall missing dependencies when a supported catalog release is available.
+
+### Game Version Compatibility
+
+- See compatibility for the detected game version: **Working**, **Still Working**, **Not Tested**, **Not Working**, or **Unknown**.
+- Check update availability separately from game compatibility.
+
+### Safety, Backups & Recovery
+
+- Back up supported mods before updates and removals. Restore previous versions or recover uninstalled mods from backup.
+- Preserve settings during supported package removal and restoration.
+- Track owned package files and block partial changes to verified manual multi-file installations.
+- Verify downloads and use the release's offline recovery tools if the game cannot start.
+
+### Package and file verification
+
+Supported ZIP packages contain one mod DLL and its companion files. Mod Manager tracks package ownership and verifies files before applying changes. **Update from File** accepts a complete ZIP for an installed managed package.
 
 The validator checks assembly identity and version against the installed runtime and the planned mod environment. A GitHub asset without a published SHA-256 is unavailable for automatic installation. The manager's local update and backup machinery is available for controlled testing. Development builds are excluded from public self-update distribution.
 
