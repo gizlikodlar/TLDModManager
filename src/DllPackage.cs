@@ -96,7 +96,7 @@ namespace TldModManager
                     }
                 if (oldest != null) Metadata.Remove(oldest);
             }
-            Metadata[url] = (DateTimeOffset.UtcNow.AddSeconds(20), body);
+            Metadata[url] = (DateTimeOffset.UtcNow.AddSeconds(body == null ? 20 : 300), body);
         }
 
         private static DateTimeOffset ReadPersistedRateLimit()
