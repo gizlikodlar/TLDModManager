@@ -134,10 +134,10 @@ Only actionable work is tracked. Evidence in parentheses applies to the complete
 
 ## 21. Stable release
 
-- **Partially Completed** — Freeze the final candidate. Steam DLL and build output currently match SHA-256 C8C1C3CF4484CF933876FEC6D8D1BA25E66E2D6702866E746A7709158F8ECA50. MelonInfo is 1.0.0; CLR AssemblyVersion is 0.0.0.0 and still needs a release identity decision.
+- **Completed** — Frozen RC SHA-256 659E94E248E7CE975DC3935DC8A2DC47A52CBAB92E5BE358C5F86DE94CE9AE43 matches installed Steam DLL and preserved RC copy. CLR AssemblyVersion and FileVersion are 1.0.0.0; InformationalVersion and MelonInfo are 1.0.0. Cecil verified the simple assembly name and MelonInfo identity remain unchanged.
 
 - **Blocked** — Await critical live and security validation
-- **Not Started** — Align versions, build and test exact artifact, publish SHA-256, tag and release, preserve beta and verify downloads
+- **Partially Completed** — Version metadata aligned, RC frozen and Steam hash verified. Automated checks passed: 21 compatibility, eight dependency, five self-update channel, five rate-limit header, one digest rejection and four helper group checks. Final live tests and user release approval remain open.
 
 ## 22. Reporting
 
