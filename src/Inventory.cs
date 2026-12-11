@@ -50,6 +50,10 @@ namespace TldModManager
                     string folder = Path.Combine(MelonEnvironment.ModsDirectory, Path.GetFileNameWithoutExtension(receipt));
                     if (Directory.Exists(folder) && (File.GetAttributes(folder) & FileAttributes.ReparsePoint) == 0)
                         ReadFolder(folder, false, loaded, rows);
+                    string disabledPackage = Path.Combine(MelonEnvironment.UserDataDirectory, "TldModManager",
+                        "Disabled", "Mods", Path.GetFileNameWithoutExtension(receipt));
+                    if (Directory.Exists(disabledPackage) && (File.GetAttributes(disabledPackage) & FileAttributes.ReparsePoint) == 0)
+                        ReadFolder(disabledPackage, true, loaded, rows);
                 }
             var disabled = Path.Combine(MelonEnvironment.UserDataDirectory, "TldModManager", "Disabled");
             ReadFolder(Path.Combine(disabled, "Mods"), true, loaded, rows);

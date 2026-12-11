@@ -43,7 +43,22 @@ function ApplyActivationGroup($Moves,[string]$Mods) {
         if ($name -eq 'TldModManager.dll' -or $name -ne [IO.Path]::GetFileName($move.Destination) -or !$seen.Add($name)) {
             throw 'Invalid or duplicate activation file.'
         }
-        if ((Digest $move.Source) -ne $move.Original) { throw "An activation source changed: $name" }
+        if ($move.Package) {
+            if (($from -ne $Mods -and $from -ne $disabled) -or
+                $move.Source -ne (PackagePath $move.Package.Folder $from) -or
+                $move.Destination -ne (PackagePath $move.Package.Folder $to) -or
+                $move.Package.Main -eq 'TldModManager.dll' -or $move.Package.Main.Contains('/')) {
+                throw 'Invalid managed package activation.'
+            }
+            $receipt = PackagePath ($move.Package.Folder + '.json') (Join-Path $root 'PackageInventory')
+            $owned = Get-Content -LiteralPath $receipt -Raw | ConvertFrom-Json
+            if ($owned.Folder -ne $move.Package.Folder -or $owned.Main -ne $move.Package.Main) {
+                throw 'Package ownership changed before activation.'
+            }
+            [void](CheckOwnedPackage $owned $move.Source -AllowSettings)
+            $main = PackagePath $owned.Main $move.Source
+        } else { $main = $move.Source }
+        if ((Digest $main) -ne $move.Original) { throw "An activation source changed: $name" }
         if (Test-Path -LiteralPath $move.Destination) { throw "Activation destination is occupied: $name" }
         if ($move.Version -notmatch '^[0-9]+(\.[0-9]+){1,3}$') { throw 'Unexpected installed version format.' }
     }
@@ -53,6 +68,7 @@ function ApplyActivationGroup($Moves,[string]$Mods) {
     New-Item -ItemType Directory -Force -Path $backups | Out-Null
     foreach ($move in $Moves) {
         $backup = Join-Path $backups ('{0}.{1}_{2}_{3}.bak' -f [IO.Path]::GetFileName($move.Source),$move.Version,$move.Original,[Guid]::NewGuid().ToString('N'))
+        if ($move.Package) { continue }
         Copy-Item -LiteralPath $move.Source -Destination $backup
         if ((Digest $backup) -ne $move.Original) { throw 'Activation backup verification failed.' }
         Log "Backup $backup"
@@ -60,15 +76,29 @@ function ApplyActivationGroup($Moves,[string]$Mods) {
     New-Item -ItemType Directory -Force -Path $disabled | Out-Null
     try {
         foreach ($move in $Moves) {
-            if ((Digest $move.Source) -ne $move.Original) { throw 'Activation source changed during application.' }
-            [IO.File]::Move($move.Source, $move.Destination)
+            if ($move.Package) {
+                $receipt = PackagePath ($move.Package.Folder + '.json') (Join-Path $root 'PackageInventory')
+                $owned = Get-Content -LiteralPath $receipt -Raw | ConvertFrom-Json
+                if ($owned.Folder -ne $move.Package.Folder -or $owned.Main -ne $move.Package.Main -or
+                    (Digest (PackagePath $owned.Main $move.Source)) -ne $move.Original) {
+                    throw 'Activation source changed during application.'
+                }
+                [void](CheckOwnedPackage $owned $move.Source -AllowSettings)
+                [IO.Directory]::Move($move.Source, $move.Destination)
+            } else {
+                if ((Digest $move.Source) -ne $move.Original) { throw 'Activation source changed during application.' }
+                [IO.File]::Move($move.Source, $move.Destination)
+            }
             $done.Add($move)
         }
     } catch {
         $failure = $_
         for ($i = $done.Count - 1; $i -ge 0; $i--) {
             $move = $done[$i]
-            try { [IO.File]::Move($move.Destination, $move.Source) }
+            try {
+                if ($move.Package) { [IO.Directory]::Move($move.Destination, $move.Source) }
+                else { [IO.File]::Move($move.Destination, $move.Source) }
+            }
             catch { Log "Activation rollback failed for $($move.Source). Original DLL is at $($move.Destination): $_" }
         }
         throw $failure
@@ -140,7 +170,10 @@ function InstallPackageDirectory($job, [string]$Mods, [string]$currentSettings, 
     RequireChild $inventory $root
     New-Item -ItemType Directory -Path $inventory -Force | Out-Null
     $receipt = PackagePath ($package.Folder + '.json') $inventory
-    if ((Test-Path -LiteralPath $job.Destination) -or (Test-Path -LiteralPath $receipt)) {
+    $disabledMods = Join-Path $root 'Disabled\Mods'
+    $otherRoot = if ($Mods -eq $disabledMods) { [string]$batch.Mods } else { $disabledMods }
+    if ((Test-Path -LiteralPath $job.Destination) -or (Test-Path -LiteralPath $receipt) -or
+        (Test-Path -LiteralPath (PackagePath $package.Folder $otherRoot))) {
         throw 'The package folder or its ownership record is occupied.'
     }
     $work = Join-Path $Mods ('.' + [Guid]::NewGuid().ToString('N'))
@@ -184,6 +217,9 @@ function InstallPackageDirectory($job, [string]$Mods, [string]$currentSettings, 
 function RemovePackageDirectory($job, [string]$Mods, [string]$backupRoot) {
     $package = $job.Package
     $source = PackagePath $package.Folder $Mods
+    if ((PackagePath $package.Main $source) -ne $job.Source) {
+        $source = PackagePath $package.Folder (Join-Path $root 'Disabled\Mods')
+    }
     if ($package.Folder.Contains('/') -or (PackagePath $package.Main $source) -ne $job.Source) { throw 'Invalid owned package location.' }
     if ((Digest $job.Source) -ne $job.Original) { throw 'The installed mod changed before removal.' }
     $settings = CheckOwnedPackage $package $source -AllowSettings
@@ -219,7 +255,11 @@ function ReplacePackageDirectory($job, [string]$Mods) {
         $settings = if ($backupReceipt.SettingsHash) {
             PackagePath ([IO.Path]::ChangeExtension($job.Previous.Main, '.json')) (Join-Path $backup $job.Previous.Folder)
         }
-        ApplyInstall $job $Mods $settings $backupReceipt.SettingsHash
+        $destinationRoot = [IO.Path]::GetDirectoryName($job.Destination)
+        if ($destinationRoot -ne $Mods -and $destinationRoot -ne (Join-Path $root 'Disabled\Mods')) {
+            throw 'Invalid package replacement root.'
+        }
+        ApplyInstall $job $destinationRoot $settings $backupReceipt.SettingsHash
     }
     catch {
         $failure = $_
@@ -327,7 +367,7 @@ function ApplyUninstallGroup($job, [string]$Mods) {
         $failure = $_
         if (Test-Path -LiteralPath $job.Removal.Source) {
             $reverse = @(foreach ($move in $job.Moves) {
-                [pscustomobject]@{Source=$move.Destination;Destination=$move.Source;Original=$move.Original;Version=$move.Version}
+                [pscustomobject]@{Source=$move.Destination;Destination=$move.Source;Original=$move.Original;Version=$move.Version;Package=$move.Package}
             })
             ApplyActivationGroup $reverse $Mods
         }

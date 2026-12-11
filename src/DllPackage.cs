@@ -551,6 +551,15 @@ namespace TldModManager
 
         internal static object CreateOperation(ModRow row, bool current, bool target, string path, string hash, bool? positionAfterSwitch = null)
         {
+            var package = OwnedArchive(row);
+            if (package != null)
+            {
+                if (path != null || current == target) throw new IOException("Invalid managed package activation.");
+                VerifyIdentity(row, row.Path, row.Version);
+                string destinationRoot = target ? MelonEnvironment.ModsDirectory : Path.Combine(Root, "Disabled", "Mods");
+                return new { Source = Path.GetDirectoryName(row.Path), Destination = Path.Combine(destinationRoot, package.Folder),
+                    Original = Digest(row.Path), row.Version, Package = package };
+            }
             string installed = Target(row, current);
             string source = Target(row, positionAfterSwitch ?? current);
             string destination = Target(row, target);

@@ -672,7 +672,7 @@ namespace TldModManager
                     {
                         var options = ReleaseChecks.Options(row);
                         operations.Add(DllPackage.ReplaceArchiveOperation(row, DllPackage.OwnedArchive(row), archive,
-                            item.Path, item.Hash, options.Repository, options.Asset, options.TagPrefix, options.Prereleases));
+                            item.Path, item.Hash, options.Repository, options.Asset, options.TagPrefix, options.Prereleases, target));
                     }
                     else operations.Add(DllPackage.CreateOperation(row, current, target, item.Path, item.Hash, target));
                 }

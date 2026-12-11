@@ -53,8 +53,16 @@ namespace TldModManager
         private const float Inset = 24;
         private static float Scale => Screen.width * PanelWidthRatio / ReferenceWidth;
         private const float LauncherScale = 1.20f;
-        private static Rect LauncherRect => new(Screen.width - (96 + 172 * LauncherScale) * Scale,
-            Screen.height - (72 + 76 * LauncherScale) * Scale, 172 * LauncherScale * Scale, 76 * LauncherScale * Scale);
+        private Rect LauncherRect
+        {
+            get
+            {
+                var (updates, pending) = LauncherNotifications();
+                float width = (172 + (updates > 0 ? 28 : 0) + (pending > 0 ? 28 : 0)) * LauncherScale * Scale;
+                return new Rect(Screen.width - 96 * Scale - width,
+                    Screen.height - (72 + 76 * LauncherScale) * Scale, width, 76 * LauncherScale * Scale);
+            }
+        }
         private const float PanelWidthRatio = .335f;
         private const float WidthFactor = .80f;
         private const float MaxPanelHeightRatio = .71f;
@@ -267,21 +275,29 @@ namespace TldModManager
                 Rounded(launcher, open || hover ? ChipColor : Surface, radius: 19 * z);
                 Icon(stackIcon, new Rect(launcher.x + 21 * z, launcher.y + 27 * z, 22 * z, 22 * z), Muted);
                 Text(new Rect(launcher.x + 62 * z, launcher.y, 72 * z, 76 * z), "Mods", 29, Ink, true);
-                var (notifications, hasPending) = LauncherNotifications();
-                var badge = new Rect(launcher.x + 131 * z, launcher.y + 23 * z, 26 * z, 30 * z);
-                if (releaseCheck != null && notifications == 0)
-                    DrawSpinner(new Rect(badge.x + 3 * z, badge.y + 5 * z, 20 * z, 20 * z));
-                else Text(badge, notifications.ToString(), 26,
-                    hasPending ? Pending : notifications > 0 ? UpdateBlue : Green, alignment: TextAnchor.MiddleRight);
+                var (updates, pending) = LauncherNotifications();
+                float badgeX = launcher.x + 137 * z;
+                if (updates > 0)
+                {
+                    DrawLauncherBadge(badgeX, launcher.center.y, z, downloadIcon, updates, UpdateBlue, "Updates available");
+                    badgeX += 44 * z;
+                }
+                if (pending > 0)
+                    DrawLauncherBadge(badgeX, launcher.center.y, z, refreshIcon, pending, Pending, "Changes pending restart");
+                if (updates == 0 && pending == 0)
+                    Text(new Rect(launcher.x + 131 * z, launcher.y + 23 * z, 26 * z, 30 * z),
+                        "0", 26, Green, alignment: TextAnchor.MiddleRight);
                 if (!ModalOpen && Click(launcher, "Open installed mods")) SetOpen(!open);
 
-                if (progress <= 0) return;
-                float rowWidth = ReferenceWidth * WidthFactor - 2 * Inset;
-                float contentHeight = ContentHeight(rowWidth - RowReserve);
-                panelHeight = PanelChrome + Mathf.Max(40, contentHeight);
-                var panel = Logical(PanelRect);
-                var reveal = Logical(RevealedPanel());
-                DrawLayers(panel, reveal, contentHeight);
+                if (progress > 0)
+                {
+                    float rowWidth = ReferenceWidth * WidthFactor - 2 * Inset;
+                    float contentHeight = ContentHeight(rowWidth - RowReserve);
+                    panelHeight = PanelChrome + Mathf.Max(40, contentHeight);
+                    var panel = Logical(PanelRect);
+                    var reveal = Logical(RevealedPanel());
+                    DrawLayers(panel, reveal, contentHeight);
+                }
                 if (!string.IsNullOrEmpty(hoverExplanation) && Event.current.type == EventType.Repaint)
                 {
                     var pointer = Event.current.mousePosition;
@@ -500,20 +516,28 @@ namespace TldModManager
             return updates;
         }
 
-        private (int Count, bool HasPending) LauncherNotifications()
+        private void DrawLauncherBadge(float x, float center, float scale, Texture2D icon, int count, Color color, string hint)
         {
-            int count = 0;
-            bool hasPending = false;
+            var area = new Rect(x, center - 14 * scale, 42 * scale, 28 * scale);
+            Icon(icon, new Rect(x, center - 8 * scale, 16 * scale, 16 * scale), color);
+            Text(new Rect(x + 19 * scale, area.y, 23 * scale, area.height), count.ToString(), 22, color);
+            if (!ModalOpen && area.Contains(Event.current.mousePosition)) hoverExplanation = hint;
+        }
+
+        private (int Updates, int Pending) LauncherNotifications()
+        {
+            int updates = 0;
+            int changes = 0;
             foreach (var row in rows)
             {
                 bool pending = row.State == ModState.PendingRestart || staged.ContainsKey(row) ||
                     removals.Contains(row) || IsPendingPreview(row) ||
                     QueuedDependencyEnable(row) || QueuedRemovalDisable(row);
-                hasPending |= pending;
-                if (pending || (releases.TryGetValue(row, out var release) && release.Status == ReleaseStatus.Available))
-                    count++;
+                if (pending) changes++;
+                else if (releases.TryGetValue(row, out var release) && release.Status == ReleaseStatus.Available)
+                    updates++;
             }
-            return (count, hasPending);
+            return (updates, changes);
         }
 
         private const float ActionWidth = 354;

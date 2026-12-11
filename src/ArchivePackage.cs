@@ -233,10 +233,14 @@ namespace TldModManager
         }
 
         internal static object ReplaceArchiveOperation(ModRow row, ArchiveLayout oldPackage, ArchiveLayout package,
-            string staged, string digest, string repository, string asset, string prefix, bool prereleases) =>
-            new { Kind = "ReplacePackage", Source = row.Path, Original = Digest(row.Path),
-                Destination = Path.GetDirectoryName(row.Path), Staged = staged, Hash = digest, Repository = repository,
+            string staged, string digest, string repository, string asset, string prefix, bool prereleases, bool enabled)
+        {
+            string root = enabled ? MelonEnvironment.ModsDirectory : Path.Combine(Root, "Disabled", "Mods");
+            string destination = Path.Combine(root, oldPackage.Folder);
+            return new { Kind = "ReplacePackage", Source = Path.Combine(destination, oldPackage.Main), Original = Digest(row.Path),
+                Destination = destination, Staged = staged, Hash = digest, Repository = repository,
                 ReleaseAsset = asset, TagPrefix = prefix, Prereleases = prereleases, Previous = oldPackage, Package = package };
+        }
 
         internal static ArchiveLayout OwnedArchive(ModRow row)
         {
@@ -247,7 +251,10 @@ namespace TldModManager
                 string parent = Path.GetDirectoryName(fullPath);
                 if (parent == null) return null;
                 string mods = Path.TrimEndingDirectorySeparator(Path.GetFullPath(MelonEnvironment.ModsDirectory));
-                if (!string.Equals(Path.GetDirectoryName(parent), mods, StringComparison.OrdinalIgnoreCase))
+                string disabled = Path.GetFullPath(Path.Combine(Root, "Disabled", "Mods"));
+                string packageRoot = Path.GetDirectoryName(parent);
+                if (!string.Equals(packageRoot, mods, StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(packageRoot, disabled, StringComparison.OrdinalIgnoreCase))
                     return null;
                 string folder = Path.GetFileName(parent);
                 if (!SafeArchiveSegment(folder)) return null;

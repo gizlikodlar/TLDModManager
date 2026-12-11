@@ -69,6 +69,8 @@ Only actionable work is tracked. Evidence in parentheses applies to the complete
 
 ## 12. Dependencies
 
+- **Partially Completed** — Managed ZIP activation now moves the whole folder with the existing ownership receipt. An isolated Disable/Enable round trip using the real fixture files preserved all owned SHA-256 values, the receipt and a seeded settings JSON. The four DLL helper and eight dependency graph checks passed again. Live ZIP activation remains open.
+
 - **Partially Completed** — Re-ran eight dependency graph assertions and four current-helper scenarios covering grouped Enable/Disable, destination collision and second-move rollback. Archived Steam QA also covered transitive activation, optional dependencies and group cancellation. Missing-dependency remote installation, dependent uninstall and Update All on the current candidate remain open.
 
 - **Not Started** — Verify recursive install and enable, shared dependencies, cycles, version conflicts and review order
@@ -97,7 +99,7 @@ Only actionable work is tracked. Evidence in parentheses applies to the complete
 
 ## 16. UI
 
-- **Partially Completed** — The development build enlarges the settings gear 30% and counts pending and update states once per inventory row. Build passed; live visual confirmation remains open.
+- **Partially Completed** — The development build enlarges the settings gear 30% and shows separate blue update and yellow restart counts, counts pending rows only in the restart count, and displays tooltips. Build passed; live visual confirmation remains open.
 
 - **Partially Completed** — Verify panel order, footer, independent scrollbars, modalities, Add Mod icons, Manage Mod layout and actionable review at multiple resolutions. Current F12 screenshots show the main panel, Add Mod, Browse Mods, version history, reinstall, uninstall and a dependency installation plan. Interaction and multiple-resolution checks remain open.
 

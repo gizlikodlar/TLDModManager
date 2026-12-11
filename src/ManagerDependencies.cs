@@ -27,7 +27,8 @@ namespace TldModManager
         }
 
         private bool MainControlsEnabled => failedDetails == null && addPage == AddPage.Closed && history == null && activationProposal == null && updateReview.Count == 0 && transferReview == null;
-        private bool CanMoveActivation(ModRow row) => !IsManager(row) && DllPackage.Supports(row);
+        private bool CanMoveActivation(ModRow row) => !IsManager(row) &&
+            (DllPackage.Supports(row) || DllPackage.OwnedArchive(row) != null);
         private bool PlannedEnabled(ModRow row) =>
             toggles.TryGetValue(row, out var motion) ? motion.Target : IsEnabled(row);
 
