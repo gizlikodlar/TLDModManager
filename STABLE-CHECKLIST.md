@@ -58,7 +58,7 @@ Only actionable work is tracked. Evidence in parentheses applies to the complete
 
 - **Partially Completed** — Inspect v1.0.1 asset and existing package gate. GitHub lists one DLL with digest 9b37c8ae…; the live catalog declares 1.0.1 but points to v1.0.2 and a latest alias for the same filename. The multiple-URL gate is conservative; the version mismatch independently prevents treating this as a verified v1.0.1 recipe.
 - **Not Started** — Verify authoritative layout and hashes before permitting installation
-- **Partially Completed** — Current exit helper passed isolated Install, ReplacePackage, Uninstall and Restore operations. The fixture verified ownership receipt creation/removal and exact hashes of the companion file and saved JSON. Stable ZIP QA v1.0.0 installed and loaded after restart in Steam, Enabled with Pending 0 (player report, MelonLoader and ownership receipt). Update from File initially rejected v1.1.0 ZIP with the DLL picker message. The new build normalizes relative loaded paths and restricts the managed-package picker to full ZIPs. The path fix was installed and verified by hash, but the live update still failed. Root cause in the replacement path: extracted DLLs named .stage were passed to the user-file .dll extension guard. Metadata now reads staged bytes independently; the isolated test read v1.1.0 from the actual fixture, and the corrected build is installed. Live update remains failed pending retest; uninstall and restore remain open.
+- **Completed** — Stable ZIP QA passed live installation v1.0.0, update to v1.1.0, Version History rollback to v1.0.0, uninstall, and Restore from Backup on Steam. Operations.log confirms each apply/archive. All three owned hashes match for the active package, both version backups and uninstall backup. No live fixture settings file was present; saved JSON preservation passed separately in the isolated helper fixture.
 
 ## 11. Repository bindings
 
@@ -96,6 +96,8 @@ Only actionable work is tracked. Evidence in parentheses applies to the complete
 - **Not Started** — Verify the remaining operation labels, conflicting actions, group cancellation and dependency consistency. Single-mod Enable/Disable and Cancel are verified above.
 
 ## 16. UI
+
+- **Partially Completed** — The development build enlarges the settings gear 30% and counts pending and update states once per inventory row. Build passed; live visual confirmation remains open.
 
 - **Partially Completed** — Verify panel order, footer, independent scrollbars, modalities, Add Mod icons, Manage Mod layout and actionable review at multiple resolutions. Current F12 screenshots show the main panel, Add Mod, Browse Mods, version history, reinstall, uninstall and a dependency installation plan. Interaction and multiple-resolution checks remain open.
 

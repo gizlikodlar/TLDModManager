@@ -267,15 +267,12 @@ namespace TldModManager
                 Rounded(launcher, open || hover ? ChipColor : Surface, radius: 19 * z);
                 Icon(stackIcon, new Rect(launcher.x + 21 * z, launcher.y + 27 * z, 22 * z, 22 * z), Muted);
                 Text(new Rect(launcher.x + 62 * z, launcher.y, 72 * z, 76 * z), "Mods", 29, Ink, true);
-                int updates = AvailableUpdateCount();
+                var (notifications, hasPending) = LauncherNotifications();
                 var badge = new Rect(launcher.x + 131 * z, launcher.y + 23 * z, 26 * z, 30 * z);
-                if (releaseCheck != null) DrawSpinner(new Rect(badge.x + 3 * z, badge.y + 5 * z, 20 * z, 20 * z));
-                else
-                {
-                    bool allChecked = releases.Count > 0 && lastCheckSucceeded;
-                    Text(badge, updates > 0 || allChecked ? updates.ToString() : "\u2013", 26,
-                        updates > 0 ? Pending : allChecked ? Green : Muted, alignment: TextAnchor.MiddleRight);
-                }
+                if (releaseCheck != null && notifications == 0)
+                    DrawSpinner(new Rect(badge.x + 3 * z, badge.y + 5 * z, 20 * z, 20 * z));
+                else Text(badge, notifications.ToString(), 26,
+                    hasPending ? Pending : notifications > 0 ? UpdateBlue : Green, alignment: TextAnchor.MiddleRight);
                 if (!ModalOpen && Click(launcher, "Open installed mods")) SetOpen(!open);
 
                 if (progress <= 0) return;
@@ -446,11 +443,13 @@ namespace TldModManager
                         float versionWidth = LabelStyle(20, false, TextAnchor.MiddleLeft).CalcSize(new GUIContent(versionText)).x + 23;
                         var version = new Rect(0, baseline, versionWidth, 28);
                         Text(version, versionText, 20, Muted);
-                        var gear = new Rect(version.xMax - 14, baseline + 7, 14, 14);
-                        bool gearHover = MainControlsEnabled && version.Contains(Event.current.mousePosition);
-                        if (gearHover) Rounded(new Rect(gear.x - 3, gear.y - 3, 20, 20), ChipColor, radius: 4);
+                        const float gearSize = 14 * 1.3f;
+                        var gear = new Rect(version.xMax - 7 - gearSize / 2, baseline + 14 - gearSize / 2, gearSize, gearSize);
+                        var manageTarget = new Rect(version.x, version.y - 2, version.width + 5, version.height + 4);
+                        bool gearHover = MainControlsEnabled && manageTarget.Contains(Event.current.mousePosition);
+                        if (gearHover) Rounded(new Rect(gear.x - 3, gear.y - 3, gear.width + 6, gear.height + 6), ChipColor, radius: 4);
                         Icon(settingsIcon, gear, gearHover ? Ink : Muted);
-                        if (row.State != ModState.PendingRestart && MainControlsEnabled && Click(version, "Manage Mod"))
+                        if (row.State != ModState.PendingRestart && MainControlsEnabled && Click(manageTarget, "Manage Mod"))
                             OpenHistory(row, Logical(RevealedPanel()).position + new Vector2(list.x, list.y + baseline + 28));
                         var (status, color) = ReleaseTone(release?.Status ?? ReleaseStatus.Unknown);
                         if (release == null && (sources.ContainsKey(row) || sourceErrors.ContainsKey(row))) status = "Unknown";
@@ -501,9 +500,26 @@ namespace TldModManager
             return updates;
         }
 
+        private (int Count, bool HasPending) LauncherNotifications()
+        {
+            int count = 0;
+            bool hasPending = false;
+            foreach (var row in rows)
+            {
+                bool pending = row.State == ModState.PendingRestart || staged.ContainsKey(row) ||
+                    removals.Contains(row) || IsPendingPreview(row) ||
+                    QueuedDependencyEnable(row) || QueuedRemovalDisable(row);
+                hasPending |= pending;
+                if (pending || (releases.TryGetValue(row, out var release) && release.Status == ReleaseStatus.Available))
+                    count++;
+            }
+            return (count, hasPending);
+        }
+
         private const float ActionWidth = 354;
         private const float RowReserve = ActionWidth + 72;
         private static readonly Color Green = new Color32(104, 184, 139, 255);
+        private static readonly Color UpdateBlue = new Color32(108, 176, 235, 255);
         private static readonly Color ErrorColor = new Color32(237, 134, 134, 255);
         private enum ReleaseStatus { Unknown, Current, Available }
         private enum TransferPhase { Downloading, Verifying, Ready, Failed }
