@@ -141,7 +141,9 @@ Only actionable work is tracked. Evidence in parentheses applies to the complete
 - **Completed** — Frozen RC SHA-256 1B62F02319EDEA774C8E352757A1E4FD8EF62838787A8C813EA1AFF845E60362 matches installed Steam DLL and preserved RC copy. CLR AssemblyVersion and FileVersion are 1.0.0.0; InformationalVersion and MelonInfo are 1.0.0. Cecil verified the simple assembly name and MelonInfo identity remain unchanged.
 
 - **Completed** — Final RC Update All and restart, live manual package policy, stale Uninstall plan rejection, and managed ZIP Disable/Enable passed. Temporary QA files and package records were cleared from Steam.
-- **Partially Completed** — Version metadata aligned, RC frozen and Steam hash verified. Automated checks passed: 21 compatibility, eight dependency, five self-update channel, five rate-limit header, one digest rejection and four helper group checks. Final live tests remain open. Stable publication is authorized only after mandatory checks pass.
+- **Completed** — Version metadata aligned, RC frozen and Steam hash verified. Automated checks passed: 21 compatibility, eight dependency, five self-update channel, five rate-limit header, one digest rejection and four helper group checks. Final live tests passed and the stable release was published.
+
+- **Completed** — Public v1.0.0 is Latest and neither draft nor pre-release. Downloaded DLL, ZIP and checksum file match local artifacts; ZIP contains the exact tested Steam DLL.
 
 ## 22. Reporting
 
