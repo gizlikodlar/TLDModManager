@@ -57,8 +57,9 @@ namespace TldModManager
         {
             get
             {
-                var (updates, pending) = LauncherNotifications();
-                float width = (172 + (updates > 0 ? 28 : 0) + (pending > 0 ? 28 : 0)) * LauncherScale * Scale;
+                var (updates, pending, failures) = LauncherNotifications();
+                int badges = (updates > 0 ? 1 : 0) + (pending > 0 ? 1 : 0) + (failures > 0 ? 1 : 0);
+                float width = (badges == 0 ? 172 : 139 + 44 * badges + 15) * LauncherScale * Scale;
                 return new Rect(Screen.width - 96 * Scale - width,
                     Screen.height - (72 + 76 * LauncherScale) * Scale, width, 76 * LauncherScale * Scale);
             }
@@ -275,7 +276,7 @@ namespace TldModManager
                 Rounded(launcher, open || hover ? ChipColor : Surface, radius: 19 * z);
                 Icon(stackIcon, new Rect(launcher.x + 21 * z, launcher.y + 27 * z, 22 * z, 22 * z), Muted);
                 Text(new Rect(launcher.x + 62 * z, launcher.y, 72 * z, 76 * z), "Mods", 29, Ink, true);
-                var (updates, pending) = LauncherNotifications();
+                var (updates, pending, failures) = LauncherNotifications();
                 float badgeX = launcher.x + 137 * z;
                 if (updates > 0)
                 {
@@ -283,8 +284,13 @@ namespace TldModManager
                     badgeX += 44 * z;
                 }
                 if (pending > 0)
+                {
                     DrawLauncherBadge(badgeX, launcher.center.y, z, refreshIcon, pending, Pending, "Changes pending restart");
-                if (updates == 0 && pending == 0)
+                    badgeX += 44 * z;
+                }
+                if (failures > 0)
+                    DrawLauncherBadge(badgeX, launcher.center.y, z, errorIcon, failures, ErrorColor, "Failed operations");
+                if (updates == 0 && pending == 0 && failures == 0)
                     Text(new Rect(launcher.x + 131 * z, launcher.y + 23 * z, 26 * z, 30 * z),
                         "0", 26, Green, alignment: TextAnchor.MiddleRight);
                 if (!ModalOpen && Click(launcher, "Open installed mods")) SetOpen(!open);
@@ -524,7 +530,7 @@ namespace TldModManager
             if (!ModalOpen && area.Contains(Event.current.mousePosition)) hoverExplanation = hint;
         }
 
-        private (int Updates, int Pending) LauncherNotifications()
+        private (int Updates, int Pending, int Failures) LauncherNotifications()
         {
             int updates = 0;
             int changes = 0;
@@ -537,7 +543,10 @@ namespace TldModManager
                 else if (releases.TryGetValue(row, out var release) && release.Status == ReleaseStatus.Available)
                     updates++;
             }
-            return (updates, changes);
+            int failures = countInstallFailure && installErrorMessage != null ? 1 : 0;
+            foreach (var transfer in transfers.Values)
+                if (transfer.CountFailure) failures++;
+            return (updates, changes, failures);
         }
 
         private const float ActionWidth = 354;
@@ -589,13 +598,15 @@ namespace TldModManager
             internal readonly long Received;
             internal readonly long? Total;
             internal readonly string Error;
+            internal readonly bool CountFailure;
 
-            internal TransferView(TransferPhase phase, long received, long? total, string error)
+            internal TransferView(TransferPhase phase, long received, long? total, string error, bool countFailure = false)
             {
                 Phase = phase;
                 Received = received;
                 Total = total;
                 Error = error;
+                CountFailure = countFailure;
             }
         }
 

@@ -519,13 +519,15 @@ namespace TldModManager
         {
             transferKinds[row] = kind;
             attempts[row] = asset;
-            transfers[row] = new TransferView(TransferPhase.Downloading, 0, asset.Size, null);
+            bool priorFailure = transfers.TryGetValue(row, out var previous) && previous.CountFailure;
+            transfers[row] = new TransferView(TransferPhase.Downloading, 0, asset.Size, null, priorFailure);
             queuedTransfers.Enqueue((row, asset));
         }
 
         private void StartTransfer(ModRow row, DllPackage.Asset asset)
         {
             var token = shutdown.Token;
+            bool priorFailure = transfers.TryGetValue(row, out var previous) && previous.CountFailure;
             var inventory = rows.FindAll(item => !removals.Contains(item));
             for (int i = 0; i < inventory.Count; i++)
             {
@@ -551,10 +553,10 @@ namespace TldModManager
                     }
                     else path = await DllPackage.Stage(installedPackage == null ? row : null, asset, (received, total) => operationEvents.Enqueue(() =>
                     {
-                        transfers[row] = new TransferView(TransferPhase.Downloading, received, total, null);
+                        transfers[row] = new TransferView(TransferPhase.Downloading, received, total, null, priorFailure);
                     }), () => operationEvents.Enqueue(() =>
                     {
-                        transfers[row] = new TransferView(TransferPhase.Verifying, 0, null, null);
+                        transfers[row] = new TransferView(TransferPhase.Verifying, 0, null, null, priorFailure);
                     }), token, inventory);
                     string digest = asset.Digest;
                     if (installedPackage != null)
@@ -599,11 +601,11 @@ namespace TldModManager
                     operationEvents.Enqueue(() =>
                     {
                         activeTransfer = null;
-                        transfers[row] = new TransferView(TransferPhase.Failed, 0, null, FriendlyError(error));
+                        transfers[row] = new TransferView(TransferPhase.Failed, 0, null, FriendlyError(error),
+                            priorFailure || CountsAsOperationFailure(error));
                         if (fileTransfers.Remove(row))
                         {
                             fileMessages[row] = FriendlyError(error);
-                            transfers.Remove(row);
                             attempts.Remove(row);
                         }
                         if (transferKinds[row] == "Reinstall") reinstallMessages[row] = FriendlyError(error);

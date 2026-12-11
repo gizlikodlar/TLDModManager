@@ -10,6 +10,12 @@ namespace TldModManager
     public sealed partial class ManagerMod
     {
         private GUIStyle messageStyle;
+        private static bool CountsAsOperationFailure(Exception error) =>
+            error is not OperationCanceledException && error is not DllPackage.GitHubRateLimitException &&
+            (error is not HttpRequestException http ||
+                (http.StatusCode.HasValue && (int)http.StatusCode.Value < 500 &&
+                 http.StatusCode.Value is not (HttpStatusCode.RequestTimeout or HttpStatusCode.TooManyRequests)));
+
         private void DrawMessage(Rect area, string message, Color color)
         {
             if (string.IsNullOrWhiteSpace(message)) return;

@@ -155,6 +155,7 @@ namespace TldModManager
                 {
                     installErrorName = entry.Name;
                     installErrorMessage = FriendlyError(error);
+                    countInstallFailure = error is not CatalogAssetUnavailable && CountsAsOperationFailure(error);
                     errorDialogScroll = UnityEngine.Vector2.zero;
                     addMessage = "";
                     if (error is CatalogAssetUnavailable)

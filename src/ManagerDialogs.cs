@@ -10,6 +10,7 @@ namespace TldModManager
 
 
         private string installErrorName, installErrorMessage;
+        private bool countInstallFailure;
         private Vector2 errorDialogScroll;
         private Texture2D warningIcon, shieldIcon, errorIcon, navigationBackIcon;
         private readonly Dictionary<string, (int Frame, float Started)> dialogAnimations = new();
@@ -22,6 +23,7 @@ namespace TldModManager
         private void ClearInstallError()
         {
             installErrorMessage = null;
+            countInstallFailure = false;
             installErrorName = null;
             errorDialogScroll = Vector2.zero;
         }
