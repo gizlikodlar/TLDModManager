@@ -90,6 +90,8 @@ Only actionable work is tracked. Evidence in parentheses applies to the complete
 
 ## 13. Update and history
 
+- **Completed** — Final RC 1B62F023… passed player-driven Update All and Restart Game. Operations.log at 09:31:15 UTC records the v1.1.1 backup (SHA-256 941522C4…) and v1.1.2 application (B4CC9243…). Both files match their logged hashes and the new MelonLoader session loaded v1.1.2.
+
 - **Completed** — Live Smart Fire Starting v1.1.2 exact-version GitHub reinstall on candidate CBF41644… . Player observed Reinstall Pending and used Restart Game. Operations.log records the verified backup and Applied SHA-256 at 23:30:29 UTC. Installed DLL, new backup and official GitHub asset all match B4CC9243CEE71FCE739942267FAF961748066C728E57EC861FED73BCC3CB5F3C. Latest.log confirms v1.1.2 loaded from Mods. No pending helper plan remained. Two staging files predate the test.
 
 - **Not Started** — Verify Downloads picker, wrong DLL refusal, reinstall exact version, disabled Update All and dependency ordering
@@ -138,7 +140,7 @@ Only actionable work is tracked. Evidence in parentheses applies to the complete
 
 - **Completed** — Frozen RC SHA-256 1B62F02319EDEA774C8E352757A1E4FD8EF62838787A8C813EA1AFF845E60362 matches installed Steam DLL and preserved RC copy. CLR AssemblyVersion and FileVersion are 1.0.0.0; InformationalVersion and MelonInfo are 1.0.0. Cecil verified the simple assembly name and MelonInfo identity remain unchanged.
 
-- **Blocked** — Fresh Steam log records the exact 1B62F023… RC and v1.0.0 loader registration. The release ZIP was unpacked and its DLL hash matches Steam and the preserved artifact. Still need final-RC Update All apply/restart and live verification of manual multi-file guards and managed ZIP behavior.
+- **Blocked** — Fresh Steam log records the exact 1B62F023… RC and v1.0.0 loader registration. The release ZIP was unpacked and its DLL hash matches Steam and the preserved artifact. Final-RC Update All and restart passed. Steam QA verified the protected row and transfer entry points with an in-memory catalog fixture. Managed ZIP live activation and live manual-package Uninstall review remain open.
 - **Partially Completed** — Version metadata aligned, RC frozen and Steam hash verified. Automated checks passed: 21 compatibility, eight dependency, five self-update channel, five rate-limit header, one digest rejection and four helper group checks. Final live tests remain open. Stable publication is authorized only after mandatory checks pass.
 
 ## 22. Reporting
