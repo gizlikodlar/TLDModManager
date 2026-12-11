@@ -22,7 +22,12 @@ namespace TldModManager
         static DllPackage() => Http.DefaultRequestHeaders.UserAgent.ParseAdd("TldModManager/1.0.0");
 
         private static readonly SemaphoreSlim MetadataGate = new(1);
-        private static readonly Dictionary<string, (DateTimeOffset Expires, string Body)> Metadata = new();
+        private static readonly Dictionary<string, (DateTimeOffset Expires, string Body)> Metadata = new(StringComparer.Ordinal);
+        internal sealed class MetadataStatistics
+        {
+            internal int Requests, CacheHits, CooldownSkips;
+        }
+        internal static readonly AsyncLocal<MetadataStatistics> CurrentMetadataStatistics = new();
         private static DateTimeOffset MetadataRetryAfter;
         private static string RateLimitFile => Path.Combine(Root, "github-rate-limit.txt");
 
@@ -38,9 +43,20 @@ namespace TldModManager
             try
             {
                 var now = DateTimeOffset.UtcNow;
-                if (Metadata.TryGetValue(url, out var cached) && cached.Expires > now) return cached.Body;
+                var stats = CurrentMetadataStatistics.Value;
+                if (Metadata.TryGetValue(url, out var cached) && cached.Expires > now)
+                {
+                    if (stats != null) stats.CacheHits++;
+                    if (cached.Body == null) throw MissingRelease();
+                    return cached.Body;
+                }
                 if (MetadataRetryAfter <= now) MetadataRetryAfter = ReadPersistedRateLimit();
-                if (MetadataRetryAfter > now) throw new GitHubRateLimitException(MetadataRetryAfter);
+                if (MetadataRetryAfter > now)
+                {
+                    if (stats != null) stats.CooldownSkips++;
+                    throw new GitHubRateLimitException(MetadataRetryAfter);
+                }
+                if (stats != null) stats.Requests++;
                 using var response = await Http.GetAsync(url, token).ConfigureAwait(false);
                 var retryAt = RateLimitReset(response, DateTimeOffset.UtcNow);
                 if (retryAt.HasValue)
@@ -49,13 +65,38 @@ namespace TldModManager
                     PersistRateLimit(retryAt.Value);
                 }
                 if (!response.IsSuccessStatusCode && retryAt.HasValue) throw new GitHubRateLimitException(retryAt.Value);
+                if (response.StatusCode == System.Net.HttpStatusCode.NotFound &&
+                    url.EndsWith("/releases/latest", StringComparison.Ordinal))
+                {
+                    RememberMetadata(url, null);
+                    throw MissingRelease();
+                }
                 response.EnsureSuccessStatusCode();
                 string body = await response.Content.ReadAsStringAsync(token).ConfigureAwait(false);
-                if (Metadata.Count >= 32) Metadata.Clear();
-                Metadata[url] = (DateTimeOffset.UtcNow.AddSeconds(20), body);
+                RememberMetadata(url, body);
                 return body;
             }
             finally { MetadataGate.Release(); }
+        }
+
+        private static HttpRequestException MissingRelease() =>
+            new("No latest stable GitHub release was found.", null, System.Net.HttpStatusCode.NotFound);
+
+        private static void RememberMetadata(string url, string body)
+        {
+            if (Metadata.Count >= 128 && !Metadata.ContainsKey(url))
+            {
+                string oldest = null;
+                var expiry = DateTimeOffset.MaxValue;
+                foreach (var entry in Metadata)
+                    if (entry.Value.Expires < expiry)
+                    {
+                        oldest = entry.Key;
+                        expiry = entry.Value.Expires;
+                    }
+                if (oldest != null) Metadata.Remove(oldest);
+            }
+            Metadata[url] = (DateTimeOffset.UtcNow.AddSeconds(20), body);
         }
 
         private static DateTimeOffset ReadPersistedRateLimit()

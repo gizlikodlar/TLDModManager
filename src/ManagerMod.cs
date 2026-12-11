@@ -136,7 +136,6 @@ namespace TldModManager
             RefreshInventory();
             nextRemoteRefresh = Time.realtimeSinceStartup + 60f;
             sourceRefreshRequested = false;
-            returnRefreshRequested = false;
             checkStarted = true;
             ReleaseChecks.GameVersion = Application.version;
             ReleaseChecks.LoaderVersion = typeof(MelonMod).Assembly.GetName().Version.ToString();
@@ -151,6 +150,8 @@ namespace TldModManager
             if (releaseCheck == null || !releaseCheck.IsCompleted) return;
             if (releaseCheck.IsCompletedSuccessfully)
             {
+                var stats = releaseCheck.Result.Metadata;
+                LoggerInstance.Msg($"GitHub release metadata: {stats.Requests} HTTP requests, {stats.CacheHits} cache hits, {stats.CooldownSkips} cooldown skips.");
                 if (releaseCheck.Result.Catalog.Count > 0) compatibilityEntries = releaseCheck.Result.Catalog;
                 foreach (var result in releaseCheck.Result.Releases)
                 {
@@ -280,25 +281,31 @@ namespace TldModManager
                 Text(new Rect(launcher.x + 62 * z, launcher.y, 72 * z, 76 * z), "Mods", 29, Ink, true);
                 var (updates, pending, failures) = LauncherNotifications();
                 float badgeX = launcher.x + 137 * z;
-                if (updates > 0)
+                if (releaseCheck != null)
+                    DrawSpinner(new Rect(badgeX, launcher.center.y - 10 * z, 20 * z, 20 * z));
+                else
                 {
-                    DrawLauncherBadge(badgeX, launcher.center.y, z, downloadIcon, updates, UpdateBlue, "Updates available");
-                    badgeX += 44 * z;
-                }
-                if (pending > 0)
-                {
-                    DrawLauncherBadge(badgeX, launcher.center.y, z, refreshIcon, pending, Pending, "Changes pending restart");
-                    badgeX += 44 * z;
-                }
-                if (failures > 0)
-                    DrawLauncherBadge(badgeX, launcher.center.y, z, errorIcon, failures, ErrorColor, "Failed operations");
-                if (updates == 0 && pending == 0 && failures == 0)
-                {
-                    var emptyBadge = new Rect(launcher.x + 131 * z, launcher.y + 23 * z, 26 * z, 30 * z);
-                    if (!hasVerifiedUpdateSnapshot && releaseCheck != null)
-                        DrawSpinner(new Rect(emptyBadge.x + 3 * z, emptyBadge.y + 5 * z, 20 * z, 20 * z));
-                    else Text(emptyBadge, hasVerifiedUpdateSnapshot ? "0" : "\u2013", 26,
-                        hasVerifiedUpdateSnapshot ? Green : Muted, alignment: TextAnchor.MiddleRight);
+                    if (updates > 0)
+                    {
+                        DrawLauncherBadge(badgeX, launcher.center.y, z, downloadIcon, updates, UpdateBlue, "Updates available");
+                        badgeX += 44 * z;
+                    }
+                    if (pending > 0)
+                    {
+                        DrawLauncherBadge(badgeX, launcher.center.y, z, refreshIcon, pending, Pending, "Changes pending restart");
+                        badgeX += 44 * z;
+                    }
+                    if (failures > 0)
+                    {
+                        DrawLauncherBadge(badgeX, launcher.center.y, z, errorIcon, failures, ErrorColor, "Failed operations");
+                        badgeX += 44 * z;
+                    }
+                    if (updates == 0 && pending == 0 && failures == 0)
+                    {
+                        var emptyBadge = new Rect(launcher.x + 131 * z, launcher.y + 23 * z, 26 * z, 30 * z);
+                        Text(emptyBadge, hasVerifiedUpdateSnapshot ? "0" : "\u2013", 26,
+                            hasVerifiedUpdateSnapshot ? Green : Muted, alignment: TextAnchor.MiddleRight);
+                    }
                 }
                 if (!ModalOpen && Click(launcher, "Open installed mods")) SetOpen(!open);
 

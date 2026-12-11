@@ -44,6 +44,9 @@ Only actionable work is tracked. Evidence in parentheses applies to the complete
 
 ## 8. Rate limit and cache
 
+- **Completed** — The player verified startup/return Refresh, spinner and launcher counters in Steam. Latest.log records a successful return-to-menu check and repeated manual checks with one verified update retained.
+- **Partially Completed** — Instrumented Steam startup measured 7 GitHub release metadata HTTP requests, 1 cache hit and 0 cooldown skips (03:05:31). The URL cache now shares latest-release 404 results briefly and evicts only its oldest entry at capacity. Live warmed-cache manual and return measurements remain open.
+
 - **Partially Completed** — Steam log showed startup check at 18:20:53, one update verified at 18:20:57, and another check started at 18:21:58. That log did not identify the second trigger or show a quota error. Candidate now logs startup/manual/return triggers, queues return refresh through the existing cooldown, shows an unverified state until metadata arrives, and retains known badge counts during checks. Current live transition retest remains open.
 
 - **Partially Completed** — Inspect deduplication, reset parsing, persisted cooldown and verified-cache fallback (DllPackage.cs and ReleaseChecks.cs)

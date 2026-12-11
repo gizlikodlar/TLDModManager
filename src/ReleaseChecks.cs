@@ -19,17 +19,19 @@ namespace TldModManager
 
         internal readonly record struct Result(ModRow Row, string Repository, string Method, List<DllPackage.Asset> Assets, string Error = null);
         internal readonly record struct Entry(string Repository, string File, string Name, string Version, string Game, string Loader, bool Eligible, bool Blocked, string Author, string[] Dependencies, bool SingleDll, string Status, string Tag = null, bool RequiresMultipleFiles = false, bool LatestAsset = false, string CatalogError = null);
-        internal readonly record struct Report(Result[] Releases, List<Entry> Catalog);
+        internal readonly record struct Report(Result[] Releases, List<Entry> Catalog, DllPackage.MetadataStatistics Metadata);
         internal readonly record struct SourceOptions(string Repository, string Asset, string TagPrefix, bool Prereleases, string AliasTag = null);
         private static readonly object RegistryLock = new();
 
         internal static async Task<Report> ReadAsync(List<ModRow> rows, CancellationToken token)
         {
+            var stats = new DllPackage.MetadataStatistics();
+            DllPackage.CurrentMetadataStatistics.Value = stats;
             var entries = await ReadCatalog(token).ConfigureAwait(false);
             var jobs = new List<Task<Result>>();
             foreach (var row in rows)
                 if ((DllPackage.Supports(row) || DllPackage.OwnedArchive(row) != null) && Parse(row.Version) != null) jobs.Add(Resolve(row, entries, token));
-            return new Report(await Task.WhenAll(jobs).ConfigureAwait(false), entries);
+            return new Report(await Task.WhenAll(jobs).ConfigureAwait(false), entries, stats);
         }
 
         internal static async Task<List<Entry>> ReadCatalog(CancellationToken token)
