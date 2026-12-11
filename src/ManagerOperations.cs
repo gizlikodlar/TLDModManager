@@ -78,7 +78,22 @@ namespace TldModManager
             LoggerInstance.Msg($"{row.Name}: {result.Method} ({result.Repository}), {result.Assets.Count} verified-metadata release assets.");
         }
 
-        private bool CanManage(ModRow row) => DllPackage.Supports(row) || DllPackage.OwnedArchive(row) != null;
+        private const string ManualPackageMessage =
+            "This package was installed outside Mod Manager. Follow the publisher's instructions to update or remove it.";
+
+        private ReleaseChecks.Entry ManualPackage(ModRow row)
+        {
+            if (!sources.TryGetValue(row, out var source) || source.Assets == null ||
+                !source.Assets.Exists(asset => asset.MatchesInstalled))
+                return default;
+            foreach (var entry in compatibilityEntries)
+                if (ReleaseChecks.MatchesManualPackage(entry, row, source.Repository))
+                    return DllPackage.OwnedArchive(row) == null ? entry : default;
+            return default;
+        }
+
+        private bool CanManage(ModRow row) => ManualPackage(row).Repository == null &&
+            (DllPackage.Supports(row) || DllPackage.OwnedArchive(row) != null);
 
         private static List<DllPackage.Asset> LocalBackups(ModRow row) =>
             DllPackage.OwnedArchive(row) == null ? DllPackage.Backups(row) : DllPackage.ArchiveBackups(row);
@@ -281,6 +296,7 @@ namespace TldModManager
 
         private void BeginManual(ModRow row, string path)
         {
+            if (!CanManage(row)) return;
             var token = shutdown.Token;
             picking = true;
             fileMessages.Remove(row);
@@ -296,7 +312,7 @@ namespace TldModManager
                     operationEvents.Enqueue(() =>
                     {
                         picking = false;
-                        if (asset.Digest == null || Busy(row) || staged.ContainsKey(row)) return;
+                        if (asset.Digest == null || !CanManage(row) || Busy(row) || staged.ContainsKey(row)) return;
                         fileTransfers.Add(row);
                         QueueTransfer(row, asset);
                     });
@@ -392,7 +408,7 @@ namespace TldModManager
         }
 
         private bool CanDownload(ModRow row, string version) =>
-            version != null && sources.TryGetValue(row, out var source) && source.Assets.Exists(asset =>
+            version != null && CanManage(row) && sources.TryGetValue(row, out var source) && source.Assets.Exists(asset =>
                 !asset.CatalogBlocked && ReleaseChecks.Parse(asset.Version) == ReleaseChecks.Parse(version));
 
         private bool CanUpdateAll(ModRow row) =>
@@ -423,11 +439,12 @@ namespace TldModManager
             {
                 dependencyGraph ??= DllPackage.ReadDependencies(rows);
                 var candidates = new Dictionary<ModRow, DllPackage.Asset>();
-                foreach (var item in updateReview) candidates[item.Row] = item.Asset;
+                foreach (var item in updateReview)
+                    if (CanUpdateAll(item.Row)) candidates[item.Row] = item.Asset;
                 var ordered = new List<ModRow>();
                 var visiting = new HashSet<ModRow>();
                 var visited = new HashSet<ModRow>();
-                foreach (var item in updateReview) Visit(item.Row);
+                foreach (var row in candidates.Keys) Visit(row);
                 foreach (var row in ordered) QueueTransfer(row, candidates[row]);
 
                 void Visit(ModRow row)
@@ -475,7 +492,7 @@ namespace TldModManager
         private readonly Dictionary<ModRow, string> reinstallMessages = new();
 
         private DllPackage.Asset ReinstallAsset(ModRow row) =>
-            !sourceErrors.ContainsKey(row) && sources.TryGetValue(row, out var source) ?
+            CanManage(row) && !sourceErrors.ContainsKey(row) && sources.TryGetValue(row, out var source) ?
                 source.Assets.Find(asset => asset.MatchesInstalled && !asset.CatalogBlocked && asset.Url != null) : default;
 
         private void Reinstall(ModRow row)
@@ -517,6 +534,7 @@ namespace TldModManager
         private readonly Dictionary<ModRow, string> transferKinds = new();
         private void QueueTransfer(ModRow row, DllPackage.Asset asset, string kind = "Update")
         {
+            if (!CanManage(row)) return;
             transferKinds[row] = kind;
             attempts[row] = asset;
             bool priorFailure = transfers.TryGetValue(row, out var previous) && previous.CountFailure;
@@ -526,6 +544,13 @@ namespace TldModManager
 
         private void StartTransfer(ModRow row, DllPackage.Asset asset)
         {
+            if (ManualPackage(row).Repository != null)
+            {
+                transfers.Remove(row);
+                attempts.Remove(row);
+                fileTransfers.Remove(row);
+                return;
+            }
             var token = shutdown.Token;
             bool priorFailure = transfers.TryGetValue(row, out var previous) && previous.CountFailure;
             var inventory = rows.FindAll(item => !removals.Contains(item));
@@ -651,6 +676,7 @@ namespace TldModManager
             exitOrder.AddRange(staged.Keys);
             foreach (var row in exitOrder)
             {
+                if (ManualPackage(row).Repository != null) continue;
                 if (removals.Contains(row))
                 {
                     try

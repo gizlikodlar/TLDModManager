@@ -97,7 +97,7 @@ namespace TldModManager
                         if (Uri.TryCreate(updaterUrl, UriKind.Absolute, out var updaterUri) && IsGithubUri(updaterUri) &&
                             updaterUri.IdnHost == "github.com" && updaterUri.AbsolutePath.Contains("/releases/", StringComparison.Ordinal))
                             downloadAddress = updaterUrl;
-                bool multiple = unsupportedUpdater || updaterFiles.Count > 1;
+                bool multiple = unsupportedUpdater || HasDistinctDownloadFiles(updaterFiles);
                 Uri.TryCreate(downloadAddress, UriKind.Absolute, out var download);
                 string file = download == null ? "" : Uri.UnescapeDataString(Path.GetFileName(download.AbsolutePath));
                 if (download != null && IsGithubUri(download) && download.IdnHost == "github.com")
@@ -177,6 +177,38 @@ namespace TldModManager
             }
             return best;
         }
+
+        private static bool HasDistinctDownloadFiles(IEnumerable<string> urls)
+        {
+            var files = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var url in urls)
+            {
+                string identity = url;
+                if (Uri.TryCreate(url, UriKind.Absolute, out var uri) && IsGithubUri(uri) &&
+                    uri.IdnHost == "github.com" && uri.Query.Length == 0 && uri.Fragment.Length == 0)
+                {
+                    var parts = uri.AbsolutePath.Trim('/').Split('/');
+                    if (parts.Length == 6 && parts[2] == "releases" &&
+                        (parts[3] == "download" || parts[3] == "latest" && parts[4] == "download"))
+                        identity = parts[0].ToLowerInvariant() + "/" + parts[1].ToLowerInvariant() + "/" + parts[5];
+                }
+                files.Add(identity);
+                if (files.Count > 1) return true;
+            }
+            return false;
+        }
+
+        internal static string PublisherReleases(Entry entry)
+        {
+            var repo = Repository("https://github.com/" + entry.Repository);
+            return repo == null ? null : "https://github.com/" + repo + "/releases";
+        }
+
+        internal static bool MatchesManualPackage(Entry entry, ModRow row, string verifiedRepository) =>
+            entry.RequiresMultipleFiles && !string.IsNullOrEmpty(verifiedRepository) &&
+            string.Equals(entry.Repository, verifiedRepository, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(entry.File, row.File, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(entry.Name?.Trim(), row.Name?.Trim(), StringComparison.OrdinalIgnoreCase);
 
         private static string Text(JsonElement element, string property) =>
             element.ValueKind == JsonValueKind.Object && element.TryGetProperty(property, out var field) &&

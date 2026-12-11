@@ -66,6 +66,8 @@ Only actionable work is tracked. Evidence in parentheses applies to the complete
 
 ## 10. BetterFlasks and packages
 
+- **Partially Completed** — Publisher link and manual multi-file safety guard added. Isolated source-based tests passed exact verified-repository identity matching, rejection of weak matches, managed ZIP bypass, mixed eligibility, alternate release URL deduplication and publisher link construction. Reviewed update, reinstall, restore and uninstall enforcement, including the exit check. Live operation/UI retest is open.
+
 - **Partially Completed** — Inspect v1.0.1 asset and existing package gate. GitHub lists one DLL with digest 9b37c8ae…; the live catalog declares 1.0.1 but points to v1.0.2 and a latest alias for the same filename. The multiple-URL gate is conservative; the version mismatch independently prevents treating this as a verified v1.0.1 recipe.
 - **Not Started** — Verify authoritative layout and hashes before permitting installation
 - **Completed** — Stable ZIP QA passed live installation v1.0.0, update to v1.1.0, Version History rollback to v1.0.0, uninstall, and Restore from Backup on Steam. Operations.log confirms each apply/archive. All three owned hashes match for the active package, both version backups and uninstall backup. No live fixture settings file was present; saved JSON preservation passed separately in the isolated helper fixture.
@@ -134,7 +136,7 @@ Only actionable work is tracked. Evidence in parentheses applies to the complete
 
 ## 21. Stable release
 
-- **Completed** — Frozen RC SHA-256 659E94E248E7CE975DC3935DC8A2DC47A52CBAB92E5BE358C5F86DE94CE9AE43 matches installed Steam DLL and preserved RC copy. CLR AssemblyVersion and FileVersion are 1.0.0.0; InformationalVersion and MelonInfo are 1.0.0. Cecil verified the simple assembly name and MelonInfo identity remain unchanged.
+- **Completed** — Frozen RC SHA-256 1B62F02319EDEA774C8E352757A1E4FD8EF62838787A8C813EA1AFF845E60362 matches installed Steam DLL and preserved RC copy. CLR AssemblyVersion and FileVersion are 1.0.0.0; InformationalVersion and MelonInfo are 1.0.0. Cecil verified the simple assembly name and MelonInfo identity remain unchanged.
 
 - **Blocked** — Await critical live and security validation
 - **Partially Completed** — Version metadata aligned, RC frozen and Steam hash verified. Automated checks passed: 21 compatibility, eight dependency, five self-update channel, five rate-limit header, one digest rejection and four helper group checks. Final live tests and user release approval remain open.

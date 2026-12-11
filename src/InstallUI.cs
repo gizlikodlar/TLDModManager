@@ -291,7 +291,8 @@ namespace TldModManager
             for (int i = 0; i < results.Count; i++)
             {
                 float nameWidth = CatalogNameWidth(results[i], w);
-                rowHeights[i] = Mathf.Max(33, nameStyle.CalcHeight(new GUIContent(results[i].Name), nameWidth)) + 78;
+                rowHeights[i] = Mathf.Max(33, nameStyle.CalcHeight(new GUIContent(results[i].Name), nameWidth)) + 78 +
+                    (CatalogPublisherLink(results[i]) != null ? 30 : 0);
                 listHeight += rowHeights[i];
             }
             catalogScroll = GUI.BeginScrollView(viewport, catalogScroll, new Rect(0, 0, w - 16, listHeight));
@@ -304,7 +305,8 @@ namespace TldModManager
                     float rowY = top;
                     top += rowHeights[i];
                     if (top <= catalogScroll.y) continue;
-                    float labelHeight = rowHeights[i] - 78;
+                    string publisherLink = CatalogPublisherLink(entry);
+                    float labelHeight = rowHeights[i] - 78 - (publisherLink != null ? 30 : 0);
                     var local = rows.Find(row => MatchesCatalog(row, entry));
                     bool pending = local?.State == ModState.PendingRestart;
                     bool installed = local != null && !pending;
@@ -339,10 +341,22 @@ namespace TldModManager
                         Text(actionArea, action, 18, actionColor, alignment: TextAnchor.MiddleCenter);
                         if (unavailable != null && actionArea.Contains(Event.current.mousePosition)) hoverExplanation = unavailable;
                     }
+                    if (publisherLink != null)
+                        DrawPublisherLink(new Rect(0, top - 30, 210, 28), publisherLink);
                     Rule(0, top - 2, w - 18);
                 }
             }
             finally { GUI.EndScrollView(); }
+        }
+
+        private string CatalogPublisherLink(ReleaseChecks.Entry entry) =>
+            entry.RequiresMultipleFiles && !entry.Blocked && !rows.Exists(row => MatchesCatalog(row, entry))
+                ? ReleaseChecks.PublisherReleases(entry) : null;
+
+        private void DrawPublisherLink(Rect area, string url)
+        {
+            Text(area, "View GitHub Releases", 17, area.Contains(Event.current.mousePosition) ? Ink : Green);
+            if (Click(area, "Open publisher's GitHub releases")) Application.OpenURL(url);
         }
 
         private float CatalogNameWidth(ReleaseChecks.Entry entry, float width)
@@ -473,6 +487,7 @@ namespace TldModManager
                 ref addScroll, "Confirm Uninstallation", true, () => ShowAdd(AddPage.Closed),
                 () =>
                 {
+                    if (!CanManage(row)) return;
                     removalDependents[row] = new HashSet<ModRow>(dependents.FindAll(IsEnabled));
                     removals.Add(row);
                     history = null;

@@ -82,6 +82,18 @@ namespace TldModManager
             }
 
             var settings = displayedOptions;
+            var manualPackage = ManualPackage(row);
+            if (manualPackage.Repository != null)
+            {
+                DrawMessage(new Rect(6, y, width - 30, 45), ManualPackageMessage, Pending);
+                y += 48;
+                string publisher = ReleaseChecks.PublisherReleases(manualPackage);
+                if (publisher != null)
+                {
+                    DrawPublisherLink(new Rect(6, y, 210, 32), publisher);
+                    y += 36;
+                }
+            }
             string repository = settings.Repository == null ? null : "https://github.com/" + settings.Repository;
             Section("Repository", repository == null ? "Not connected" :
                 sourceErrors.ContainsKey(row) ? (sources.ContainsKey(row) ? "Cached / refresh required" : "Refresh required") : releases.ContainsKey(row) ? "Verified" : "Saved / verification unavailable",

@@ -106,7 +106,7 @@ namespace TldModManager
             {
                 catalog = result.Display;
                 unavailableCatalog.Clear();
-                if (result.All.Count > 0) compatibilityEntries = result.All;
+                if (result.All.Exists(entry => entry.CatalogError == null)) compatibilityEntries = result.All;
                 if (result.Display.Count == 0) addMessage = "No catalog entries could be loaded.";
             }, onFailure: error =>
             {

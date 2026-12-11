@@ -151,7 +151,9 @@ The development repository includes an [offline recovery guide and script](RECOV
 | Manager self-update | Official release matching, download verification, and post-exit replacement are implemented in the development source. A controlled local HTTP download passed staging, Steam restart into a newer QA build, and offline recovery to the original DLL. Official GitHub release discovery was validated separately; an official-channel upgrade has not been observed. |
 | External recovery | An independent [PowerShell recovery script](RECOVERY.md) is available from the repository. Verified restore and corrupt-backup rejection were tested in isolation, and verified restore was also tested on the Steam installation. The published beta does not bundle the script. |
 
-Unsupported catalog layouts remain visible for inspection. Follow the publisher's instructions when the manager cannot establish the package layout or verify its files.
+Unsupported catalog layouts remain visible for inspection. For a multi-file entry marked Unavailable, use **View GitHub Releases** when a valid publisher address is listed. Follow the publisher's installation instructions.
+
+When the installed DLL is verified against its connected repository and exactly matches a multi-file catalog entry, Mod Manager blocks partial updates, reinstalls, restores and removal unless it owns the package. Update All skips the protected entry. For an unlisted or unverified manual package, Mod Manager cannot establish file ownership. Use the publisher instructions for the whole package, particularly if its main DLL is directly under Mods.
 
 ## Build and license
 

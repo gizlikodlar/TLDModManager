@@ -156,7 +156,8 @@ namespace TldModManager
             {
                 var stats = releaseCheck.Result.Metadata;
                 LoggerInstance.Msg($"GitHub release metadata: {stats.Requests} HTTP requests, {stats.CacheHits} cache hits, {stats.CooldownSkips} cooldown skips.");
-                if (releaseCheck.Result.Catalog.Count > 0) compatibilityEntries = releaseCheck.Result.Catalog;
+                if (releaseCheck.Result.Catalog.Exists(entry => entry.CatalogError == null))
+                    compatibilityEntries = releaseCheck.Result.Catalog;
                 foreach (var result in releaseCheck.Result.Releases)
                 {
                     if (!rows.Contains(result.Row)) continue;
