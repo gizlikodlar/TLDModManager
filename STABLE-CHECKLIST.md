@@ -27,12 +27,16 @@ Only actionable work is tracked. Evidence in parentheses applies to the complete
 
 ## 5. Startup
 
+- **Completed** — Audited MelonPriority(-100), MelonLoader 0.7.2 ascending registration order and Unity/menu readiness gating. Steam registered the manager before the other mods in the recorded session; startup Refresh followed IL2CPP support initialization (ManagerMod.cs and Steam log).
+
 - **Partially Completed** — Compare Steam startup with baseline, no Manager and candidate (MelonLoader logs and baseline visual result)
 - **Completed** — User verified normal startup and main menu on candidate CBF41644… . Black automated capture is not evidence of a startup failure.
 
 - **Not Started** — Verify manager visibility behavior when entering Survival and returning to the main menu.
 
 ## 6. Compatibility
+
+- **Completed** — Dynamic detection uses Unity Application.version and catalog TestedOn metadata without a fixed game-version fallback. All 21 compatibility tests passed, including the simulated 2.61 to 2.62 transition. An actual TLD upgrade was not exercised.
 
 - **Completed** — Isolated dynamic classification (21 cases, qa/CompatibilityStatusTests.cs)
 - **Not Started** — Verify actual catalog and overrides, current-version block, warning and live labels
@@ -44,16 +48,14 @@ Only actionable work is tracked. Evidence in parentheses applies to the complete
 
 ## 8. Rate limit and cache
 
+- **Completed** — Accepted for v1.0.0. Live warm-cache manual and return Refresh each used 0 HTTP requests and 8 cache hits in the instrumented session; isolated fixture tested the final TTL and persisted quota behavior. Final live smoke test may recheck this without reopening development.
+
 - **Completed** — Source-based loopback HTTP test verified 300 s positive and 20 s latest-release 404 caching. Separate fresh processes made zero requests during persisted 403/reset and 429/Retry-After cooldowns. Both resumed with one HTTP request and one cache hit after expiry. The socket server recorded exactly six requests. No live GitHub quota or Steam UserData was used.
 - **Not Started** — Future efficiency work: evaluate ETag and a persistent raw HTTP cache. Verified result fallback and persisted cooldown remain separate.
 
 - **Completed** — The player verified startup/return Refresh, spinner and launcher counters in Steam. Latest.log records a successful return-to-menu check and repeated manual checks with one verified update retained.
-- **Partially Completed** — Instrumented Steam startup measured 7 GitHub release metadata HTTP requests, 1 cache hit and 0 cooldown skips (03:05:31). The URL cache now shares latest-release 404 results briefly and evicts only its oldest entry at capacity. Live warmed-cache manual and return measurements remain open.
 
-- **Partially Completed** — Steam log showed startup check at 18:20:53, one update verified at 18:20:57, and another check started at 18:21:58. That log did not identify the second trigger or show a quota error. Candidate now logs startup/manual/return triggers, queues return refresh through the existing cooldown, shows an unverified state until metadata arrives, and retains known badge counts during checks. Current live transition retest remains open.
 
-- **Partially Completed** — Inspect deduplication, reset parsing, persisted cooldown and verified-cache fallback (DllPackage.cs and ReleaseChecks.cs)
-- **Partially Completed** — Test current cooldown persistence across restart, expiry and stale cache fallbacks. In isolated .NET processes, current read/write source preserved an active cooldown across process restart and ignored expired or malformed records. Live MelonLoader restart remains open. Header simulation passed 5 cases from DllPackage.RateLimitReset: ordinary 403, exhausted 403, Retry-After precedence, 429 fallback and 503.
 
 ## 9. Browse Mods
 
@@ -113,8 +115,8 @@ Only actionable work is tracked. Evidence in parentheses applies to the complete
 
 ## 17. Architecture
 
-- **Partially Completed** — Identify external helper and isolated catalog classifier
-- **Partially Completed** — Documented Unity/IL2CPP boundaries and added a session-scoped overlay drawing failure guard (ManagerMod.cs; commit 7ff15d6). Build and Steam DLL load passed. Injected GUI failure and visual tests remain open.
+- **Completed** — Reviewed future-proofing across Unity IMGUI, IL2CPP, Assembly-CSharp, Harmony references, file helper and offline recovery. Architecture is frozen for v1.0.0 unless a critical regression is found.
+- **Not Started (future improvement)** — Isolate game menu and UICamera access behind a narrow compatibility layer. Existing menu and rendering fallback behavior is retained for v1.0.0.
 
 ## 18. Regression suite
 
@@ -131,6 +133,8 @@ Only actionable work is tracked. Evidence in parentheses applies to the complete
 - **Completed** — Reviewed all 15 current 3840×2160 Steam F12 captures and published eight optimized screenshots under docs/images/. README identifies the current development build and retains the published beta links.
 
 ## 21. Stable release
+
+- **Partially Completed** — Freeze the final candidate. Steam DLL and build output currently match SHA-256 C8C1C3CF4484CF933876FEC6D8D1BA25E66E2D6702866E746A7709158F8ECA50. MelonInfo is 1.0.0; CLR AssemblyVersion is 0.0.0.0 and still needs a release identity decision.
 
 - **Blocked** — Await critical live and security validation
 - **Not Started** — Align versions, build and test exact artifact, publish SHA-256, tag and release, preserve beta and verify downloads

@@ -134,6 +134,8 @@ The development repository includes an [offline recovery guide and script](RECOV
 
 ## Troubleshooting
 
+**Refresh and GitHub limits:** The development build reuses successful GitHub release metadata for five minutes. A rate limit delays new network requests until the reset time. Previously verified information can remain visible, while remote changes still require source and file validation.
+
 **Repository not found:** Try the repository URL in the form `https://github.com/owner/repository`. Use **Find DLLs**, choose the asset for your installed mod, and select **Verify & Save**. For projects that publish several DLLs, check the exact asset, tag prefix, and pre-release setting.
 
 **A change is pending:** Changes apply when the game exits. Use **Cancel** beside the pending operation to keep the current state.
