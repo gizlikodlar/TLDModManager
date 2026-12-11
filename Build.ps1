@@ -14,7 +14,7 @@ $interop = Join-Path $GameDir 'MelonLoader\Il2CppAssemblies'
 $loader = Join-Path $GameDir 'MelonLoader\net6'
 $refs = @(
     'System.IO.Compression.dll', 'System.Private.CoreLib.dll', 'System.Diagnostics.Process.dll', 'System.ComponentModel.Primitives.dll', 'System.Security.Cryptography.Algorithms.dll', 'System.Security.Cryptography.Primitives.dll', 'System.Net.Primitives.dll', 'System.Runtime.dll', 'System.Collections.dll',
-    'System.Runtime.InteropServices.dll', 'System.Text.Json.dll', 'System.Net.Http.dll', 'System.Private.Uri.dll', 'System.Threading.Tasks.dll', 'System.Memory.dll', 'netstandard.dll'
+    'System.Runtime.InteropServices.dll', 'System.Text.Json.dll', 'System.Text.RegularExpressions.dll', 'System.Net.Http.dll', 'System.Private.Uri.dll', 'System.Threading.Tasks.dll', 'System.Memory.dll', 'netstandard.dll'
 ) | ForEach-Object { Join-Path $RuntimeDir $_ }
 $refs += @('MelonLoader.dll', 'Il2CppInterop.Runtime.dll', '0Harmony.dll', 'Mono.Cecil.dll') |
     ForEach-Object { Join-Path $loader $_ }

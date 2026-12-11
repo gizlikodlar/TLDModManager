@@ -1,16 +1,16 @@
 # TLD Mod Manager
 
-[![Version](docs/badges/version.svg)](https://github.com/gizlikodlar/TLDModManager/releases/tag/v1.0.0)
+[![Version](docs/badges/version.svg)](https://github.com/gizlikodlar/TLDModManager/releases/tag/v1.1.0)
 [![Total Downloads](https://img.shields.io/github/downloads/gizlikodlar/TLDModManager/TldModManager.dll?label=Total%20Downloads&displayAssetName=false&color=18743a)](https://github.com/gizlikodlar/TLDModManager/releases)
-[![Latest Downloads](https://img.shields.io/github/downloads/gizlikodlar/TLDModManager/v1.0.0/TldModManager.dll?label=Latest%20Downloads&displayAssetName=false&color=28679b)](https://github.com/gizlikodlar/TLDModManager/releases/tag/v1.0.0)
+[![Latest Downloads](https://img.shields.io/github/downloads/gizlikodlar/TLDModManager/v1.1.0/TldModManager.dll?label=Latest%20Downloads&displayAssetName=false&color=28679b)](https://github.com/gizlikodlar/TLDModManager/releases/tag/v1.1.0)
 [![Stars](https://img.shields.io/github/stars/gizlikodlar/TLDModManager.svg?style=flat&label=Stars&labelColor=41454a&color=925c00)](https://github.com/gizlikodlar/TLDModManager/stargazers)
 [![Watchers](https://img.shields.io/github/watchers/gizlikodlar/TLDModManager.svg?style=flat&label=Watchers&labelColor=41454a&color=6741a6)](https://github.com/gizlikodlar/TLDModManager/watchers)
 
 Manage The Long Dark mods from the game's main menu. Review your installed mods, find releases, and queue supported changes for when the game closes.
 
-[![Download Latest Release](docs/badges/download.svg)](https://github.com/gizlikodlar/TLDModManager/releases/tag/v1.0.0)
+[![Download Latest Release](docs/badges/download.svg)](https://github.com/gizlikodlar/TLDModManager/releases/tag/v1.1.0)
 
-The current stable release is v1.0.0 for Steam on Windows.
+The current stable release is v1.1.0 for Steam on Windows.
 
 <img src="docs/images/main-menu-overlay.jpg" width="960" alt="Mod Manager open on The Long Dark main menu">
 
@@ -108,7 +108,7 @@ The panel lists detected mods and their installed versions. Its update indicator
 ### Repository connections and local mods
 
 
-Use **Connect Repository** or **Edit Repository** to supply a GitHub repository, choose an exact DLL asset, and optionally set a release tag prefix or include pre-releases. The installed DLL must match the selected release stream. Separate DLLs in the same repository can use different settings. **Disconnect** removes online tracking for that mod.
+Use **Connect Repository** or **Edit Repository** to supply a GitHub repository, choose an exact DLL asset, and optionally set a release tag prefix or include pre-releases. If the installed version is missing from the release stream, Mod Manager can verify a published DLL for the same mod and ask you to confirm the publisher before saving the connection. The downloaded DLL must match the published SHA-256, assembly, mod name, author, and declared version. A hash mismatch for an existing matching version is rejected. Separate DLLs in the same repository can use different settings. **Disconnect** removes online tracking for that mod.
 
 <img src="docs/images/connect-repository-form.jpg" width="660" alt="Connect Repository with GitHub URL, release asset, tag prefix and pre-release controls">
 
@@ -130,8 +130,10 @@ Use **+ Add Mod** in the footer.
 | --- | --- |
 | **Install from File** | Select a single DLL from your computer and review its identity, requirements and target. |
 | **Install from GitHub** | Enter a repository URL, select an official DLL asset and release, then review the verified package. |
-| **Browse Mods** | Search community ModLists entries and inspect publisher, version, compatibility, dependencies and installed status. Supported DLLs can be queued from the catalog. |
+| **Browse Mods** | Search and filter the community catalog by compatibility, installation status, availability, and category. Inspect publisher, version, and dependencies. Supported DLLs can be queued from the catalog. |
 | **Restore Uninstalled Mods** | Reinstall a previously removed mod from a verified local backup. |
+
+In **Browse Mods**, combine text search with the filter controls beneath the search box. The result count updates as you narrow the list. **Working** includes **Still Working**, and the installation filter reflects queued installs and removals. Sort by **Name (A–Z)**, **Name (Z–A)**, or **Recently Updated** using catalog dates. Entries without a listed date appear last. **Reset Filters** restores the default filters and sort order.
 
 <img src="docs/images/browse-mods-catalog.jpg" width="620" alt="Browse Mods showing catalog entries, compatibility labels, and install availability">
 
@@ -167,7 +169,7 @@ The release ZIP includes an [offline recovery guide and script](RECOVERY.md). Cl
 
 ## Troubleshooting
 
-**Refresh and GitHub limits:** v1.0.0 reuses successful GitHub release metadata for five minutes. A rate limit delays new network requests until the reset time. Previously verified information can remain visible, while remote changes still require source and file validation.
+**Refresh and GitHub limits:** Mod Manager reuses successful GitHub release metadata for five minutes. A rate limit delays new network requests until the reset time. Previously verified information can remain visible, while remote changes still require source and file validation.
 
 **Repository not found:** Try the repository URL in the form `https://github.com/owner/repository`. Use **Find DLLs**, choose the asset for your installed mod, and select **Verify & Save**. For projects that publish several DLLs, check the exact asset, tag prefix, and pre-release setting.
 

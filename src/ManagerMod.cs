@@ -8,10 +8,10 @@ using MelonLoader;
 using UnityEngine;
 
 [assembly: MelonPriority(-100)]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
-[assembly: AssemblyInformationalVersion("1.0.0")]
-[assembly: MelonInfo(typeof(TldModManager.ManagerMod), "TLD Mod Manager", "1.0.0", "gizlikodlar")]
+[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyFileVersion("1.1.0.0")]
+[assembly: AssemblyInformationalVersion("1.1.0")]
+[assembly: MelonInfo(typeof(TldModManager.ManagerMod), "TLD Mod Manager", "1.1.0", "gizlikodlar")]
 [assembly: MelonGame("Hinterland", "TheLongDark")]
 
 namespace TldModManager
@@ -157,7 +157,10 @@ namespace TldModManager
                 var stats = releaseCheck.Result.Metadata;
                 LoggerInstance.Msg($"GitHub release metadata: {stats.Requests} HTTP requests, {stats.CacheHits} cache hits, {stats.CooldownSkips} cooldown skips.");
                 if (releaseCheck.Result.Catalog.Exists(entry => entry.CatalogError == null))
+                {
                     compatibilityEntries = releaseCheck.Result.Catalog;
+                    if (catalog != null) SetBrowseCatalog(compatibilityEntries);
+                }
                 foreach (var result in releaseCheck.Result.Releases)
                 {
                     if (!rows.Contains(result.Row)) continue;
@@ -391,6 +394,7 @@ namespace TldModManager
             if (activationProposal != null || updateReview.Count > 0 || transferReview != null)
                 layers.Add((default, DrawActivationConfirmation));
             if (disconnectReview != null) layers.Add((default, DrawDisconnectReview));
+            if (repositoryReview.HasValue) layers.Add((default, DrawRepositoryReview));
             if (failedDetails != null) layers.Add((default, DrawFailedDetails));
             if (installErrorMessage != null)
                 layers.Add((default, () => DrawErrorDialog("Installation blocked", installErrorName, installErrorMessage,
@@ -602,8 +606,10 @@ namespace TldModManager
                 Versions = (VersionItem[])versions.Clone();
                 Array.Sort(Versions, (left, right) =>
                 {
-                    bool leftParsed = Version.TryParse(left.Version.TrimStart('v', 'V'), out var leftVersion);
-                    bool rightParsed = Version.TryParse(right.Version.TrimStart('v', 'V'), out var rightVersion);
+                    var leftVersion = ModVersion.Parse(left.Version);
+                    bool leftParsed = leftVersion != null;
+                    var rightVersion = ModVersion.Parse(right.Version);
+                    bool rightParsed = rightVersion != null;
                     if (leftParsed && rightParsed) return rightVersion.CompareTo(leftVersion);
                     if (leftParsed != rightParsed) return leftParsed ? -1 : 1;
                     return StringComparer.OrdinalIgnoreCase.Compare(right.Version, left.Version);

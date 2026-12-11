@@ -61,13 +61,13 @@ namespace TldModManager
             sources[row] = result;
             if (connectionRow == row && !editing) displayedOptions = ReleaseChecks.Options(row);
             if (result.Assets.Count == 0) return;
-            Version installed = ReleaseChecks.Parse(row.Version);
-            Version latest = installed;
+            ModVersion installed = ModVersion.Parse(row.Version);
+            ModVersion latest = installed;
             string available = row.Version;
             foreach (var item in result.Assets)
-                if (ReleaseChecks.Parse(item.Version) > latest)
+                if (ModVersion.Parse(item.Version) > latest)
                 {
-                    latest = ReleaseChecks.Parse(item.Version);
+                    latest = ModVersion.Parse(item.Version);
                     available = item.Version;
                 }
             var versions = latest > installed ? new[]
@@ -324,25 +324,72 @@ namespace TldModManager
             });
         }
 
+        private ReleaseChecks.ConnectionReview? repositoryReview;
+        private Vector2 repositoryReviewScroll;
+
+        private void DrawRepositoryReview()
+        {
+            if (repositoryReview is not { } review) return;
+            var row = review.Result.Row;
+            var details = new List<DialogRow>
+            {
+                new(row.Name, Heading: true),
+                new("Repository", review.Options.Repository),
+                new("Release asset", review.Options.Asset),
+                new("Installed version", row.Version),
+                new("Verified release DLL", review.Candidate.Version),
+                new("The installed version was not found in this release stream. The downloaded DLL matches the mod name, assembly, author, and published SHA-256.")
+            };
+            DrawDialog("Confirm Repository Connection", details,
+                new[] { new DialogNotice("Continue only if you trust this repository as the mod's publisher.", Pending) },
+                ref repositoryReviewScroll, "Connect Repository", false, () => repositoryReview = null, () =>
+                {
+                    repositoryReview = null;
+                    try { CompleteConnection(ReleaseChecks.ApproveConnection(review)); }
+                    catch (Exception error) { connectionMessage = FriendlyError(error); }
+                });
+        }
+
+        private void CompleteConnection(ReleaseChecks.Result result)
+        {
+            var row = result.Row;
+            editing = false;
+            RecordSource(result);
+            RequestSourceRefresh();
+            if (connectionRow == row)
+            {
+                connectionSucceeded = true;
+                connectionMessage = "Repository verified and saved.";
+            }
+            if (history == row) LoadHistory(row);
+        }
+
         private void Connect(ModRow row, string address, string asset, string prefix, bool prereleases)
         {
             connectionSucceeded = false;
             connectionMessage = "";
             connections++;
             var token = shutdown.Token;
+            var entries = new List<ReleaseChecks.Entry>(compatibilityEntries);
             _ = Task.Run(async () =>
             {
                 try
                 {
-                    var result = await ReleaseChecks.Connect(row, address, asset, prefix, prereleases, token);
+                    ReleaseChecks.ConnectionReview? review = null;
+                    var result = await ReleaseChecks.Connect(row, address, asset, prefix, prereleases,
+                        entries, candidate => review = candidate, token);
                     operationEvents.Enqueue(() =>
                     {
                         connections--;
-                        editing = false;
-                        RecordSource(result);
-                        RequestSourceRefresh();
-                        if (connectionRow == row) { connectionSucceeded = true; connectionMessage = "Repository verified and saved."; }
-                        if (history == row) LoadHistory(row);
+                        if (review.HasValue)
+                        {
+                            if (history == row && connectionRow == row && editing)
+                            {
+                                repositoryReviewScroll = Vector2.zero;
+                                repositoryReview = review;
+                            }
+                        }
+                        else CompleteConnection(result);
                     });
                 }
                 catch (Exception error)
@@ -356,7 +403,6 @@ namespace TldModManager
                 }
             });
         }
-
         private void LoadHistory(ModRow row)
         {
             int request = ++historyRequest;
@@ -366,24 +412,24 @@ namespace TldModManager
             {
                 try
                 {
-                    var installed = ReleaseChecks.Parse(row.Version);
-                    Version latest = installed;
+                    var installed = ModVersion.Parse(row.Version);
+                    ModVersion latest = installed;
                     foreach (var item in remote)
-                        if (ReleaseChecks.Parse(item.Version) > latest) latest = ReleaseChecks.Parse(item.Version);
-                    var versions = new SortedDictionary<Version, VersionItem>();
+                        if (ModVersion.Parse(item.Version) > latest) latest = ModVersion.Parse(item.Version);
+                    var versions = new SortedDictionary<ModVersion, VersionItem>();
                     foreach (var item in remote)
-                        versions[ReleaseChecks.Parse(item.Version)] = new VersionItem(item.Version,
+                        versions[ModVersion.Parse(item.Version)] = new VersionItem(item.Version,
                             item.CatalogCompatible ? "GitHub release" : "GitHub release / compatibility unconfirmed", false,
-                            ReleaseChecks.Parse(item.Version) == latest);
+                            ModVersion.Parse(item.Version) == latest);
                     foreach (var item in LocalBackups(row))
-                        versions[ReleaseChecks.Parse(item.Version)] = new VersionItem(item.Version, "Local backup", false,
-                            ReleaseChecks.Parse(item.Version) == latest);
+                        versions[ModVersion.Parse(item.Version)] = new VersionItem(item.Version, "Local backup", false,
+                            ModVersion.Parse(item.Version) == latest);
                     if (installed != null) versions[installed] = new VersionItem(row.Version, "", true, installed == latest);
                     var result = new List<VersionItem>(versions.Values);
                     result.Reverse();
                     string installedHash = DllPackage.Digest(row.Path);
                     foreach (var item in LocalBackups(row))
-                        if (ReleaseChecks.Parse(item.Version) == installed && item.Digest != installedHash)
+                        if (ModVersion.Parse(item.Version) == installed && item.Digest != installedHash)
                         {
                             result.Insert(1, new VersionItem(item.Version, "Local backup", false, false));
                             break;
@@ -409,7 +455,7 @@ namespace TldModManager
 
         private bool CanDownload(ModRow row, string version) =>
             version != null && CanManage(row) && sources.TryGetValue(row, out var source) && source.Assets.Exists(asset =>
-                !asset.CatalogBlocked && ReleaseChecks.Parse(asset.Version) == ReleaseChecks.Parse(version));
+                !asset.CatalogBlocked && ModVersion.Parse(asset.Version) == ModVersion.Parse(version));
 
         private bool CanUpdateAll(ModRow row) =>
             CanManage(row) && !sourceErrors.ContainsKey(row) && !removals.Contains(row) && !staged.ContainsKey(row) && !Busy(row) &&
@@ -423,8 +469,8 @@ namespace TldModManager
             foreach (var row in rows)
             {
                 if (!CanUpdateAll(row)) continue;
-                var desired = ReleaseChecks.Parse(Latest(row));
-                var asset = sources[row].Assets.Find(item => !item.CatalogBlocked && ReleaseChecks.Parse(item.Version) == desired);
+                var desired = ModVersion.Parse(Latest(row));
+                var asset = sources[row].Assets.Find(item => !item.CatalogBlocked && ModVersion.Parse(item.Version) == desired);
                 updateReview.Add((row, asset));
                 updateReviewLines.Add($"{row.Name}  {row.Version} → {asset.Version}" +
                     (asset.CatalogCompatible ? "" : " / Compatibility unconfirmed"));
@@ -479,12 +525,12 @@ namespace TldModManager
         private void BeginTransfer(ModRow row, string version, bool localFirst)
         {
             if (version == null || !CanManage(row) || removals.Contains(row) || staged.ContainsKey(row) || Busy(row)) return;
-            var desired = ReleaseChecks.Parse(version);
+            var desired = ModVersion.Parse(version);
             string installedHash = localFirst ? DllPackage.Digest(row.Path) : null;
             DllPackage.Asset asset = localFirst
-                ? LocalBackups(row).Find(item => ReleaseChecks.Parse(item.Version) == desired && item.Digest != installedHash)
+                ? LocalBackups(row).Find(item => ModVersion.Parse(item.Version) == desired && item.Digest != installedHash)
                 : default;
-            if (asset.Digest == null && !sourceErrors.ContainsKey(row) && sources.TryGetValue(row, out var source)) asset = source.Assets.Find(item => ReleaseChecks.Parse(item.Version) == desired && item.Digest != installedHash);
+            if (asset.Digest == null && !sourceErrors.ContainsKey(row) && sources.TryGetValue(row, out var source)) asset = source.Assets.Find(item => ModVersion.Parse(item.Version) == desired && item.Digest != installedHash);
             if (asset.Digest == null || (asset.Backup == null && asset.CatalogBlocked)) return;
             ReviewTransfer(row, asset, localFirst ? "Restore" : "Update");
         }
@@ -498,7 +544,7 @@ namespace TldModManager
         private void Reinstall(ModRow row)
         {
             if (Busy(row) || staged.ContainsKey(row) || removals.Contains(row)) return;
-            var version = ReleaseChecks.Parse(row.Version);
+            var version = ModVersion.Parse(row.Version);
             if (version != null && releases.ContainsKey(row) && sources.TryGetValue(row, out var source))
             {
                 var asset = ReinstallAsset(row);

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Threading;
@@ -74,7 +74,7 @@ namespace TldModManager
             addScroll = UnityEngine.Vector2.zero;
             AddWork(token => DllPackage.History(repo, file, token), releases =>
             {
-                releases.Sort((left, right) => ReleaseChecks.Parse(right.Version).CompareTo(ReleaseChecks.Parse(left.Version)));
+                releases.Sort((left, right) => ModVersion.Parse(right.Version).CompareTo(ModVersion.Parse(left.Version)));
                 addReleases = releases;
                 if (releases.Count == 0) addMessage = "No verifiable stable release for this DLL.";
             });
@@ -82,35 +82,18 @@ namespace TldModManager
 
         private void LoadCatalog()
         {
-            catalog = null;
+            if (catalog == null && compatibilityEntries.Exists(entry => entry.CatalogError == null))
+                SetBrowseCatalog(compatibilityEntries);
             addMessage = "";
-            AddWork(async token =>
+            AddWork(ReleaseChecks.ReadCatalog, result =>
             {
-                var list = await ReleaseChecks.ReadCatalog(token);
-                var entries = new List<ReleaseChecks.Entry>();
-                var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                foreach (var item in list)
-                    if (!string.IsNullOrWhiteSpace(item.Name) &&
-                        known.Add(item.Repository + "|" + item.File + "|" + item.Version + "|" +
-                            (string.IsNullOrEmpty(item.File) ? item.Name : "")))
-                        entries.Add(item);
-                entries.Sort((left, right) => StringComparer.OrdinalIgnoreCase.Compare(left.Name, right.Name));
-                if (list.Count == 1 && list[0].CatalogError != null)
-                {
-                    var unavailable = list[0];
-                    unavailableCatalog[CatalogKey(unavailable)] = unavailable.CatalogError;
-                    return (Display: new List<ReleaseChecks.Entry> { unavailable }, All: list);
-                }
-                return (Display: entries, All: list);
-            }, result =>
-            {
-                catalog = result.Display;
-                unavailableCatalog.Clear();
-                if (result.All.Exists(entry => entry.CatalogError == null)) compatibilityEntries = result.All;
-                if (result.Display.Count == 0) addMessage = "No catalog entries could be loaded.";
+                SetBrowseCatalog(result);
+                if (result.Exists(entry => entry.CatalogError == null)) compatibilityEntries = result;
+                if (result.Count == 0) addMessage = "No catalog entries could be loaded.";
             }, onFailure: error =>
             {
                 string message = FriendlyError(error);
+                if (catalog != null && catalog.Exists(entry => entry.CatalogError == null)) return;
                 catalog = new List<ReleaseChecks.Entry>
                 {
                     new(null, "", "Community catalog unavailable", "", "", "", false, false, "", Array.Empty<string>(),
@@ -142,7 +125,7 @@ namespace TldModManager
         private static string CatalogUnavailable(ReleaseChecks.Entry entry) =>
             entry.Blocked ? $"{entry.Name} is marked Not Working for The Long Dark {ReleaseChecks.GameVersion} in the community catalog." :
             entry.Repository == null ? "No GitHub release source is listed." :
-            ReleaseChecks.Parse(entry.Version) == null ? "No verifiable release version is listed." :
+            ModVersion.Parse(entry.Version) == null ? "No verifiable release version is listed." :
             entry.RequiresMultipleFiles ? "Catalog metadata lists multiple download files, but no single verified package archive is available." : null;
 
         private void PrepareCatalogInstall(ReleaseChecks.Entry entry)
@@ -317,7 +300,7 @@ namespace TldModManager
         {
             string unavailable = CatalogUnavailable(entry);
             if (unavailable != null) throw new IOException(unavailable);
-            var version = ReleaseChecks.Parse(entry.Version);
+            var version = ModVersion.Parse(entry.Version);
             string prefix = DllPackage.ReleasePrefix(entry.Tag, version);
             string expected = entry.File ?? "";
             var files = new List<string>();
@@ -337,7 +320,7 @@ namespace TldModManager
             {
                 var releases = await DllPackage.History(entry.Repository, file, token, prefix, entry.Tag != null, entry.Tag, entry.LatestAsset, entry.Version, rejectedAsset: reason => rejectedAsset = reason);
                 foreach (var asset in releases)
-                    if (ReleaseChecks.Parse(asset.Version) == version) verified.Add((file, asset));
+                    if (ModVersion.Parse(asset.Version) == version) verified.Add((file, asset));
             }
             if (verified.Count != 1 && entry.LatestAsset)
             {
@@ -348,7 +331,7 @@ namespace TldModManager
                         rejectedAsset: reason => rejectedAsset ??= reason);
                     verified.Clear();
                     foreach (var asset in exact)
-                        if (!asset.Prerelease && ReleaseChecks.Parse(asset.Version) == version) verified.Add((sameFile, asset));
+                        if (!asset.Prerelease && ModVersion.Parse(asset.Version) == version) verified.Add((sameFile, asset));
                 }
             }
             if (verified.Count != 1) throw new CatalogAssetUnavailable(
@@ -604,11 +587,11 @@ namespace TldModManager
         private static void EnsureCatalogAllowsInstall(List<ReleaseChecks.Entry> entries, string name, string file,
             string version, string repository)
         {
-            var candidate = ReleaseChecks.Parse(version);
+            var candidate = ModVersion.Parse(version);
             if (candidate == null) return;
             foreach (var entry in entries)
             {
-                if (!entry.Blocked || ReleaseChecks.Parse(entry.Version) != candidate) continue;
+                if (!entry.Blocked || ModVersion.Parse(entry.Version) != candidate) continue;
                 bool sameName = !string.IsNullOrWhiteSpace(name) &&
                     NormalizeCatalogName(name) == NormalizeCatalogName(entry.Name);
                 bool sameFile = !string.IsNullOrWhiteSpace(file) && SameName(file, entry.File);

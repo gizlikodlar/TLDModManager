@@ -19,7 +19,7 @@ namespace TldModManager
         private static readonly HttpClient Http = new(new HttpClientHandler { AllowAutoRedirect = false })
             { Timeout = TimeSpan.FromSeconds(30) };
 
-        static DllPackage() => Http.DefaultRequestHeaders.UserAgent.ParseAdd("TldModManager/1.0.0");
+        static DllPackage() => Http.DefaultRequestHeaders.UserAgent.ParseAdd("TldModManager/1.1.0");
 
         private static readonly SemaphoreSlim MetadataGate = new(1);
         private static readonly Dictionary<string, (DateTimeOffset Expires, string Body)> Metadata = new(StringComparer.Ordinal);
@@ -191,10 +191,12 @@ namespace TldModManager
                 if (release.GetProperty("draft").GetBoolean() || (!prereleases && preview)) return;
                 string tag = release.GetProperty("tag_name").GetString();
                 if (exactTag != null && !string.Equals(tag, exactTag, StringComparison.Ordinal)) return;
-                string version = ReleaseVersion(tag, tagPrefix, preview);
+                string version = ReleaseVersion(tag, tagPrefix);
                 if (version == null && exactTag != null && IsLatestAlias(exactTag))
                     version = catalogAliasVersion;
                 if (version == null) return;
+                preview |= ModVersion.Parse(version)?.IsPrerelease == true;
+                if (preview && !prereleases) return;
                 foreach (var asset in release.GetProperty("assets").EnumerateArray())
                 {
                     string expectedName = archiveVersion == null ? fileName : fileName.Replace(archiveVersion, version, StringComparison.Ordinal);
@@ -226,7 +228,7 @@ namespace TldModManager
             {
                 if (release.GetProperty("draft").GetBoolean() ||
                     (!prereleases && release.GetProperty("prerelease").GetBoolean()) ||
-                    ReleaseVersion(release.GetProperty("tag_name").GetString(), prefix, release.GetProperty("prerelease").GetBoolean()) == null) continue;
+                    ReleaseVersion(release.GetProperty("tag_name").GetString(), prefix) == null) continue;
                 foreach (var item in release.GetProperty("assets").EnumerateArray())
                 {
                     var name = item.GetProperty("name").GetString();
@@ -260,7 +262,7 @@ namespace TldModManager
             }
             string prefix = "";
             for (int i = 0; i < tag.Length; i++)
-                if ((i == 0 || !char.IsLetterOrDigit(tag[i - 1])) && ReleaseVersion(tag, tag.Substring(0, i), preview) != null)
+                if ((i == 0 || !char.IsLetterOrDigit(tag[i - 1])) && ReleaseVersion(tag, tag.Substring(0, i)) != null)
                 {
                     prefix = tag.Substring(0, i);
                     break;
@@ -271,12 +273,12 @@ namespace TldModManager
         internal static bool IsLatestAlias(string tag) =>
             string.Equals(tag, "latest", StringComparison.OrdinalIgnoreCase);
 
-        internal static string ReleasePrefix(string tag, Version version)
+        internal static string ReleasePrefix(string tag, ModVersion version)
         {
             if (tag == null || version == null || IsLatestAlias(tag)) return "";
             for (int i = 0; i < tag.Length; i++)
                 if ((i == 0 || !char.IsLetterOrDigit(tag[i - 1])) &&
-                    ReleaseChecks.Parse(ReleaseVersion(tag, tag.Substring(0, i), true)) == version)
+                    ModVersion.Parse(ReleaseVersion(tag, tag.Substring(0, i))) == version)
                     return tag.Substring(0, i);
             throw new IOException($"Expected release version {version}; GitHub tag was '{tag}'.");
         }
@@ -321,16 +323,11 @@ namespace TldModManager
             }
         }
 
-        private static string ReleaseVersion(string tag, string prefix, bool preview)
+        private static string ReleaseVersion(string tag, string prefix)
         {
             if (tag == null || !tag.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return null;
             string version = tag.Substring(prefix.Length).TrimStart('v', 'V');
-            if (preview)
-            {
-                int suffix = version.IndexOfAny(new[] { '-', '+' });
-                if (suffix >= 0) version = version.Substring(0, suffix);
-            }
-            return ReleaseChecks.Parse(version) != null ? version : null;
+            return ModVersion.Parse(version) != null ? version : null;
         }
 
         internal static Asset ManualAsset(string path)
@@ -348,7 +345,7 @@ namespace TldModManager
             foreach (var attribute in assembly.CustomAttributes)
                 if (attribute.AttributeType.FullName == "MelonLoader.MelonInfoAttribute" &&
                     attribute.ConstructorArguments.Count >= 3 &&
-                    attribute.ConstructorArguments[2].Value is string version && ReleaseChecks.Parse(version) != null)
+                    attribute.ConstructorArguments[2].Value is string version && ModVersion.Parse(version) != null)
                     return version;
             throw new IOException("The selected DLL has no supported MelonInfo version.");
         }
@@ -450,7 +447,7 @@ namespace TldModManager
         }
 
         internal const string WrongMod = "The selected DLL belongs to a different mod. No files have been modified. Use Add Mod to install a different mod.";
-        private static void VerifyIdentity(ModRow row, string path, string version, List<ModRow> recoveryInventory = null)
+        internal static void VerifyIdentity(ModRow row, string path, string version, List<ModRow> recoveryInventory = null)
         {
             using var assembly = AssemblyDefinition.ReadAssembly(path);
             using var baseline = AssemblyDefinition.ReadAssembly(row.Path);
@@ -464,8 +461,33 @@ namespace TldModManager
             foreach (var attribute in assembly.CustomAttributes)
                 if (attribute.AttributeType.FullName == "MelonLoader.MelonInfoAttribute" && attribute.ConstructorArguments.Count >= 3 &&
                     attribute.ConstructorArguments[1].Value as string == row.Name &&
-                    ReleaseChecks.Parse(attribute.ConstructorArguments[2].Value as string) == ReleaseChecks.Parse(version)) return;
+                    ModVersion.Parse(attribute.ConstructorArguments[2].Value as string) == ModVersion.Parse(version)) return;
             throw new IOException("The DLL identity or version does not match the requested package.");
+        }
+
+        internal static async Task VerifyPublisherCandidate(ModRow row, Asset asset, CancellationToken token)
+        {
+            string path = await Stage(row, asset, (_, _) => { }, () => { }, token).ConfigureAwait(false);
+            try { VerifyPublisher(row.Path, path); }
+            finally { File.Delete(path); }
+        }
+
+        internal static void VerifyPublisher(string installedPath, string candidatePath)
+        {
+            using var installed = AssemblyDefinition.ReadAssembly(installedPath);
+            using var candidate = AssemblyDefinition.ReadAssembly(candidatePath);
+            string author = ReadMelonAuthor(installed);
+            if (string.IsNullOrWhiteSpace(author) || !string.Equals(author, ReadMelonAuthor(candidate), StringComparison.Ordinal))
+                throw new IOException("The release DLL publisher does not match the installed mod.");
+        }
+
+        private static string ReadMelonAuthor(AssemblyDefinition assembly)
+        {
+            foreach (var attribute in assembly.CustomAttributes)
+                if (attribute.AttributeType.FullName == "MelonLoader.MelonInfoAttribute" &&
+                    attribute.ConstructorArguments.Count >= 4)
+                    return attribute.ConstructorArguments[3].Value as string;
+            return null;
         }
 
         private static bool MatchesMelonName(AssemblyDefinition assembly, string name)
@@ -697,8 +719,8 @@ namespace TldModManager
                         throw new IOException("The DLL declares a runtime restriction this installer cannot verify.");
                 }
             }
-            if (!gameMatched || string.IsNullOrWhiteSpace(identity.Name) || ReleaseChecks.Parse(identity.Version) == null ||
-                (version != null && ReleaseChecks.Parse(identity.Version) != ReleaseChecks.Parse(version)))
+            if (!gameMatched || string.IsNullOrWhiteSpace(identity.Name) || ModVersion.Parse(identity.Version) == null ||
+                (version != null && ModVersion.Parse(identity.Version) != ModVersion.Parse(version)))
                 throw new IOException("The DLL must target The Long Dark and match the selected version.");
             foreach (var row in inventory)
                 if (row.State != ModState.PendingRestart && row.Name.Equals(identity.Name, StringComparison.OrdinalIgnoreCase))

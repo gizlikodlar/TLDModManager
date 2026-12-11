@@ -206,7 +206,7 @@ namespace TldModManager
                     if ((File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0) continue;
                     var backup = ReadArchivedLayout(directory);
                     if (backup?.Folder != package.Folder || backup.Main != package.Main ||
-                        ReleaseChecks.Parse(backup.Version) == null) continue;
+                        ModVersion.Parse(backup.Version) == null) continue;
                     var dll = backup.Files.Find(file => file.Relative == backup.Main);
                     if (dll.Hash == null) continue;
                     assets.Add(new Asset(backup.Version, dll.Hash, null, 0, null, ArchiveBackup: directory));

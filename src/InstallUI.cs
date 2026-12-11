@@ -57,6 +57,7 @@ namespace TldModManager
 
         private void ShowAdd(AddPage page)
         {
+            browseMenu = -1;
             if (addPage == AddPage.Uninstall && page != AddPage.Uninstall)
             {
                 confirmRemoval = null;
@@ -219,10 +220,8 @@ namespace TldModManager
                         addReleases = null;
                         break;
                     case 2:
-                        catalogSearch = "";
-                        catalogScroll = Vector2.zero;
                         ShowAdd(AddPage.Catalog);
-                        LoadCatalog();
+                        if (catalog == null || !catalog.Exists(entry => entry.CatalogError == null)) LoadCatalog();
                         break;
                     case 3:
                         ShowAdd(AddPage.Removed);
@@ -278,12 +277,20 @@ namespace TldModManager
             if (search != catalogSearch) { catalogSearch = search; catalogScroll = Vector2.zero; }
             y += 48;
             if (catalog == null) return;
-            var results = catalog.FindAll(entry => entry.Name.Contains(catalogSearch, StringComparison.OrdinalIgnoreCase) ||
-                (entry.Author ?? "").Contains(catalogSearch, StringComparison.OrdinalIgnoreCase));
-            Text(new Rect(x, bottom - 32, w, 30), results.Count == catalog.Count && catalogSearch.Length == 0 ?
-                $"{catalog.Count} mods" : $"{results.Count} of {catalog.Count} mods", 17, Muted);
+            if (catalog.Count == 1 && catalog[0].CatalogError != null)
+            {
+                Text(new Rect(x, y, w, 38), "Community catalog unavailable", 19, Muted);
+                return;
+            }
+
+            float filterY = y;
+            var choices = BrowseChoices();
+            DrawBrowseFilters(x, filterY, w, choices);
+            y += 65;
+            var results = BrowseResults();
+            Text(new Rect(x, bottom - 32, w, 30), $"Showing {results.Count} of {catalog.Count} mods", 17, Muted);
             bottom -= 36;
-            if (results.Count == 0) Text(new Rect(x, y, w, 39), "No matching catalog entries.", 19, Muted);
+            if (results.Count == 0) Text(new Rect(x, y, w, 39), "No mods match your filters.", 19, Muted);
             var viewport = new Rect(x, y, w, Mathf.Max(1, bottom - y));
             var rowHeights = new float[results.Count];
             float listHeight = 0;
@@ -295,7 +302,13 @@ namespace TldModManager
                     (CatalogPublisherLink(results[i]) != null ? 30 : 0);
                 listHeight += rowHeights[i];
             }
-            catalogScroll = GUI.BeginScrollView(viewport, catalogScroll, new Rect(0, 0, w - 16, listHeight));
+            if (browseMenu >= 0 && Event.current.type != EventType.Repaint)
+            {
+                DrawBrowseFilterMenu(x, filterY, w, bottom, choices);
+                return;
+            }
+            var scroll = GUI.BeginScrollView(viewport, catalogScroll, new Rect(0, 0, w - 16, listHeight));
+            if (browseMenu < 0) catalogScroll = scroll;
             try
             {
                 float top = 0;
@@ -308,16 +321,17 @@ namespace TldModManager
                     string publisherLink = CatalogPublisherLink(entry);
                     float labelHeight = rowHeights[i] - 78 - (publisherLink != null ? 30 : 0);
                     var local = rows.Find(row => MatchesCatalog(row, entry));
-                    bool pending = local?.State == ModState.PendingRestart;
+                    bool uninstalling = local != null && removals.Contains(local);
+                    bool pending = local?.State == ModState.PendingRestart || CatalogInstallPending(entry);
                     bool installed = local != null && !pending;
                     string status = entry.Status ?? "Unknown";
                     string unavailable = CatalogUnavailableReason(entry);
                     if (status == "Unknown" && entry.CatalogError != null) unavailable = entry.CatalogError;
                     string displayName = entry.CatalogError != null ? "Community catalog unavailable" : entry.Name;
-                    string action = pending ? PendingLabel("Install") : installed ? "Installed" :
+                    string action = uninstalling ? PendingLabel("Uninstall") : pending ? PendingLabel("Install") : installed ? "Installed" :
                         entry.Blocked ? "Not Working" : unavailable != null ? "Unavailable" : "Install";
                     if (status == "Unknown" && entry.CatalogError != null && !installed && !pending) action = "Unavailable";
-                    Color actionColor = pending ? Pending : installed ? Green : entry.Blocked ? ErrorColor :
+                    Color actionColor = pending || uninstalling ? Pending : installed ? Green : entry.Blocked ? ErrorColor :
                         unavailable != null ? Muted : Green;
                     nameStyle.normal.textColor = Ink;
                     GUI.Label(new Rect(0, rowY, CatalogNameWidth(entry, w), labelHeight), displayName, nameStyle);
@@ -346,7 +360,11 @@ namespace TldModManager
                     Rule(0, top - 2, w - 18);
                 }
             }
-            finally { GUI.EndScrollView(); }
+            finally
+            {
+                GUI.EndScrollView();
+            }
+            DrawBrowseFilterMenu(x, filterY, w, bottom, choices);
         }
 
         private string CatalogPublisherLink(ReleaseChecks.Entry entry) =>
@@ -362,7 +380,8 @@ namespace TldModManager
         private float CatalogNameWidth(ReleaseChecks.Entry entry, float width)
         {
             var local = rows.Find(row => MatchesCatalog(row, entry));
-            string action = entry.CatalogError != null ? "Unavailable" : local?.State == ModState.PendingRestart ? PendingLabel("Install") :
+            string action = local != null && removals.Contains(local) ? PendingLabel("Uninstall") :
+                local?.State == ModState.PendingRestart || CatalogInstallPending(entry) ? PendingLabel("Install") :
                 local != null ? "Installed" : entry.Blocked ? "Not Working" :
                 CatalogUnavailableReason(entry) != null || (entry.Status == "Unknown" && entry.CatalogError != null) ? "Unavailable" : "Install";
             return Mathf.Max(80, width - 60 -

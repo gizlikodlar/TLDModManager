@@ -9,10 +9,10 @@ namespace TldModManager
 
         private string Present(string value) => string.IsNullOrWhiteSpace(value) ? "Unknown" : value;
 
-        private static string CompatibilityFor(ReleaseChecks.Entry catalog, System.Version installed)
+        private static string CompatibilityFor(ReleaseChecks.Entry catalog, ModVersion installed)
         {
             if (catalog.Status == null) return "Unknown";
-            if (installed == null || ReleaseChecks.Parse(catalog.Version) != installed)
+            if (installed == null || ModVersion.Parse(catalog.Version) != installed)
                 return "Not Tested";
             return catalog.Status;
         }
@@ -37,10 +37,10 @@ namespace TldModManager
             sources.TryGetValue(row, out var source);
             var catalog = ReleaseChecks.FindCatalogEntry(compatibilityEntries, row, source.Repository);
             string latest = null;
-            System.Version latestVersion = null;
+            ModVersion latestVersion = null;
             if (source.Assets != null && releases.ContainsKey(row))
                 foreach (var asset in source.Assets)
-                    if (ReleaseChecks.Parse(asset.Version) is System.Version version && version > latestVersion)
+                    if (ModVersion.Parse(asset.Version) is ModVersion version && version > latestVersion)
                     {
                         latestVersion = version;
                         latest = asset.Version;
@@ -49,7 +49,7 @@ namespace TldModManager
             float y = 5;
             Text(new Rect(6, y, width - 32, 42), row.Name, 24, Ink, true);
             y += 47;
-            var installed = ReleaseChecks.Parse(row.Version);
+            var installed = ModVersion.Parse(row.Version);
             var update = latestVersion == null || installed == null ? ("Unknown", Muted) :
                 latestVersion > installed ? ReleaseTone(ReleaseStatus.Available) :
                 latestVersion == installed ? ReleaseTone(ReleaseStatus.Current) : ("Installed version is newer", Muted);

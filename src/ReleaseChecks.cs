@@ -18,7 +18,7 @@ namespace TldModManager
         };
 
         internal readonly record struct Result(ModRow Row, string Repository, string Method, List<DllPackage.Asset> Assets, string Error = null);
-        internal readonly record struct Entry(string Repository, string File, string Name, string Version, string Game, string Loader, bool Eligible, bool Blocked, string Author, string[] Dependencies, bool SingleDll, string Status, string Tag = null, bool RequiresMultipleFiles = false, bool LatestAsset = false, string CatalogError = null);
+        internal readonly record struct Entry(string Repository, string File, string Name, string Version, string Game, string Loader, bool Eligible, bool Blocked, string Author, string[] Dependencies, bool SingleDll, string Status, string Tag = null, bool RequiresMultipleFiles = false, bool LatestAsset = false, string CatalogError = null, DateTime? Updated = null, string[] Categories = null);
         internal readonly record struct Report(Result[] Releases, List<Entry> Catalog, DllPackage.MetadataStatistics Metadata);
         internal readonly record struct SourceOptions(string Repository, string Asset, string TagPrefix, bool Prereleases, string AliasTag = null);
         private static readonly object RegistryLock = new();
@@ -30,7 +30,7 @@ namespace TldModManager
             var entries = await ReadCatalog(token).ConfigureAwait(false);
             var jobs = new List<Task<Result>>();
             foreach (var row in rows)
-                if ((DllPackage.Supports(row) || DllPackage.OwnedArchive(row) != null) && Parse(row.Version) != null) jobs.Add(Resolve(row, entries, token));
+                if ((DllPackage.Supports(row) || DllPackage.OwnedArchive(row) != null) && ModVersion.Parse(row.Version) != null) jobs.Add(Resolve(row, entries, token));
             return new Report(await Task.WhenAll(jobs).ConfigureAwait(false), entries, stats);
         }
 
@@ -135,8 +135,14 @@ namespace TldModManager
                 string catalogStatus = Classify(working, game, catalogBroken, catalogGame, GameVersion);
                 bool eligible = working == true && !beta;
                 bool blocked = catalogStatus == "Not Working";
+                var categories = new List<string>();
+                if (item.TryGetProperty("Categories", out var categoryList) && categoryList.ValueKind == JsonValueKind.Array)
+                    foreach (var category in categoryList.EnumerateArray())
+                        if (category.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(category.GetString()))
+                            categories.Add(category.GetString().Trim());
                 var entry = new Entry(source, file, name, version, game, loader, eligible, blocked, author,
-                    dependencyNames.ToArray(), single, catalogStatus, tag, multiple, latestAsset);
+                    dependencyNames.ToArray(), single, catalogStatus, tag, multiple, latestAsset,
+                    Updated: CatalogFilters.ParseUpdated(Text(item, "Updated")), Categories: categories.ToArray());
                 string displayName = Text(item, "DisplayName");
                 if (!string.IsNullOrWhiteSpace(displayName) && !string.Equals(displayName, name, StringComparison.OrdinalIgnoreCase))
                     entries.Add(entry with { Name = displayName });
@@ -170,7 +176,7 @@ namespace TldModManager
                 if (repository != null && entry.Repository != null && !sameRepo) continue;
                 if (!sameFile && !sameName) continue;
                 int score = (sameFile ? 4 : 0) + (sameName ? 2 : 0) + (sameRepo ? 1 : 0);
-                if (Parse(entry.Version) is Version version && version == Parse(row.Version)) score += 8;
+                if (ModVersion.Parse(entry.Version) is ModVersion version && version == ModVersion.Parse(row.Version)) score += 8;
                 if (score <= bestScore) continue;
                 best = entry;
                 bestScore = score;
@@ -272,7 +278,9 @@ namespace TldModManager
             _ => error.Message
         };
 
-        private static async Task<Result> Verify(ModRow row, string repo, string method, List<Entry> entries, CancellationToken token, SourceOptions? proposed = null)
+        internal readonly record struct ConnectionReview(Result Result, SourceOptions Options, string InstalledHash, DllPackage.Asset Candidate);
+
+        private static async Task<Result> Verify(ModRow row, string repo, string method, List<Entry> entries, CancellationToken token, SourceOptions? proposed = null, Action<ConnectionReview> review = null)
         {
             var options = proposed ?? Options(row, repo);
             var package = DllPackage.OwnedArchive(row);
@@ -287,32 +295,108 @@ namespace TldModManager
             }
             var assets = await DllPackage.History(repo, options.Asset, token, options.TagPrefix, options.Prereleases,
                 exactTag: options.AliasTag, catalogAliasVersion: row.Version, archiveVersion: package?.Version).ConfigureAwait(false);
-            if (!assets.Exists(asset => Parse(asset.Version) == Parse(row.Version) && asset.Digest == verifiedHash))
-            {
-                string reason = assets.Count == 0
-                    ? "No verifiable assets match. Check the DLL name, tag prefix, and Include pre-releases."
-                    : !assets.Exists(asset => Parse(asset.Version) == Parse(row.Version))
-                        ? $"No matching release for installed version {row.Version}. Check the selected asset and tag prefix."
-                        : "SHA-256 mismatch. Select the matching asset or reinstall the official DLL for this version.";
-                return new Result(row, null, reason, new List<DllPackage.Asset>());
-            }
-            if (IsManagerRow(row))
-                assets = SelectManagerReleaseChannel(assets, Parse(row.Version), verifiedHash);
+            var installed = ModVersion.Parse(row.Version);
+            bool exact = assets.Exists(asset => ModVersion.Parse(asset.Version) == installed && asset.Digest == verifiedHash);
+            bool sameVersion = assets.Exists(asset => ModVersion.Parse(asset.Version) == installed);
+            bool manager = IsManagerRow(row);
+            if (manager) assets = SelectManagerReleaseChannel(assets, installed, verifiedHash);
             assets = SelectUniqueVersions(assets);
-            SaveBinding(row, repo, row.State == ModState.Enabled ? current : null, options, proposed.HasValue);
+            var candidate = default(DllPackage.Asset);
+            if (!exact)
+            {
+                bool singleDll = !manager && package == null && DllPackage.Supports(row) &&
+                    !entries.Exists(entry => entry.RequiresMultipleFiles &&
+                        string.Equals(entry.File, row.File, StringComparison.OrdinalIgnoreCase) &&
+                        string.Equals(entry.Name?.Trim(), row.Name?.Trim(), StringComparison.OrdinalIgnoreCase));
+                if (CanReviewConnection(singleDll, sameVersion, installed) && review != null)
+                {
+                    candidate = SelectConnectionCandidate(assets);
+                    if (candidate.Digest != null)
+                        await DllPackage.VerifyPublisherCandidate(row, candidate, token).ConfigureAwait(false);
+                }
+                else if (CanReviewConnection(singleDll, sameVersion, installed) && !proposed.HasValue &&
+                    TryReadApproval(row, options, current, out var approvedHash))
+                {
+                    candidate = assets.Find(asset => asset.Digest == approvedHash);
+                }
+
+                if (candidate.Digest == null)
+                {
+                    string reason = assets.Count == 0
+                        ? "No verifiable assets match. Check the DLL name, tag prefix, and Include pre-releases."
+                        : sameVersion
+                            ? "SHA-256 mismatch. Select the matching asset or reinstall the official DLL for this version."
+                            : $"No verified release for installed version {row.Version}. Check the selected asset and tag prefix.";
+                    return new Result(row, null, reason, new List<DllPackage.Asset>());
+                }
+            }
             for (int i = 0; i < assets.Count; i++)
             {
                 var asset = assets[i];
                 bool compatible = entries.Exists(entry => entry.SingleDll && entry.Eligible && string.Equals(entry.Repository, repo, StringComparison.OrdinalIgnoreCase) &&
-                    entry.File.Equals(row.File, StringComparison.OrdinalIgnoreCase) && Parse(entry.Version) == Parse(asset.Version) &&
+                    entry.File.Equals(row.File, StringComparison.OrdinalIgnoreCase) && ModVersion.Parse(entry.Version) == ModVersion.Parse(asset.Version) &&
                     TestedHere(entry));
                 bool blocked = entries.Exists(entry => entry.Blocked && string.Equals(entry.Repository, repo, StringComparison.OrdinalIgnoreCase) &&
-                    entry.File.Equals(row.File, StringComparison.OrdinalIgnoreCase) && Parse(entry.Version) == Parse(asset.Version));
+                    entry.File.Equals(row.File, StringComparison.OrdinalIgnoreCase) && ModVersion.Parse(entry.Version) == ModVersion.Parse(asset.Version));
                 assets[i] = asset with { CatalogCompatible = compatible && !blocked, CatalogBlocked = blocked,
-                    MatchesInstalled = Parse(asset.Version) == Parse(row.Version) && asset.Digest == verifiedHash };
+                    MatchesInstalled = ModVersion.Parse(asset.Version) == ModVersion.Parse(row.Version) && asset.Digest == verifiedHash };
             }
+            if (!exact) assets.RemoveAll(asset => asset.Digest != candidate.Digest ||
+                ModVersion.Parse(asset.Version) != ModVersion.Parse(candidate.Version));
+
+            var result = new Result(row, repo, exact ? method : "User-approved GitHub connection", assets);
+            if (!exact && review != null)
+            {
+                review(new ConnectionReview(result, options, current, candidate));
+                return result;
+            }
+
+            SaveBinding(row, repo, exact && row.State == ModState.Enabled ? current : null, options, proposed.HasValue);
             WriteVerifiedCache(row, options, current, assets);
-            return new Result(row, repo, method, assets);
+            return result;
+        }
+
+        internal static bool CanReviewConnection(bool singleDll, bool sameVersion, ModVersion installed) =>
+            singleDll && !sameVersion && installed != null;
+
+        internal static DllPackage.Asset SelectConnectionCandidate(List<DllPackage.Asset> assets)
+        {
+            var selected = default(DllPackage.Asset);
+            foreach (var asset in assets)
+                if (asset.Url != null && !string.IsNullOrEmpty(asset.Digest) &&
+                    ModVersion.Parse(asset.Version) > ModVersion.Parse(selected.Version))
+                    selected = asset;
+            return selected;
+        }
+
+        internal static Result ApproveConnection(ConnectionReview review)
+        {
+            var row = review.Result.Row;
+            if (DllPackage.Digest(row.Path) != review.InstalledHash)
+                throw new IOException("The installed DLL changed during verification. Verify the repository again.");
+            SaveBinding(row, review.Options.Repository, null, review.Options, true,
+                ApprovalPrefix(review.Options, review.InstalledHash) + review.Candidate.Digest);
+            WriteVerifiedCache(row, review.Options, review.InstalledHash, review.Result.Assets);
+            return review.Result;
+        }
+
+        private static string ApprovalPrefix(SourceOptions options, string installedHash) =>
+            CacheFingerprint(options) + "|" + installedHash + "|";
+
+        private static bool TryReadApproval(ModRow row, SourceOptions options, string installedHash, out string digest)
+        {
+            string prefix = ApprovalPrefix(options, installedHash);
+            lock (RegistryLock)
+            {
+                if (ReadRegistry().TryGetValue(Key(row) + "|approval", out var approval) &&
+                    approval.StartsWith(prefix, StringComparison.Ordinal))
+                {
+                    digest = approval.Substring(prefix.Length);
+                    return true;
+                }
+            }
+            digest = null;
+            return false;
         }
 
         private sealed class VerifiedCache
@@ -362,17 +446,17 @@ namespace TldModManager
         }
 
         private static List<DllPackage.Asset> SelectManagerReleaseChannel(
-            List<DllPackage.Asset> assets, Version installed, string digest) =>
+            List<DllPackage.Asset> assets, ModVersion installed, string digest) =>
             assets.FindAll(asset => !asset.Prerelease ||
-                (Parse(asset.Version) == installed && asset.Digest == digest));
+                (ModVersion.Parse(asset.Version) == installed && asset.Digest == digest));
 
         private static List<DllPackage.Asset> SelectUniqueVersions(List<DllPackage.Asset> assets)
         {
-            var ordered = new Dictionary<Version, DllPackage.Asset>();
-            var ambiguous = new HashSet<Version>();
+            var ordered = new Dictionary<ModVersion, DllPackage.Asset>();
+            var ambiguous = new HashSet<ModVersion>();
             foreach (var asset in assets)
             {
-                var version = Parse(asset.Version);
+                var version = ModVersion.Parse(asset.Version);
                 if (!ordered.TryGetValue(version, out var previous) || (previous.Prerelease && !asset.Prerelease))
                 {
                     ordered[version] = asset;
@@ -388,7 +472,8 @@ namespace TldModManager
         internal static string GameVersion;
         internal static string LoaderVersion;
 
-        internal static async Task<Result> Connect(ModRow row, string input, string asset, string prefix, bool prereleases, CancellationToken token)
+        internal static async Task<Result> Connect(ModRow row, string input, string asset, string prefix, bool prereleases,
+            List<Entry> entries, Action<ConnectionReview> review, CancellationToken token)
         {
             if (!DllPackage.Supports(row)) throw new IOException("This installation cannot be managed as a single Mods DLL.");
             var (repo, tag) = ParseReleaseAddress(input);
@@ -396,7 +481,7 @@ namespace TldModManager
             var options = new SourceOptions(repo, asset.Trim(), prefix.Trim(), prereleases, DllPackage.IsLatestAlias(tag) ? tag : null);
             if (!options.Asset.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) || options.Asset != Path.GetFileName(options.Asset) ||
                 options.Asset.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0) throw new IOException("Enter the exact DLL asset name.");
-            var result = await Verify(row, repo, "Manual GitHub connection + installed SHA-256", new List<Entry>(), token, options).ConfigureAwait(false);
+            var result = await Verify(row, repo, "Manual GitHub connection + installed SHA-256", entries, token, options, review).ConfigureAwait(false);
             if (result.Repository == null) throw new IOException(result.Method);
             return result;
         }
@@ -409,7 +494,7 @@ namespace TldModManager
             lock (RegistryLock) return ReadRegistry().ContainsKey(LoadKey(row, repo, digest));
         }
 
-        private static void SaveBinding(ModRow row, string repo, string loadedDigest, SourceOptions options, bool manual)
+        private static void SaveBinding(ModRow row, string repo, string loadedDigest, SourceOptions options, bool manual, string approval = null)
         {
             lock (RegistryLock)
             {
@@ -419,6 +504,8 @@ namespace TldModManager
                 if (!manual && bindings.TryGetValue(key, out var disconnected) && disconnected == "") return;
                 if (!manual && bindings.TryGetValue(key, out string previous) && previous == repo &&
                     bindings.ContainsKey(key + "|asset") && (evidence == null || bindings.ContainsKey(evidence))) return;
+                if (approval != null) bindings[key + "|approval"] = approval;
+                else if (manual) bindings.Remove(key + "|approval");
                 bindings[key] = repo;
                 bindings[key + "|asset"] = options.Asset;
                 bindings[key + "|prefix"] = options.TagPrefix;
@@ -515,6 +602,7 @@ namespace TldModManager
                 data.Remove(key + "|prefix");
                 data.Remove(key + "|prereleases");
                 data.Remove(key + "|alias");
+                data.Remove(key + "|approval");
                 WriteRegistry(data);
             }
         }
