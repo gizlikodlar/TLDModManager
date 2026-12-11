@@ -22,19 +22,25 @@ namespace TldModManager
                 }
             }
             if (!visible) return;
-            if (!checkStarted || ((leftMainMenu || sourceRefreshRequested) &&
-                releaseCheck == null && Time.realtimeSinceStartup >= nextRemoteRefresh))
+            if (!checkStarted)
             {
-                leftMainMenu = false;
-                StartReleaseCheck();
+                StartReleaseCheck("startup");
+                return;
             }
-            else if (leftMainMenu && !sourceRefreshRequested)
+            if (leftMainMenu)
             {
                 leftMainMenu = false;
                 RefreshInventory();
+                returnRefreshRequested = true;
                 sourceRefreshRequested = true;
+                if (releaseCheck != null || Time.realtimeSinceStartup < nextRemoteRefresh)
+                    LoggerInstance.Msg("Return-to-menu refresh queued until the current check and refresh cooldown finish.");
             }
+            if (sourceRefreshRequested && releaseCheck == null && Time.realtimeSinceStartup >= nextRemoteRefresh)
+                StartReleaseCheck(returnRefreshRequested ? "return to main menu" : "source change");
         }
+
+        private bool returnRefreshRequested;
 
         private void RequestSourceRefresh()
         {

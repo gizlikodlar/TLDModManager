@@ -24,7 +24,7 @@ namespace TldModManager
         private readonly CancellationTokenSource shutdown = new();
         private Task<ReleaseChecks.Report> releaseCheck;
         private bool checkStarted;
-        private bool lastCheckSucceeded;
+        private bool hasVerifiedUpdateSnapshot;
         private bool visible;
         private bool open;
         private float progress;
@@ -130,31 +130,33 @@ namespace TldModManager
             UpdatePointerCapture(overlayOwnsPointer);
         }
 
-        private void StartReleaseCheck()
+        private void StartReleaseCheck(string reason = "manual")
         {
             if (releaseCheck != null) return;
             RefreshInventory();
             nextRemoteRefresh = Time.realtimeSinceStartup + 60f;
             sourceRefreshRequested = false;
+            returnRefreshRequested = false;
             checkStarted = true;
             ReleaseChecks.GameVersion = Application.version;
             ReleaseChecks.LoaderVersion = typeof(MelonMod).Assembly.GetName().Version.ToString();
             var snapshot = rows.FindAll(row => row.State != ModState.PendingRestart);
             var token = shutdown.Token;
             releaseCheck = Task.Run(() => ReleaseChecks.ReadAsync(snapshot, token).GetAwaiter().GetResult());
-            LoggerInstance.Msg("Started GitHub release metadata check.");
+            LoggerInstance.Msg($"Started GitHub release metadata check ({reason}).");
         }
 
         private void CompleteReleaseCheck()
         {
             if (releaseCheck == null || !releaseCheck.IsCompleted) return;
-            lastCheckSucceeded = releaseCheck.IsCompletedSuccessfully;
             if (releaseCheck.IsCompletedSuccessfully)
             {
                 if (releaseCheck.Result.Catalog.Count > 0) compatibilityEntries = releaseCheck.Result.Catalog;
                 foreach (var result in releaseCheck.Result.Releases)
                 {
-                    if (rows.Contains(result.Row)) RecordSource(result);
+                    if (!rows.Contains(result.Row)) continue;
+                    if (result.Error == null && result.Assets.Count > 0) hasVerifiedUpdateSnapshot = true;
+                    RecordSource(result);
                 }
             }
             else if (releaseCheck.IsFaulted)
@@ -291,8 +293,13 @@ namespace TldModManager
                 if (failures > 0)
                     DrawLauncherBadge(badgeX, launcher.center.y, z, errorIcon, failures, ErrorColor, "Failed operations");
                 if (updates == 0 && pending == 0 && failures == 0)
-                    Text(new Rect(launcher.x + 131 * z, launcher.y + 23 * z, 26 * z, 30 * z),
-                        "0", 26, Green, alignment: TextAnchor.MiddleRight);
+                {
+                    var emptyBadge = new Rect(launcher.x + 131 * z, launcher.y + 23 * z, 26 * z, 30 * z);
+                    if (!hasVerifiedUpdateSnapshot && releaseCheck != null)
+                        DrawSpinner(new Rect(emptyBadge.x + 3 * z, emptyBadge.y + 5 * z, 20 * z, 20 * z));
+                    else Text(emptyBadge, hasVerifiedUpdateSnapshot ? "0" : "\u2013", 26,
+                        hasVerifiedUpdateSnapshot ? Green : Muted, alignment: TextAnchor.MiddleRight);
+                }
                 if (!ModalOpen && Click(launcher, "Open installed mods")) SetOpen(!open);
 
                 if (progress > 0)
