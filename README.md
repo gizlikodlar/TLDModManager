@@ -14,7 +14,7 @@ The current stable release is v1.2.0 for Steam on Windows.
 
 <img src="docs/images/main-menu-overlay.jpg" width="960" alt="Mod Manager open on The Long Dark main menu">
 
-*Screenshots show the v1.0.0 interface in Steam.*
+*Screenshots show the v1.2.0 interface in Steam.*
 
 ## New in v1.2.0
 
@@ -118,9 +118,9 @@ The panel lists detected mods and their installed versions. Its update indicator
 
 Use **Connect Repository** or **Edit Repository** to supply a GitHub repository, choose an exact DLL asset, and optionally set a release tag prefix or include pre-releases. If the installed version is missing from the release stream, Mod Manager can verify a published DLL for the same mod and ask you to confirm the publisher before saving the connection. The downloaded DLL must match the published SHA-256, assembly, mod name, author, and declared version. A hash mismatch for an existing matching version is rejected. Separate DLLs in the same repository can use different settings. **Disconnect** removes online tracking for that mod.
 
-<img src="docs/images/connect-repository-form.jpg" width="660" alt="Connect Repository with GitHub URL, release asset, tag prefix and pre-release controls">
+<img src="docs/images/connect-repository-form.jpg" width="660" alt="Repository editor with GitHub URL, release asset, tag prefix and pre-release controls">
 
-<img src="docs/images/repository-connected.jpg" width="660" alt="Verified Smart Fire Test Kit connection using its own DLL and testkit tag prefix">
+<img src="docs/images/repository-connected.jpg" width="660" alt="Verified Smart Fire Starting repository with its selected DLL asset">
 
 **Local Mod** entries can be enabled, disabled, backed up, restored and uninstalled. **Update from File** opens a local DLL picker and verifies the replacement against the installed assembly.
 
