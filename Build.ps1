@@ -1,7 +1,8 @@
 param(
     [string]$GameDir = (Join-Path ${env:ProgramFiles(x86)} 'Steam\steamapps\common\TheLongDark'),
     [string]$RuntimeDir = "$env:ProgramFiles\dotnet\shared\Microsoft.NETCore.App\6.0.36",
-    [string]$Compiler
+    [string]$Compiler,
+    [string]$ModSettingsDll = (Join-Path $GameDir 'Mods\ModSettings.dll')
 )
 
 $ErrorActionPreference = 'Stop'
@@ -18,6 +19,10 @@ $refs = @(
 ) | ForEach-Object { Join-Path $RuntimeDir $_ }
 $refs += @('MelonLoader.dll', 'Il2CppInterop.Runtime.dll', '0Harmony.dll', 'Mono.Cecil.dll') |
     ForEach-Object { Join-Path $loader $_ }
+if (-not (Test-Path -LiteralPath $ModSettingsDll -PathType Leaf)) {
+    throw 'Pass -ModSettingsDll for the optional settings integration build reference.'
+}
+$refs += $ModSettingsDll
 $refs += @('Assembly-CSharp.dll', 'Il2Cppmscorlib.dll', 'UnityEngine.CoreModule.dll', 'UnityEngine.IMGUIModule.dll', 'UnityEngine.ImageConversionModule.dll', 'UnityEngine.TextRenderingModule.dll', 'UnityEngine.PhysicsModule.dll', 'UnityEngine.InputLegacyModule.dll') |
     ForEach-Object { Join-Path $interop $_ }
 
@@ -29,11 +34,16 @@ New-Item -ItemType Directory -Force -Path $output | Out-Null
 $referenceOptions = $refs | ForEach-Object { "/reference:$_" }
 $source = @(Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'src') -Filter '*.cs' | ForEach-Object FullName)
 $lucide = Join-Path $PSScriptRoot 'assets\lucide'
-$resources = @('menu', 'download', 'refresh-cw', 'lock', 'settings', 'folder-open', 'github', 'search', 'archive-restore', 'chevron-right', 'x', 'arrow-left', 'dialog-warning', 'dialog-shield', 'dialog-error') | ForEach-Object {
+$resources = @('menu', 'download', 'refresh-cw', 'lock', 'settings', 'folder-open', 'github', 'search', 'archive-restore', 'chevron-right', 'chevron-down', 'x', 'arrow-left', 'dialog-warning', 'dialog-shield', 'dialog-error') | ForEach-Object {
     "/resource:$(Join-Path $lucide "$_.png"),Lucide.$_.png"
 }
 $resources += "/resource:$(Join-Path $lucide 'LICENSE'),Lucide.LICENSE"
 $resources += "/resource:$(Join-Path $PSScriptRoot 'assets\ApplyPackage.ps1'),ApplyPackage.ps1"
+$managerAssets = Join-Path $PSScriptRoot 'assets\manager'
+$resources += Get-ChildItem -LiteralPath $managerAssets -Filter '*.png' | ForEach-Object {
+    "/resource:$($_.FullName),Manager.$($_.Name)"
+}
+$resources += "/resource:$(Join-Path $managerAssets 'changelog.json'),Manager.Changelog.json"
 & dotnet $Compiler /nologo /noconfig /nostdlib+ /target:library /warnaserror+ "/out:$output\TldModManager.dll" @referenceOptions @resources @source
 if ($LASTEXITCODE -ne 0) { throw "Compilation failed with exit code $LASTEXITCODE." }
 Get-Item -LiteralPath "$output\TldModManager.dll"

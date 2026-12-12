@@ -26,7 +26,7 @@ namespace TldModManager
             }
         }
 
-        private bool MainControlsEnabled => failedDetails == null && addPage == AddPage.Closed && history == null && activationProposal == null && updateReview.Count == 0 && transferReview == null;
+        private bool MainControlsEnabled => !ModalOpen && installedMenu == InstalledMenu.Closed;
         private bool CanMoveActivation(ModRow row) => !IsManager(row) &&
             (DllPackage.Supports(row) || DllPackage.OwnedArchive(row) != null);
         private bool PlannedEnabled(ModRow row) =>

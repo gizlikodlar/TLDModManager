@@ -1,0 +1,33 @@
+{
+  "Current": {
+    "Title": "Performance & Quality of Life",
+    "Items": [
+      { "Title": "Less work during update checks", "Body": "Reuses release data, file fingerprints and repository records. Inventory work runs in the background and results are applied in batches." },
+      { "Title": "Automatic checks on menu entry", "Body": "Choose a minimum interval between main-menu checks. The default is one hour, and the last automatic check is remembered across restarts." },
+      { "Title": "Enabled mods first", "Body": "Automatic checks skip disabled mods by default. Manual checks still include them." },
+      { "Title": "Rate limit recovery", "Body": "Previously skipped or failed repositories get priority after cooldown, helping larger collections get checked over time." },
+      { "Title": "New interface and palettes", "Body": "Find installed mods by name or category. The header opens release notes and shared settings, including Hearth as the default and the new Modern Green preset." },
+      { "Title": "Inline mod actions", "Body": "Pending changes and Cancel appear alongside the installed version. Failed transfers show View error, Retry when available, and Dismiss in the same row." },
+      { "Title": "Stable search panel", "Body": "Searching or filtering keeps the panel at the same height, even when no mods match." },
+      { "Title": "Clearer settings and mod status", "Body": "Open Update Checks or Color Theme from the settings sidebar. Click Installed to filter by status, and combine the result with a category or search." },
+      { "Title": "Custom color themes", "Body": "Expand Custom below the presets, then click a swatch or edit its HEX code. Live Preview shows changes before Apply, and custom colors stay saved when you switch presets." }
+    ]
+  },
+  "Previous": [
+    {
+      "Version": "v1.1.0",
+      "Title": "Catalog browsing and repository verification",
+      "Items": [
+        { "Title": "Catalog filters", "Body": "Browse by compatibility, installation status and category." },
+        { "Title": "Repository review", "Body": "Review a verified publisher DLL when an installed version is missing from its release stream." }
+      ]
+    },
+    {
+      "Version": "v1.0.0",
+      "Title": "First stable release",
+      "Items": [
+        { "Title": "In-game mod management", "Body": "Browse and verify releases, review changes, and apply supported installs and updates on restart." }
+      ]
+    }
+  ]
+}

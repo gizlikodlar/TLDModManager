@@ -1,0 +1,232 @@
+using System;
+using System.IO;
+using System.Runtime.CompilerServices;
+using System.Text.Json;
+using MelonLoader;
+using MelonLoader.Utils;
+using ModSettings;
+
+[assembly: MelonOptionalDependencies("ModSettings")]
+
+namespace TldModManager
+{
+    public sealed partial class ManagerMod
+    {
+        private UpdatePreferences preferences = UpdatePreferences.Default;
+        private Action syncModSettings;
+        private bool automaticUpdateChecks = true;
+        private AutomaticCheckInterval automaticInterval = AutomaticCheckInterval.Hour;
+        private bool includeDisabledMods;
+
+        public override void OnInitializeMelon()
+        {
+            try { AcceptPreferences(UpdatePreferences.Load()); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+            { LoggerInstance.Warning("Could not read Mod Manager settings: " + error.Message); }
+            foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())
+            {
+                if (assembly.GetName().Name != "ModSettings") continue;
+                try { RegisterUpdateSettings(); }
+                catch (Exception error) { LoggerInstance.Warning("Mod Settings registration failed: " + error.Message); }
+                break;
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private void RegisterUpdateSettings()
+        {
+            var bridge = new UpdateCheckSettings(AcceptPreferences);
+            bridge.Bind(preferences);
+            syncModSettings = bridge.Reload;
+        }
+
+        private void AcceptPreferences(UpdatePreferences values)
+        {
+            preferences = values;
+            paletteReady = false;
+            scrollbarColorReady = false;
+            ApplyUpdateSettings(values.Automatic, values.Interval, values.IncludeDisabled);
+        }
+
+        private void SavePreferences(UpdatePreferences values)
+        {
+            values.Save();
+            AcceptPreferences(values);
+            try { syncModSettings?.Invoke(); }
+            catch (Exception error) { LoggerInstance.Warning("Could not synchronize Mod Settings: " + error.Message); }
+        }
+
+        private void ApplyUpdateSettings(bool enabled, AutomaticCheckInterval interval, bool includeDisabled)
+        {
+            bool excludeMore = includeDisabledMods && !includeDisabled;
+            automaticUpdateChecks = enabled;
+            automaticInterval = interval;
+            includeDisabledMods = includeDisabled;
+            if (!enabled) pendingMenuEntry = null;
+            if (activeCheckIsAutomatic && (!enabled || excludeMore))
+                releaseCancellation?.Cancel();
+        }
+    }
+
+    internal sealed class UpdateCheckSettings : JsonModSettings
+    {
+        [Name("Automatic Update Checks")]
+        public bool AutomaticUpdateChecks = true;
+
+        [Name("Minimum Time Between Automatic Checks")]
+        [Description("Only check for updates when entering the main menu if the selected time has elapsed since the last check. No periodic checks during gameplay.")]
+        [Choice("Every main menu entry", "5 minutes", "15 minutes", "30 minutes", "1 hour",
+            "3 hours", "6 hours", "12 hours", "24 hours")]
+        public int MinimumAutomaticCheckInterval = (int)AutomaticCheckInterval.Hour;
+
+        [Name("Include Disabled Mods")]
+        [Description("Include disabled mods in automatic checks. Manual checks always include them.")]
+        public bool IncludeDisabledMods = false;
+
+        [Name("Color Theme")]
+        [Description("Edit Custom colors from Global Settings → Color Theme in the Mods panel.")]
+        [Choice("Modern Dark", "Hearth", "Glacier", "Modern Green", "Custom")]
+        public int ColourPalette = (int)UpdatePreferences.DefaultPalette;
+
+        public string CustomPaletteHex = "";
+        public int PaletteSchemaVersion = UpdatePreferences.CurrentPaletteSchema;
+
+        private readonly Action<UpdatePreferences> apply;
+
+        internal UpdateCheckSettings(Action<UpdatePreferences> apply) : base(UpdatePreferences.FileName) => this.apply = apply;
+
+        internal void Bind(UpdatePreferences values)
+        {
+            AutomaticUpdateChecks = values.Automatic;
+            MinimumAutomaticCheckInterval = (int)values.Interval;
+            IncludeDisabledMods = values.IncludeDisabled;
+            ColourPalette = (int)values.Palette;
+            CustomPaletteHex = values.CustomPaletteHex;
+            PaletteSchemaVersion = UpdatePreferences.CurrentPaletteSchema;
+            AddToModSettings("TLD Mod Manager");
+            SetFieldVisible(nameof(CustomPaletteHex), false);
+            SetFieldVisible(nameof(PaletteSchemaVersion), false);
+        }
+
+        protected override void OnConfirm()
+        {
+            base.OnConfirm();
+            apply(new UpdatePreferences(AutomaticUpdateChecks,
+                AutomaticCheckOptions.Interval(MinimumAutomaticCheckInterval), IncludeDisabledMods,
+                UpdatePreferences.GetPalette(ColourPalette), ThemeHex.Normalize(CustomPaletteHex)));
+        }
+    }
+
+    internal enum PaletteChoice { ModernDark, Hearth, Glacier, ModernGreen, Custom }
+
+    internal readonly record struct UpdatePreferences(bool Automatic, AutomaticCheckInterval Interval,
+        bool IncludeDisabled, PaletteChoice Palette, string CustomPaletteHex = "")
+    {
+        internal const string FileName = "TldModManager.json";
+        internal const int CurrentPaletteSchema = 2;
+        private static string SettingsPath => Path.Combine(MelonEnvironment.ModsDirectory, FileName);
+        internal const PaletteChoice DefaultPalette = PaletteChoice.Hearth;
+        internal static UpdatePreferences Default => new(true, AutomaticCheckInterval.Hour, false, DefaultPalette);
+
+        internal static PaletteChoice GetPalette(int value) =>
+            value >= 0 && value <= (int)PaletteChoice.Custom ? (PaletteChoice)value : DefaultPalette;
+
+        internal static UpdatePreferences Load()
+        {
+            string path = SettingsPath;
+            if (!File.Exists(path)) return Default;
+            string json = File.ReadAllText(path);
+            var values = ReadSettings(json, out bool oldPaletteIndex);
+            if (oldPaletteIndex || AutomaticCheckOptions.LegacySettings(json).HasValue) values.Save();
+            return values;
+        }
+
+        internal static UpdatePreferences Parse(string json) => ReadSettings(json, out _);
+
+        private static UpdatePreferences ReadSettings(string json, out bool oldPaletteIndex)
+        {
+            oldPaletteIndex = false;
+            using var document = JsonDocument.Parse(json);
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return Default;
+            var legacy = AutomaticCheckOptions.LegacySettings(json);
+            bool enabled = !root.TryGetProperty("AutomaticUpdateChecks", out var automatic) ||
+                automatic.ValueKind != JsonValueKind.False;
+            var interval = root.TryGetProperty("MinimumAutomaticCheckInterval", out var minimum) &&
+                minimum.ValueKind == JsonValueKind.Number && minimum.TryGetInt32(out int value)
+                ? AutomaticCheckOptions.Interval(value) : AutomaticCheckInterval.Hour;
+            bool disabled = root.TryGetProperty("IncludeDisabledMods", out var included) &&
+                included.ValueKind == JsonValueKind.True;
+            var palette = DefaultPalette;
+            if (root.TryGetProperty("ColourPalette", out var colour) && colour.ValueKind == JsonValueKind.Number &&
+                colour.TryGetInt32(out int choice))
+            {
+                bool current = root.TryGetProperty("PaletteSchemaVersion", out var schema) &&
+                    schema.ValueKind == JsonValueKind.Number && schema.TryGetInt32(out int version) &&
+                    version >= CurrentPaletteSchema;
+                oldPaletteIndex = !current && choice is 4 or 5;
+                palette = oldPaletteIndex
+                    ? (choice == 4 ? PaletteChoice.Hearth : PaletteChoice.Custom)
+                    : GetPalette(choice);
+            }
+            string custom = root.TryGetProperty("CustomPaletteHex", out var hex) && hex.ValueKind == JsonValueKind.String
+                ? ThemeHex.Normalize(hex.GetString()) : "";
+            return new(legacy?.Enabled ?? enabled, legacy?.Interval ?? interval, disabled, palette, custom);
+        }
+
+        internal void Save() => WriteAtomically(SettingsPath, JsonSerializer.Serialize(new
+        {
+            AutomaticUpdateChecks = Automatic,
+            MinimumAutomaticCheckInterval = (int)Interval,
+            IncludeDisabledMods = IncludeDisabled,
+            ColourPalette = (int)Palette,
+            PaletteSchemaVersion = CurrentPaletteSchema,
+            CustomPaletteHex
+        }));
+
+        internal static void WriteAtomically(string path, string content)
+        {
+            string staging = path + ".tmp";
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(path));
+                File.WriteAllText(staging, content);
+                File.Move(staging, path, true);
+            }
+            finally { File.Delete(staging); }
+        }
+    }
+
+    internal static class AutomaticCheckOptions
+    {
+        internal static AutomaticCheckInterval Interval(int value) =>
+            value >= 0 && value <= (int)AutomaticCheckInterval.Hours24 ? (AutomaticCheckInterval)value : AutomaticCheckInterval.Hour;
+
+        internal static (bool Enabled, AutomaticCheckInterval Interval)? LegacySettings(string json)
+        {
+            using var document = JsonDocument.Parse(json);
+            var settings = document.RootElement;
+            if (settings.ValueKind != JsonValueKind.Object || settings.TryGetProperty("MinimumAutomaticCheckInterval", out _) ||
+                settings.TryGetProperty("AutomaticUpdateChecks", out _)) return null;
+            if (settings.TryGetProperty("UpdateInterval", out var combined) && combined.ValueKind == JsonValueKind.Number &&
+                combined.TryGetInt32(out int old))
+            {
+                return (old != 0, old switch
+                {
+                    1 => AutomaticCheckInterval.EveryMenu,
+                    2 => AutomaticCheckInterval.Minutes30,
+                    4 => AutomaticCheckInterval.Hours3,
+                    5 => AutomaticCheckInterval.Hours6,
+                    6 => AutomaticCheckInterval.Hours12,
+                    7 => AutomaticCheckInterval.Hours24,
+                    _ => AutomaticCheckInterval.Hour
+                });
+            }
+            if (!settings.TryGetProperty("Automatic", out var automatic)) return null;
+            bool startup = !settings.TryGetProperty("Startup", out var start) || start.ValueKind != JsonValueKind.False;
+            bool menu = settings.TryGetProperty("MenuReturn", out var returned) && returned.ValueKind == JsonValueKind.True;
+            if (automatic.ValueKind == JsonValueKind.False || (!startup && !menu)) return (false, AutomaticCheckInterval.Hour);
+            return (true, startup && menu ? AutomaticCheckInterval.EveryMenu : AutomaticCheckInterval.Hour);
+        }
+    }
+}

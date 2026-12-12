@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Threading;
 using MelonLoader;
 using MelonLoader.Utils;
 using Mono.Cecil;
@@ -14,6 +15,9 @@ namespace TldModManager
         internal readonly string Version;
         internal readonly string File;
         internal readonly ModState State; internal readonly string Path;
+        // Boxed so a scan and an in-flight refresh can exchange the stamp atomically.
+        internal object FileStamp;
+        internal Guid? LoadedModule;
 
         internal ModRow(string name, string version, string file, ModState state, string path)
         {
@@ -26,60 +30,104 @@ namespace TldModManager
 
     internal static class Inventory
     {
-        internal static List<ModRow> Read()
+        private static readonly object MetadataLock = new();
+        private readonly record struct DiskIdentity(string Name, string Version, Guid Module);
+        private static readonly Dictionary<string, (DllPackage.FileStamp Stamp, DiskIdentity[] Identities)> DiskMetadata =
+            new(StringComparer.OrdinalIgnoreCase);
+
+        internal static List<ModRow> Read() => ReadFiles(CaptureLoaded(), CancellationToken.None);
+
+        internal static List<ModRow> CaptureLoaded()
         {
             var rows = new List<ModRow>();
-            var loaded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var melon in MelonBase.RegisteredMelons)
             {
                 var path = melon.MelonAssembly.Location;
                 if (!string.IsNullOrEmpty(path))
-                {
                     path = Path.GetFullPath(path, MelonEnvironment.GameRootDirectory);
-                    loaded.Add(path);
+                rows.Add(new ModRow(melon.Info.Name, melon.Info.Version, Path.GetFileName(path), ModState.Enabled, path)
+                    { LoadedModule = melon.MelonAssembly.Assembly?.ManifestModule.ModuleVersionId });
+            }
+            return rows;
+        }
+
+        internal static List<ModRow> ReadFiles(List<ModRow> rows, CancellationToken token)
+        {
+            var loaded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            for (int i = rows.Count - 1; i >= 0; i--)
+            {
+                token.ThrowIfCancellationRequested();
+                var row = rows[i];
+                if (row.Path == null) continue;
+                try
+                {
+                    var stamp = DllPackage.ReadFileStamp(row.Path);
+                    row.FileStamp = stamp;
+                    if (row.LoadedModule.HasValue)
+                    {
+                        var disk = ReadMetadata(row.Path, stamp);
+                        var replacement = Array.Find(disk, candidate => candidate.Name == row.Name);
+                        if (replacement.Name != null && (replacement.Version != row.Version || replacement.Module != row.LoadedModule))
+                        {
+                            rows[i] = DiskRow(row.Path, ModState.Enabled, stamp, replacement);
+                        }
+                        else if (replacement.Name == null && disk.Length > 0 &&
+                            disk[0].Module != row.LoadedModule)
+                        {
+                            rows.RemoveAt(i);
+                            continue;
+                        }
+                    }
+                    loaded.Add(row.Path);
                 }
-                rows.Add(new ModRow(melon.Info.Name, melon.Info.Version, Path.GetFileName(path), ModState.Enabled, path));
+                catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
+                {
+                    rows.RemoveAt(i);
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or
+                    BadImageFormatException or AssemblyResolutionException or InvalidOperationException or ArgumentException)
+                {
+                    // Keep the registered identity when the file cannot be inspected.
+                    loaded.Add(row.Path);
+                }
             }
 
-            ReadFolder(MelonEnvironment.ModsDirectory, false, loaded, rows);
-            ReadFolder(MelonEnvironment.PluginsDirectory, false, loaded, rows);
+            ReadFolder(MelonEnvironment.ModsDirectory, false, loaded, rows, token);
+            ReadFolder(MelonEnvironment.PluginsDirectory, false, loaded, rows, token);
             var packages = Path.Combine(MelonEnvironment.UserDataDirectory, "TldModManager", "PackageInventory");
             if (Directory.Exists(packages))
                 foreach (string receipt in Directory.EnumerateFiles(packages, "*.json"))
                 {
+                    token.ThrowIfCancellationRequested();
                     string folder = Path.Combine(MelonEnvironment.ModsDirectory, Path.GetFileNameWithoutExtension(receipt));
                     if (Directory.Exists(folder) && (File.GetAttributes(folder) & FileAttributes.ReparsePoint) == 0)
-                        ReadFolder(folder, false, loaded, rows);
+                        ReadFolder(folder, false, loaded, rows, token);
                     string disabledPackage = Path.Combine(MelonEnvironment.UserDataDirectory, "TldModManager",
                         "Disabled", "Mods", Path.GetFileNameWithoutExtension(receipt));
                     if (Directory.Exists(disabledPackage) && (File.GetAttributes(disabledPackage) & FileAttributes.ReparsePoint) == 0)
-                        ReadFolder(disabledPackage, true, loaded, rows);
+                        ReadFolder(disabledPackage, true, loaded, rows, token);
                 }
             var disabled = Path.Combine(MelonEnvironment.UserDataDirectory, "TldModManager", "Disabled");
-            ReadFolder(Path.Combine(disabled, "Mods"), true, loaded, rows);
-            ReadFolder(Path.Combine(disabled, "Plugins"), true, loaded, rows);
+            ReadFolder(Path.Combine(disabled, "Mods"), true, loaded, rows, token);
+            ReadFolder(Path.Combine(disabled, "Plugins"), true, loaded, rows, token);
             rows.Sort((left, right) => StringComparer.OrdinalIgnoreCase.Compare(left.Name, right.Name));
             return rows;
         }
 
-        private static void ReadFolder(string folder, bool disabled, HashSet<string> loaded, List<ModRow> rows)
+        private static void ReadFolder(string folder, bool disabled, HashSet<string> loaded, List<ModRow> rows,
+            CancellationToken token)
         {
             if (!Directory.Exists(folder)) return;
             foreach (string path in Directory.EnumerateFiles(folder, "*.dll"))
             {
+                token.ThrowIfCancellationRequested();
                 if (loaded.Contains(Path.GetFullPath(path))) continue;
                 try
                 {
-                    using var assembly = AssemblyDefinition.ReadAssembly(path);
-                    foreach (var attribute in assembly.CustomAttributes)
-                    {
-                        if (attribute.AttributeType.FullName != typeof(MelonInfoAttribute).FullName ||
-                            attribute.ConstructorArguments.Count < 3) continue;
-                        string name = attribute.ConstructorArguments[1].Value as string ?? Path.GetFileNameWithoutExtension(path);
-                        string version = attribute.ConstructorArguments[2].Value as string ?? "Unknown";
-                        rows.Add(new ModRow(name, version, Path.GetFileName(path),
-                            disabled ? ModState.Disabled : ModState.FailedToLoad, path));
-                    }
+                    var stamp = DllPackage.ReadFileStamp(path);
+                    var state = disabled ? ModState.Disabled : ModState.FailedToLoad;
+                    foreach (var identity in ReadMetadata(path, stamp))
+                        rows.Add(DiskRow(path, state, stamp, identity));
                 }
                 catch (BadImageFormatException)
                 {
@@ -90,6 +138,37 @@ namespace TldModManager
                     // A file that cannot be inspected does not identify a mod.
                 }
             }
+        }
+
+        private static ModRow DiskRow(string path, ModState state, DllPackage.FileStamp? stamp, DiskIdentity identity) =>
+            new(identity.Name, identity.Version, Path.GetFileName(path), state, path)
+                { FileStamp = stamp, LoadedModule = identity.Module };
+
+        private static DiskIdentity[] ReadMetadata(string path, DllPackage.FileStamp? stamp)
+        {
+            if (stamp.HasValue)
+                lock (MetadataLock)
+                    if (DiskMetadata.TryGetValue(path, out var cached) && cached.Stamp == stamp)
+                        return cached.Identities;
+
+            using var assembly = AssemblyDefinition.ReadAssembly(path);
+            var result = new List<DiskIdentity>();
+            foreach (var attribute in assembly.CustomAttributes)
+            {
+                if (attribute.AttributeType.FullName != typeof(MelonInfoAttribute).FullName ||
+                    attribute.ConstructorArguments.Count < 3) continue;
+                string name = attribute.ConstructorArguments[1].Value as string ?? Path.GetFileNameWithoutExtension(path);
+                string version = attribute.ConstructorArguments[2].Value as string ?? "Unknown";
+                result.Add(new DiskIdentity(name, version, assembly.MainModule.Mvid));
+            }
+            var rows = result.ToArray();
+            if (stamp.HasValue)
+                lock (MetadataLock)
+                {
+                    if (DiskMetadata.Count >= 2048 && !DiskMetadata.ContainsKey(path)) DiskMetadata.Clear();
+                    DiskMetadata[path] = (stamp.Value, rows);
+                }
+            return rows;
         }
     }
 }

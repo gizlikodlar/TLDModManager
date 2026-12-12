@@ -9,13 +9,14 @@ namespace TldModManager
         private int repositoryCaret;
         private int repositoryAnchor;
 
-        private string RepositoryField(int id, Rect rect, string value, int limit)
+        private string RepositoryField(int id, Rect rect, string value, int limit, string placeholder = null,
+            float leftPadding = 7, Color? outline = null, bool canFocus = true)
         {
             value ??= "";
             var e = Event.current;
             var style = LabelStyle(18, false, TextAnchor.MiddleLeft);
-            var inner = new Rect(rect.x + 7, rect.y, rect.width - 14, rect.height);
-            if (e.type == EventType.MouseDown && e.button == 0 && rect.Contains(e.mousePosition))
+            var inner = new Rect(rect.x + leftPadding, rect.y, rect.width - leftPadding - 7, rect.height);
+            if (canFocus && e.type == EventType.MouseDown && e.button == 0 && rect.Contains(e.mousePosition))
             {
                 repositoryField = id;
                 repositoryCaret = value.Length;
@@ -74,7 +75,7 @@ namespace TldModManager
                         case KeyCode.Home: Move(0); break;
                         case KeyCode.End: Move(value.Length); break;
                         case KeyCode.Tab:
-                            repositoryField = (id + (e.shift ? 1 : 0)) % 3 + 1;
+                            repositoryField = id > 3 ? 0 : (id + (e.shift ? 1 : 0)) % 3 + 1;
                             repositoryCaret = repositoryAnchor = int.MaxValue;
                             break;
                         default:
@@ -92,7 +93,7 @@ namespace TldModManager
                 }
             }
 
-            Rounded(rect, ChipColor, focused ? Muted : Border, 4);
+            Rounded(rect, ChipColor, outline ?? (focused ? Muted : Border), 4);
             if (e.type == EventType.Repaint)
             {
                 int start = 0;
@@ -111,7 +112,8 @@ namespace TldModManager
                         Rounded(new Rect(inner.x + Measure(value.Substring(start, caret - start)), inner.y + 5, 1,
                             inner.height - 10), Ink, radius: 0);
                 }
-                Text(inner, value.Substring(start, end - start), 18, Ink);
+                if (!focused && value.Length == 0 && placeholder != null) Text(inner, placeholder, 18, Muted);
+                else Text(inner, value.Substring(start, end - start), 18, Ink);
             }
             return value;
 

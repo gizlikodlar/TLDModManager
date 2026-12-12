@@ -54,10 +54,15 @@ namespace TldModManager
             else sourceErrors.Remove(row);
             if (result.Repository == null)
             {
-                sources.Remove(row);
+                if (result.Error == null) checkedWithoutSource.Add(row);
+                if (sources.Remove(row)) installedSourcesChanged = true;
                 releases.Remove(row);
                 return;
             }
+            checkedWithoutSource.Remove(row);
+            if (!sources.TryGetValue(row, out var priorSource) ||
+                !string.Equals(priorSource.Repository, result.Repository, StringComparison.OrdinalIgnoreCase))
+                installedSourcesChanged = true;
             sources[row] = result;
             if (connectionRow == row && !editing) displayedOptions = ReleaseChecks.Options(row);
             if (result.Assets.Count == 0) return;
@@ -135,7 +140,7 @@ namespace TldModManager
             var edit = new Rect(x, y, linked ? width - 149 : width, 36);
             var disconnect = new Rect(x + width - 137, y, 137, 36);
 
-            if (Control(edit, linked ? "Edit Repository" : "Connect Repository", Green, connections == 0, selected: true))
+            if (Control(edit, linked ? "Edit Repository" : "Connect Repository", Green, connections == 0, selected: true, primary: true))
             {
                 var settings = linked ? displayedOptions : ReleaseChecks.RememberedOptions(row);
                 connectionInput = settings.Repository == null ? "" : "https://github.com/" + settings.Repository;
@@ -149,7 +154,7 @@ namespace TldModManager
             if (linked)
             {
 
-                if (Control(disconnect, "Disconnect", RemoveColor, connections == 0 && !Busy(row), selected: true))
+                if (Control(disconnect, "Disconnect", RemoveColor, connections == 0 && !Busy(row), selected: true, destructive: true))
                 {
                     disconnectReview = row;
                     disconnectScroll = Vector2.zero;
@@ -173,7 +178,8 @@ namespace TldModManager
             assetInput = RepositoryField(2, new Rect(x + 150, y, width - 266, 33), assetInput, 150);
             var browse = new Rect(x + width - 108, y, 108, 33);
 
-            if (Control(browse, findingAssets ? "Searching..." : assetChoices == null ? "Find DLLs" : "Next DLL", Green, connections == 0, selected: true)) SelectAsset();
+            if (Control(browse, findingAssets ? "Searching..." : assetChoices == null ? "Find DLLs" : "Next DLL", Green,
+                connections == 0, selected: true, primary: true)) SelectAsset();
             y += 37;
             Text(new Rect(x, y, 150, 33), "Tag prefix", 18, Muted);
             prefixInput = RepositoryField(3, new Rect(x + 150, y, width - 150, 33), prefixInput, 80);
@@ -278,7 +284,8 @@ namespace TldModManager
             {
                 ReleaseChecks.Disconnect(row, displayedOptions);
                 displayedOptions = ReleaseChecks.Options(row);
-                sources.Remove(row);
+                checkedWithoutSource.Add(row);
+                if (sources.Remove(row)) installedSourcesChanged = true;
                 sourceErrors.Remove(row);
                 if (attempts.TryGetValue(row, out var prior) && prior.Url != null) attempts.Remove(row);
                 reinstallMessages.Remove(row);
@@ -345,17 +352,38 @@ namespace TldModManager
                 ref repositoryReviewScroll, "Connect Repository", false, () => repositoryReview = null, () =>
                 {
                     repositoryReview = null;
-                    try { CompleteConnection(ReleaseChecks.ApproveConnection(review)); }
-                    catch (Exception error) { connectionMessage = FriendlyError(error); }
+                    ApproveRepository(review);
                 });
+        }
+
+        private void ApproveRepository(ReleaseChecks.ConnectionReview review)
+        {
+            connections++;
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    var result = ReleaseChecks.ApproveConnection(review);
+                    operationEvents.Enqueue(() => { connections--; CompleteConnection(result); });
+                }
+                catch (Exception error)
+                {
+                    operationEvents.Enqueue(() =>
+                    {
+                        connections--;
+                        if (connectionRow == review.Result.Row) connectionMessage = FriendlyError(error);
+                    });
+                }
+            });
         }
 
         private void CompleteConnection(ReleaseChecks.Result result)
         {
+            if (!ReleaseChecks.IsCurrent(result)) return;
             var row = result.Row;
             editing = false;
             RecordSource(result);
-            RequestSourceRefresh();
+            RequestInventoryRefresh();
             if (connectionRow == row)
             {
                 connectionSucceeded = true;
@@ -376,11 +404,15 @@ namespace TldModManager
                 try
                 {
                     ReleaseChecks.ConnectionReview? review = null;
+                    if (entries.Count == 0)
+                        entries = await ReleaseChecks.ReadCatalog(token).ConfigureAwait(false);
                     var result = await ReleaseChecks.Connect(row, address, asset, prefix, prereleases,
                         entries, candidate => review = candidate, token);
                     operationEvents.Enqueue(() =>
                     {
                         connections--;
+                        if (entries.Exists(entry => entry.CatalogError == null) && compatibilityEntries.Count == 0)
+                            compatibilityEntries = entries;
                         if (review.HasValue)
                         {
                             if (history == row && connectionRow == row && editing)
@@ -598,6 +630,8 @@ namespace TldModManager
                 return;
             }
             var token = shutdown.Token;
+            string verifiedInstalledDigest = asset.Url != null && sources.TryGetValue(row, out var verifiedSource) &&
+                verifiedSource.Assets.Contains(asset) ? verifiedSource.InstalledDigest : null;
             bool priorFailure = transfers.TryGetValue(row, out var previous) && previous.CountFailure;
             var inventory = rows.FindAll(item => !removals.Contains(item));
             for (int i = 0; i < inventory.Count; i++)
@@ -614,6 +648,8 @@ namespace TldModManager
             {
                 try
                 {
+                    if (verifiedInstalledDigest != null && DllPackage.Digest(row.Path) != verifiedInstalledDigest)
+                        throw new IOException("The installed DLL changed after its release check. Refresh releases and review the update again.");
                     var installedPackage = DllPackage.OwnedArchive(row);
                     DllPackage.ArchiveLayout newPackage = null;
                     string path;

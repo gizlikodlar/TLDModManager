@@ -17,11 +17,11 @@ namespace TldModManager
             return catalog.Status;
         }
 
-        private static Color CompatibilityColor(string status) => status switch
+        private Color CompatibilityColor(string status) => status switch
         {
-            "Working" or "Still Working" => Green,
+            "Working" or "Still Working" => SuccessColor,
             "Not Working" => ErrorColor,
-            "Not Tested" => new Color32(237, 191, 70, 255),
+            "Not Tested" => Pending,
             _ => Muted
         };
 
@@ -56,7 +56,7 @@ namespace TldModManager
             Text(new Rect(6, y, width * .58f, 28), update.Item1, 20, update.Item2);
             bool enabled = IsEnabled(row);
             Text(new Rect(width * .60f, y, width * .40f - 24, 28), enabled ? "Enabled" : "Disabled",
-                20, enabled ? Green : new Color32(185, 68, 68, 255), alignment: TextAnchor.MiddleRight);
+                20, enabled ? Green : Palette.DisabledText, alignment: TextAnchor.MiddleRight);
             y += 34;
             if (row.State == ModState.FailedToLoad) Value("", "Load Failed", ErrorColor);
             if (removals.Contains(row)) Value("Operation", PendingLabel("Uninstall"), Pending);

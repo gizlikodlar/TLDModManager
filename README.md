@@ -1,20 +1,28 @@
 # TLD Mod Manager
 
-[![Version](docs/badges/version.svg)](https://github.com/gizlikodlar/TLDModManager/releases/tag/v1.1.0)
+[![Version](docs/badges/version.svg)](https://github.com/gizlikodlar/TLDModManager/releases/tag/v1.2.0)
 [![Total Downloads](https://img.shields.io/github/downloads/gizlikodlar/TLDModManager/TldModManager.dll?label=Total%20Downloads&displayAssetName=false&color=18743a)](https://github.com/gizlikodlar/TLDModManager/releases)
-[![Latest Downloads](https://img.shields.io/github/downloads/gizlikodlar/TLDModManager/v1.1.0/TldModManager.dll?label=Latest%20Downloads&displayAssetName=false&color=28679b)](https://github.com/gizlikodlar/TLDModManager/releases/tag/v1.1.0)
+[![Latest Downloads](https://img.shields.io/github/downloads/gizlikodlar/TLDModManager/v1.2.0/TldModManager.dll?label=Latest%20Downloads&displayAssetName=false&color=28679b)](https://github.com/gizlikodlar/TLDModManager/releases/tag/v1.2.0)
 [![Stars](https://img.shields.io/github/stars/gizlikodlar/TLDModManager.svg?style=flat&label=Stars&labelColor=41454a&color=925c00)](https://github.com/gizlikodlar/TLDModManager/stargazers)
 [![Watchers](https://img.shields.io/github/watchers/gizlikodlar/TLDModManager.svg?style=flat&label=Watchers&labelColor=41454a&color=6741a6)](https://github.com/gizlikodlar/TLDModManager/watchers)
 
 Manage The Long Dark mods from the game's main menu. Review your installed mods, find releases, and queue supported changes for when the game closes.
 
-[![Download Latest Release](docs/badges/download.svg)](https://github.com/gizlikodlar/TLDModManager/releases/tag/v1.1.0)
+[![Download Latest Release](docs/badges/download.svg)](https://github.com/gizlikodlar/TLDModManager/releases/tag/v1.2.0)
 
-The current stable release is v1.1.0 for Steam on Windows.
+The current stable release is v1.2.0 for Steam on Windows.
 
 <img src="docs/images/main-menu-overlay.jpg" width="960" alt="Mod Manager open on The Long Dark main menu">
 
 *Screenshots show the v1.0.0 interface in Steam.*
+
+## New in v1.2.0
+
+- **Faster checks.** Inventory and release checks run in the background. The manager reuses catalog data, release metadata and verified DLL fingerprints, then applies results to the menu in small batches.
+- **Automatic update checks.** Open **Global Settings → Update Checks** to enable or disable automatic checks, choose a minimum interval, or include disabled mods. The default interval is one hour. Checks run on eligible main-menu entries and remember their last run across restarts. Manual Refresh includes disabled mods and respects GitHub cooldowns.
+- **GitHub rate limits.** After a cooldown, repositories that were skipped or failed get priority. Verified results can remain visible during a temporary failure.
+- **Installed mod filters and themes.** Search by name and filter by category or installation status. Open **Global Settings → Color Theme** to choose a preset or expand **Custom** below the presets. Hearth is the default for new settings. Saved selections are preserved.
+- **What’s New.** Open the in-game release notes from the panel header. Pending operations and error actions appear in their mod rows.
 
 ## Key Features
 
@@ -69,7 +77,7 @@ On Steam for Windows, a player verified normal startup, the main menu, the Mods 
 | --- | --- |
 | The Long Dark | Steam on Windows, tested on 2.61 |
 | MelonLoader | [0.7.2](https://github.com/LavaGang/MelonLoader/releases/tag/v0.7.2) |
-| Other mods and DLC | None required by Mod Manager |
+| Other mods and DLC | None required. Mod Settings is optional |
 
 1. Close The Long Dark.
 2. Download `TldModManager.dll` from the stable release. The optional ZIP includes the same DLL, its checksum, and offline recovery files.

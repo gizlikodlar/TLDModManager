@@ -85,8 +85,10 @@ namespace TldModManager
             if (catalog == null && compatibilityEntries.Exists(entry => entry.CatalogError == null))
                 SetBrowseCatalog(compatibilityEntries);
             addMessage = "";
-            AddWork(ReleaseChecks.ReadCatalog, result =>
+            AddWork(ReleaseChecks.ReadCatalogReport, report =>
             {
+                LogCatalogStatistics(report.Statistics);
+                var result = report.Entries;
                 SetBrowseCatalog(result);
                 if (result.Exists(entry => entry.CatalogError == null)) compatibilityEntries = result;
                 if (result.Count == 0) addMessage = "No catalog entries could be loaded.";

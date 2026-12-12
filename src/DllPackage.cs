@@ -19,14 +19,19 @@ namespace TldModManager
         private static readonly HttpClient Http = new(new HttpClientHandler { AllowAutoRedirect = false })
             { Timeout = TimeSpan.FromSeconds(30) };
 
-        static DllPackage() => Http.DefaultRequestHeaders.UserAgent.ParseAdd("TldModManager/1.1.0");
+        static DllPackage() => Http.DefaultRequestHeaders.UserAgent.ParseAdd("TldModManager/" +
+            typeof(DllPackage).Assembly.GetName().Version.ToString(3));
 
         private static readonly SemaphoreSlim MetadataGate = new(1);
-        private static readonly Dictionary<string, (DateTimeOffset Expires, string Body)> Metadata = new(StringComparer.Ordinal);
+        private static readonly Dictionary<string, (DateTimeOffset Checked, DateTimeOffset Expires, string Body, JsonElement Json)>
+            Metadata = new(StringComparer.Ordinal);
         internal sealed class MetadataStatistics
         {
             internal int Requests, CacheHits, CooldownSkips;
+            internal TimeSpan HttpTime;
+            internal readonly Dictionary<string, MetadataVisit> Visits = new(StringComparer.Ordinal);
         }
+        internal readonly record struct MetadataVisit(DateTimeOffset Attempt, DateTimeOffset Success, Exception Failure);
         internal static readonly AsyncLocal<MetadataStatistics> CurrentMetadataStatistics = new();
         private static DateTimeOffset MetadataRetryAfter;
         private static string RateLimitFile => Path.Combine(Root, "github-rate-limit.txt");
@@ -37,18 +42,25 @@ namespace TldModManager
                 base($"GitHub rate limit reached. Try again after {retryAt.ToLocalTime():g} (local time).") { }
         }
 
-        private static async Task<string> GetReleaseMetadata(string url, CancellationToken token)
+        private static async Task<JsonElement> GetReleaseMetadata(string url, CancellationToken token)
         {
             await MetadataGate.WaitAsync(token).ConfigureAwait(false);
+            var stats = CurrentMetadataStatistics.Value;
+            DateTimeOffset attempt = default;
             try
             {
+                if (stats != null && stats.Visits.TryGetValue(url, out var earlier) && earlier.Failure != null)
+                    throw earlier.Failure;
                 var now = DateTimeOffset.UtcNow;
-                var stats = CurrentMetadataStatistics.Value;
                 if (Metadata.TryGetValue(url, out var cached) && cached.Expires > now)
                 {
-                    if (stats != null) stats.CacheHits++;
+                    if (stats != null)
+                    {
+                        stats.CacheHits++;
+                        stats.Visits.TryAdd(url, new MetadataVisit(default, cached.Checked, null));
+                    }
                     if (cached.Body == null) throw MissingRelease();
-                    return cached.Body;
+                    return cached.Json;
                 }
                 if (MetadataRetryAfter <= now) MetadataRetryAfter = ReadPersistedRateLimit();
                 if (MetadataRetryAfter > now)
@@ -57,7 +69,16 @@ namespace TldModManager
                     throw new GitHubRateLimitException(MetadataRetryAfter);
                 }
                 if (stats != null) stats.Requests++;
-                using var response = await Http.GetAsync(url, token).ConfigureAwait(false);
+                attempt = now;
+                long started = Stopwatch.GetTimestamp();
+                HttpResponseMessage response;
+                try { response = await Http.GetAsync(url, token).ConfigureAwait(false); }
+                finally
+                {
+                    if (stats != null)
+                        stats.HttpTime += TimeSpan.FromSeconds((Stopwatch.GetTimestamp() - started) / (double)Stopwatch.Frequency);
+                }
+                using var ownedResponse = response;
                 var retryAt = RateLimitReset(response, DateTimeOffset.UtcNow);
                 if (retryAt.HasValue)
                 {
@@ -68,13 +89,29 @@ namespace TldModManager
                 if (response.StatusCode == System.Net.HttpStatusCode.NotFound &&
                     url.EndsWith("/releases/latest", StringComparison.Ordinal))
                 {
-                    RememberMetadata(url, null);
+                    var checkedAt = RememberMetadata(url, null, default);
+                    if (stats != null) stats.Visits[url] = new MetadataVisit(attempt, checkedAt, null);
                     throw MissingRelease();
                 }
                 response.EnsureSuccessStatusCode();
                 string body = await response.Content.ReadAsStringAsync(token).ConfigureAwait(false);
-                RememberMetadata(url, body);
-                return body;
+                JsonElement json = cached.Json;
+                if (!string.Equals(body, cached.Body, StringComparison.Ordinal))
+                {
+                    using var document = JsonDocument.Parse(body);
+                    json = document.RootElement.Clone();
+                }
+                var success = RememberMetadata(url, body, json);
+                if (stats != null) stats.Visits[url] = new MetadataVisit(attempt, success, null);
+                return json;
+            }
+            catch (Exception error) when (stats != null && !token.IsCancellationRequested &&
+                !(error is HttpRequestException missing && missing.StatusCode == System.Net.HttpStatusCode.NotFound &&
+                    url.EndsWith("/releases/latest", StringComparison.Ordinal)))
+            {
+                if (attempt != default) stats.Visits[url] = new MetadataVisit(attempt, default, error);
+                else stats.Visits.TryAdd(url, new MetadataVisit(default, default, error));
+                throw;
             }
             finally { MetadataGate.Release(); }
         }
@@ -82,7 +119,7 @@ namespace TldModManager
         private static HttpRequestException MissingRelease() =>
             new("No latest stable GitHub release was found.", null, System.Net.HttpStatusCode.NotFound);
 
-        private static void RememberMetadata(string url, string body)
+        private static DateTimeOffset RememberMetadata(string url, string body, JsonElement json)
         {
             if (Metadata.Count >= 128 && !Metadata.ContainsKey(url))
             {
@@ -96,7 +133,9 @@ namespace TldModManager
                     }
                 if (oldest != null) Metadata.Remove(oldest);
             }
-            Metadata[url] = (DateTimeOffset.UtcNow.AddSeconds(body == null ? 20 : 300), body);
+            var now = DateTimeOffset.UtcNow;
+            Metadata[url] = (now, now.AddSeconds(body == null ? 20 : 300), body, json);
+            return now;
         }
 
         private static DateTimeOffset ReadPersistedRateLimit()
@@ -167,22 +206,21 @@ namespace TldModManager
             var assets = new List<Asset>();
             string endpoint = exactTag != null ? "/tags/" + Uri.EscapeDataString(exactTag) :
                 exactLatest ? "/latest" : "?per_page=50";
-            string root = $"https://api.github.com/repos/{repo}/releases";
-            using var document = JsonDocument.Parse(await GetReleaseMetadata(root + endpoint, token).ConfigureAwait(false));
-            if (document.RootElement.ValueKind == JsonValueKind.Array)
+            string root = $"https://api.github.com/repos/{repo.ToLowerInvariant()}/releases";
+            var document = await GetReleaseMetadata(root + endpoint, token).ConfigureAwait(false);
+            if (document.ValueKind == JsonValueKind.Array)
             {
-                foreach (var release in document.RootElement.EnumerateArray()) AddAssets(release);
+                foreach (var release in document.EnumerateArray()) AddAssets(release);
                 if (!assets.Exists(asset => !asset.Prerelease))
                 {
                     try
                     {
-                        using var latest = JsonDocument.Parse(await GetReleaseMetadata(root + "/latest", token).ConfigureAwait(false));
-                        AddAssets(latest.RootElement);
+                        AddAssets(await GetReleaseMetadata(root + "/latest", token).ConfigureAwait(false));
                     }
                     catch (HttpRequestException error) when (error.StatusCode == System.Net.HttpStatusCode.NotFound) { }
                 }
             }
-            else AddAssets(document.RootElement);
+            else AddAssets(document);
             return assets;
 
             void AddAssets(JsonElement release)
@@ -221,10 +259,10 @@ namespace TldModManager
 
         internal static async Task<List<string>> AssetNames(string repository, string prefix, bool prereleases, CancellationToken token)
         {
-            using var document = JsonDocument.Parse(await GetReleaseMetadata(
-                $"https://api.github.com/repos/{repository}/releases?per_page=50", token).ConfigureAwait(false));
+            var document = await GetReleaseMetadata(
+                $"https://api.github.com/repos/{repository.ToLowerInvariant()}/releases?per_page=50", token).ConfigureAwait(false);
             var names = new SortedSet<string>(StringComparer.Ordinal);
-            foreach (var release in document.RootElement.EnumerateArray())
+            foreach (var release in document.EnumerateArray())
             {
                 if (release.GetProperty("draft").GetBoolean() ||
                     (!prereleases && release.GetProperty("prerelease").GetBoolean()) ||
@@ -242,9 +280,8 @@ namespace TldModManager
 
         internal static async Task<ReleaseSuggestion> SuggestRelease(ModRow row, string repository, string tag, CancellationToken token)
         {
-            using var document = JsonDocument.Parse(await GetReleaseMetadata(
-                $"https://api.github.com/repos/{repository}/releases/tags/{Uri.EscapeDataString(tag)}", token).ConfigureAwait(false));
-            var release = document.RootElement;
+            var release = await GetReleaseMetadata(
+                $"https://api.github.com/repos/{repository.ToLowerInvariant()}/releases/tags/{Uri.EscapeDataString(tag)}", token).ConfigureAwait(false);
             if (release.GetProperty("draft").GetBoolean()) throw new IOException("This release is a draft.");
             bool preview = release.GetProperty("prerelease").GetBoolean();
             var files = new List<string>();

@@ -6,7 +6,7 @@ namespace TldModManager
     public sealed partial class ManagerMod
     {
         private readonly record struct DialogRow(string Label, string Value = null, Color? Tint = null, bool Heading = false, bool Divider = false);
-        private readonly record struct DialogNotice(string Text, Color Color);
+        private readonly record struct DialogNotice(string Text, Color Color, bool Shield = false);
 
 
         private string installErrorName, installErrorMessage;
@@ -18,7 +18,8 @@ namespace TldModManager
 
         private bool IsReviewPage => addPage is AddPage.Review or AddPage.Uninstall;
         private bool ModalOpen => history != null || addPage != AddPage.Closed || activationProposal != null || updateReview.Count > 0 ||
-            transferReview != null || disconnectReview != null || failedDetails != null || installErrorMessage != null;
+            transferReview != null || disconnectReview != null || failedDetails != null || installErrorMessage != null ||
+            globalPage != GlobalPage.Closed;
 
         private void ClearInstallError()
         {
@@ -104,10 +105,10 @@ namespace TldModManager
             {
                 float spread = layer * 3;
                 Rounded(new Rect(popup.x - spread, popup.y - spread + 5,
-                    popup.width + 2 * spread, popup.height + 2 * spread), new Color(0, 0, 0, .08f), radius: radius + spread);
+                    popup.width + 2 * spread, popup.height + 2 * spread), ShadeColor(.08f), radius: radius + spread);
             }
-            Color frame = Color.Lerp(new Color32(126, 126, 126, 255), new Color32(185, 185, 185, 255), glow);
-            Rounded(popup, new Color32(32, 32, 32, 255), frame, radius);
+            Color frame = Color.Lerp(Border, Muted, glow * .4f);
+            Rounded(popup, Surface, frame, radius);
         }
 
         private void DrawDialog(string title, List<DialogRow> rows, DialogNotice[] notices,
@@ -119,7 +120,9 @@ namespace TldModManager
             var popup = DialogBounds(75 + contentHeight + footer);
             DrawModalSurface(popup, title, 17);
             float x = popup.x + 24, width = popup.width - 48;
-            Text(new Rect(x, popup.y + 10, width, 50), title, 26, Ink, true);
+            Text(new Rect(x, popup.y + 10, width - 55, 50), title, 26, Ink, true);
+            var close = cancel ?? (confirm == "Close" ? apply : null);
+            if (close != null && CloseButton(popup)) { close(); return; }
             Rule(x, popup.y + 62, width);
             var view = new Rect(x, popup.y + 70, width, Mathf.Max(1, popup.height - 70 - footer));
             scrollPosition = GUI.BeginScrollView(view, scrollPosition, new Rect(0, 0, width - 18, contentHeight));
@@ -147,7 +150,7 @@ namespace TldModManager
             foreach (var notice in notices)
             {
                 Rule(x, noticeY, width);
-                var icon = notice.Color == Green ? shieldIcon : notice.Color == ErrorColor ? errorIcon : warningIcon;
+                var icon = notice.Shield ? shieldIcon : warningIcon;
                 Icon(icon, new Rect(x + 2, noticeY + 11, 18, 18), notice.Color);
                 DialogText(new Rect(x + 26, noticeY + 1, width - 28, 39), notice.Text, 16,
                     notice.Color, false, TextAnchor.MiddleLeft);
@@ -160,7 +163,8 @@ namespace TldModManager
             if (!string.IsNullOrEmpty(confirm))
             {
                 Color tone = destructive ? RemoveColor : Green;
-                if (Control(new Rect(popup.xMax - 246, popup.yMax - 54, 222, 36), confirm, tone, hoverColor: tone))
+                if (Control(new Rect(popup.xMax - 246, popup.yMax - 54, 222, 36), confirm, tone,
+                    primary: !destructive, destructive: destructive))
                     apply?.Invoke();
             }
         }

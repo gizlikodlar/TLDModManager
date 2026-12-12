@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Net.Http;
 using System.Text.Json;
@@ -8,7 +9,7 @@ using System.Threading.Tasks;
 
 namespace TldModManager
 {
-    internal static class ReleaseChecks
+    internal static partial class ReleaseChecks
     {
         private const string Index = "https://raw.githubusercontent.com/TLD-Mods/ModLists/master/SiteData.json";
         private static readonly HttpClient Http = new(new HttpClientHandler { AllowAutoRedirect = false })
@@ -17,51 +18,175 @@ namespace TldModManager
             MaxResponseContentBufferSize = 8 * 1024 * 1024
         };
 
-        internal readonly record struct Result(ModRow Row, string Repository, string Method, List<DllPackage.Asset> Assets, string Error = null);
+        internal readonly record struct Result(ModRow Row, string Repository, string Method, List<DllPackage.Asset> Assets, string Error = null)
+        {
+            internal long? Revision { get; init; } = null;
+            internal string InstalledDigest { get; init; } = null;
+            internal object ObservedFile { get; init; } = null;
+        }
         internal readonly record struct Entry(string Repository, string File, string Name, string Version, string Game, string Loader, bool Eligible, bool Blocked, string Author, string[] Dependencies, bool SingleDll, string Status, string Tag = null, bool RequiresMultipleFiles = false, bool LatestAsset = false, string CatalogError = null, DateTime? Updated = null, string[] Categories = null);
-        internal readonly record struct Report(Result[] Releases, List<Entry> Catalog, DllPackage.MetadataStatistics Metadata);
+        internal readonly record struct Report(Result[] Releases, List<Entry> Catalog, DllPackage.MetadataStatistics Metadata, CatalogStatistics CatalogHttp);
         internal readonly record struct SourceOptions(string Repository, string Asset, string TagPrefix, bool Prereleases, string AliasTag = null);
         private static readonly object RegistryLock = new();
 
-        internal static async Task<Report> ReadAsync(List<ModRow> rows, CancellationToken token)
+        internal static Task<Report> ReadAsync(List<ModRow> rows, CancellationToken token) =>
+            CheckAsync(rows, true, false, token);
+
+        internal static Task<Report> ReadAutomaticAsync(List<ModRow> rows, bool includeDisabled, CancellationToken token) =>
+            CheckAsync(rows, includeDisabled, true, token);
+
+        private readonly record struct ScheduledRow(ModRow Row, string Repository, string Method, long Revision);
+
+        private static async Task<Report> CheckAsync(List<ModRow> rows, bool includeDisabled, bool automatic, CancellationToken token)
         {
             var stats = new DllPackage.MetadataStatistics();
             DllPackage.CurrentMetadataStatistics.Value = stats;
-            var entries = await ReadCatalog(token).ConfigureAwait(false);
-            var jobs = new List<Task<Result>>();
+            var history = UpdateCheckHistory.Session;
+            token.ThrowIfCancellationRequested();
+            RefreshRegistry();
+            var known = new List<ScheduledRow>();
+            var unresolved = new List<ScheduledRow>();
             foreach (var row in rows)
-                if ((DllPackage.Supports(row) || DllPackage.OwnedArchive(row) != null) && ModVersion.Parse(row.Version) != null) jobs.Add(Resolve(row, entries, token));
-            return new Report(await Task.WhenAll(jobs).ConfigureAwait(false), entries, stats);
-        }
+            {
+                token.ThrowIfCancellationRequested();
+                if (row.State == ModState.PendingRestart || (!includeDisabled && row.State == ModState.Disabled) ||
+                    ModVersion.Parse(row.Version) == null || (!DllPackage.Supports(row) && DllPackage.OwnedArchive(row) == null)) continue;
+                long revision = SourceRevision(row);
+                if (IsManagerRow(row))
+                    known.Add(new(row, "gizlikodlar/TLDModManager", "Official Mod Manager repository", revision));
+                else if (IsDisconnected(row)) known.Add(new(row, null, "Local Mod", revision));
+                else
+                {
+                    string repository = GetBinding(row);
+                    if (repository == null) unresolved.Add(new(row, null, "Unknown", revision));
+                    else known.Add(new(row, repository, "Saved GitHub connection", revision));
+                }
+            }
+            if (automatic) history.StartAutomatic(DateTimeOffset.UtcNow);
+            if (automatic && known.Count == 0 && unresolved.Count == 0)
+                return new Report(Array.Empty<Result>(), new(), stats, new CatalogStatistics());
 
-        internal static async Task<List<Entry>> ReadCatalog(CancellationToken token)
-        {
-            JsonDocument metadata = null;
+            var catalog = ReadCatalogReport(token);
+            var entries = CatalogEntries(catalog);
+            var jobs = new List<Task<Result>>();
+            Task<Result[]> completedJobs = null;
             try
             {
-                var metadataTask = ReadJson(Index, token);
-                var catalogTask = ReadJson("https://tldmods.net/api.json?details", token);
-                await Task.WhenAll(metadataTask, catalogTask).ConfigureAwait(false);
-                metadata = await metadataTask.ConfigureAwait(false);
-                using var catalog = await catalogTask.ConfigureAwait(false);
-                if (catalog?.RootElement.ValueKind != JsonValueKind.Array) return new();
-                var policy = metadata?.RootElement ?? default;
-                return ReadEntries(catalog.RootElement, policy);
-            }
-            catch (Exception error) when (error is JsonException or InvalidOperationException or KeyNotFoundException or UriFormatException or IOException)
-            {
-                return new()
+                known.Sort((left, right) => history.Compare(left.Repository, right.Repository));
+                int started = 0;
+                if (unresolved.Count > 0)
                 {
-                    new Entry(null, "", "Community catalog unavailable", "", "", "", false, false, "",
-                        Array.Empty<string>(), false, "Unknown", CatalogError: error.Message)
-                };
+                    if (!entries.IsCompleted)
+                    {
+                        // Give catalog discovery a chance to enter the rate-limit queue.
+                        while (started < known.Count && known[started].Repository == null)
+                            jobs.Add(Resolve(known[started++], entries, token));
+                        if (started < known.Count) jobs.Add(Resolve(known[started++], entries, token));
+                    }
+                    var catalogEntries = await entries.ConfigureAwait(false);
+                    var remaining = known.GetRange(started, known.Count - started);
+                    foreach (var row in unresolved)
+                    {
+                        string repository = FindRepository(row.Row, catalogEntries);
+                        remaining.Add(repository == null ? row :
+                            row with { Repository = repository, Method = "ModLists + installed SHA-256" });
+                    }
+                    known = remaining;
+                    started = 0;
+                    known.Sort((left, right) => history.Compare(left.Repository, right.Repository));
+                }
+                for (int i = started; i < known.Count && !token.IsCancellationRequested; i++)
+                    jobs.Add(Resolve(known[i], entries, token));
+                completedJobs = Task.WhenAll(jobs);
+                var results = await completedJobs.ConfigureAwait(false);
+                var snapshot = await catalog.ConfigureAwait(false);
+                token.ThrowIfCancellationRequested();
+                return new Report(results, snapshot.Entries, stats, snapshot.Statistics);
             }
-            finally { metadata?.Dispose(); }
+            finally
+            {
+                try
+                {
+                    if (completedJobs == null) await Task.WhenAll(jobs).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+                finally { SaveCheckHistory(history, stats); }
+            }
         }
 
-        private static async Task<JsonDocument> ReadJson(string url, CancellationToken token)
+        private static string FindRepository(ModRow row, List<Entry> entries)
         {
-            try { return JsonDocument.Parse(await Http.GetStringAsync(url, token).ConfigureAwait(false)); }
+            string repository = null;
+            string name = row.Name?.Trim().TrimEnd('!');
+            foreach (var entry in entries)
+            {
+                if (!entry.SingleDll || !string.Equals(entry.File, row.File, StringComparison.OrdinalIgnoreCase) ||
+                    !string.Equals(entry.Name?.Trim().TrimEnd('!'), name, StringComparison.OrdinalIgnoreCase)) continue;
+                if (repository != null && !string.Equals(repository, entry.Repository, StringComparison.OrdinalIgnoreCase)) return null;
+                repository = entry.Repository;
+            }
+            return repository;
+        }
+
+        private static void SaveCheckHistory(UpdateCheckHistory history, DllPackage.MetadataStatistics stats)
+        {
+            const string prefix = "https://api.github.com/repos/";
+            var repositories = new Dictionary<string, UpdateCheckHistory.RepositoryVisit>(StringComparer.OrdinalIgnoreCase);
+            foreach (var item in stats.Visits)
+            {
+                int ownerEnd = item.Key.IndexOf('/', prefix.Length);
+                if (ownerEnd < 0) continue;
+                int endpoint = item.Key.IndexOf('/', ownerEnd + 1);
+                if (endpoint < 0) continue;
+                string repo = item.Key.Substring(prefix.Length, endpoint - prefix.Length);
+                repositories.TryGetValue(repo, out var previous);
+                var visit = item.Value;
+                repositories[repo] = new(
+                    visit.Attempt > previous.LastAttempt ? visit.Attempt : previous.LastAttempt,
+                    visit.Success > previous.LastSuccess ? visit.Success : previous.LastSuccess,
+                    previous.Pending || visit.Failure != null);
+            }
+            foreach (var item in repositories)
+                history.Record(item.Key, item.Value.LastAttempt, item.Value.LastSuccess, item.Value.Pending);
+            history.Save();
+        }
+
+        internal static async Task<List<Entry>> ReadCatalog(CancellationToken token) =>
+            (await ReadCatalogReport(token).ConfigureAwait(false)).Entries;
+
+        private static async Task<List<Entry>> CatalogEntries(Task<CatalogReport> catalog) =>
+            (await catalog.ConfigureAwait(false)).Entries;
+
+        private static async Task<List<Entry>> FetchCatalog(CatalogStatistics statistics)
+        {
+            var metadataTask = ReadJson(Index, statistics, true);
+            var catalogTask = ReadJson("https://tldmods.net/api.json?details", statistics, false);
+            try
+            {
+                await Task.WhenAll(metadataTask, catalogTask).ConfigureAwait(false);
+                var metadata = metadataTask.Result;
+                var catalog = catalogTask.Result;
+                if (catalog.RootElement.ValueKind != JsonValueKind.Array || metadata.RootElement.ValueKind != JsonValueKind.Object)
+                    throw new IOException("The community catalog or compatibility policy returned an unexpected format.");
+                return ReadEntries(catalog.RootElement, metadata.RootElement);
+            }
+            finally
+            {
+                if (metadataTask.IsCompletedSuccessfully) metadataTask.Result.Dispose();
+                if (catalogTask.IsCompletedSuccessfully) catalogTask.Result.Dispose();
+            }
+        }
+
+        private static async Task<JsonDocument> ReadJson(string url, CatalogStatistics statistics, bool policy)
+        {
+            try
+            {
+                long started = Stopwatch.GetTimestamp();
+                string response;
+                try { response = await Http.GetStringAsync(url).ConfigureAwait(false); }
+                finally { statistics.MarkRequest(policy, started); }
+                return JsonDocument.Parse(response);
+            }
             catch (Exception error) when (error is HttpRequestException or JsonException or OperationCanceledException or NotSupportedException)
             {
                 throw new IOException("The community catalog could not be read from " + url + ".", error);
@@ -220,49 +345,33 @@ namespace TldModManager
             element.ValueKind == JsonValueKind.Object && element.TryGetProperty(property, out var field) &&
             field.ValueKind == JsonValueKind.String ? field.GetString() : null;
 
-        private static async Task<Result> Resolve(ModRow row, List<Entry> entries, CancellationToken token)
+        private static async Task<Result> Resolve(ScheduledRow scheduled, Task<List<Entry>> catalog, CancellationToken token)
         {
-            string saved = null;
+            var row = scheduled.Row;
+            var observed = row.FileStamp;
+            var result = await ResolveSource(scheduled, catalog, token).ConfigureAwait(false);
+            return result with { Revision = scheduled.Revision, ObservedFile = observed };
+        }
+
+        private static async Task<Result> ResolveSource(ScheduledRow scheduled, Task<List<Entry>> catalog, CancellationToken token)
+        {
+            var row = scheduled.Row;
+            string repository = scheduled.Repository;
+            if (repository == null) return new Result(row, null, scheduled.Method, new List<DllPackage.Asset>());
             try
             {
-                if (IsManagerRow(row))
-                {
-                    saved = "gizlikodlar/TLDModManager";
-                    return await Verify(row, saved, "Official Mod Manager repository", entries, token)
-                        .ConfigureAwait(false);
-                }
-                if (IsDisconnected(row)) return new Result(row, null, "Local Mod", new List<DllPackage.Asset>());
-                saved = GetBinding(row);
-                if (saved != null)
-                {
-                    var known = await Verify(row, saved, "Saved GitHub connection", entries, token).ConfigureAwait(false);
-                    if (known.Repository != null) return known;
-                    return
-                        new Result(row, saved, "Saved GitHub connection", new List<DllPackage.Asset>(), known.Method);
-                }
-                var repositories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                foreach (var entry in entries)
-                    if (entry.SingleDll && string.Equals(entry.File, row.File, StringComparison.OrdinalIgnoreCase) &&
-                        string.Equals(entry.Name?.Trim().TrimEnd('!'), row.Name?.Trim().TrimEnd('!'), StringComparison.OrdinalIgnoreCase))
-                        repositories.Add(entry.Repository);
-                if (repositories.Count == 1)
-                    foreach (var repository in repositories)
-                        return await Verify(row, repository, "ModLists + installed SHA-256", entries, token).ConfigureAwait(false);
+                var result = await Verify(row, repository, scheduled.Method, catalog, token, revision: scheduled.Revision)
+                    .ConfigureAwait(false);
+                if (result.Repository == null && scheduled.Method == "Saved GitHub connection")
+                    return new Result(row, repository, scheduled.Method, new List<DllPackage.Asset>(), result.Method);
+                return result;
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or HttpRequestException or
                 JsonException or OperationCanceledException or InvalidOperationException or KeyNotFoundException)
             {
-                if (saved != null)
-                    return ReadVerifiedCache(row, saved, SourceError(error));
+                token.ThrowIfCancellationRequested();
+                return ReadVerifiedCache(row, repository, SourceError(error));
             }
-            try
-            {
-                string repo = GetBinding(row);
-                if (repo != null && WasLoadedHere(row, repo, DllPackage.Digest(row.Path)))
-                    return new Result(row, repo, "Local verified source (release check unavailable)", new List<DllPackage.Asset>());
-            }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException) { }
-            return new Result(row, null, "Unknown", new List<DllPackage.Asset>());
         }
 
         private static string SourceError(Exception error) => error switch
@@ -280,11 +389,12 @@ namespace TldModManager
 
         internal readonly record struct ConnectionReview(Result Result, SourceOptions Options, string InstalledHash, DllPackage.Asset Candidate);
 
-        private static async Task<Result> Verify(ModRow row, string repo, string method, List<Entry> entries, CancellationToken token, SourceOptions? proposed = null, Action<ConnectionReview> review = null)
+        private static async Task<Result> Verify(ModRow row, string repo, string method, Task<List<Entry>> catalog,
+            CancellationToken token, SourceOptions? proposed = null, Action<ConnectionReview> review = null, long? revision = null)
         {
             var options = proposed ?? Options(row, repo);
             var package = DllPackage.OwnedArchive(row);
-            string current = DllPackage.Digest(row.Path);
+            string current = proposed.HasValue ? DllPackage.Digest(row.Path) : DllPackage.DiscoveryDigest(row.Path);
             string verifiedHash = current;
             if (package != null)
             {
@@ -301,6 +411,10 @@ namespace TldModManager
             bool manager = IsManagerRow(row);
             if (manager) assets = SelectManagerReleaseChannel(assets, installed, verifiedHash);
             assets = SelectUniqueVersions(assets);
+            // Fetch known Releases data while an expired catalog is being refreshed.
+            // Publish and persist only after compatibility and package policy have been applied.
+            var entries = await catalog.ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
             var candidate = default(DllPackage.Asset);
             if (!exact)
             {
@@ -344,15 +458,23 @@ namespace TldModManager
             if (!exact) assets.RemoveAll(asset => asset.Digest != candidate.Digest ||
                 ModVersion.Parse(asset.Version) != ModVersion.Parse(candidate.Version));
 
-            var result = new Result(row, repo, exact ? method : "User-approved GitHub connection", assets);
+            var result = new Result(row, repo, exact ? method : "User-approved GitHub connection", assets)
+                { InstalledDigest = current };
             if (!exact && review != null)
             {
-                review(new ConnectionReview(result, options, current, candidate));
+                review(new ConnectionReview(result with { Revision = revision }, options, current, candidate));
                 return result;
             }
 
-            SaveBinding(row, repo, exact && row.State == ModState.Enabled ? current : null, options, proposed.HasValue);
-            WriteVerifiedCache(row, options, current, assets);
+            bool saved;
+            lock (RegistryLock)
+            {
+                saved = SaveBinding(row, repo, exact && row.State == ModState.Enabled ? current : null, options,
+                    proposed.HasValue, expectedRevision: revision);
+                if (saved) result = result with { Revision = SourceRevision(row) };
+            }
+            if (saved) WriteVerifiedCache(row, options, current, assets);
+            else if (proposed.HasValue) throw new IOException("The GitHub connection changed during verification. Verify again.");
             return result;
         }
 
@@ -374,10 +496,16 @@ namespace TldModManager
             var row = review.Result.Row;
             if (DllPackage.Digest(row.Path) != review.InstalledHash)
                 throw new IOException("The installed DLL changed during verification. Verify the repository again.");
-            SaveBinding(row, review.Options.Repository, null, review.Options, true,
-                ApprovalPrefix(review.Options, review.InstalledHash) + review.Candidate.Digest);
+            long revision;
+            lock (RegistryLock)
+            {
+                if (!SaveBinding(row, review.Options.Repository, null, review.Options, true,
+                    ApprovalPrefix(review.Options, review.InstalledHash) + review.Candidate.Digest, review.Result.Revision))
+                    throw new IOException("The GitHub connection changed during verification. Verify again.");
+                revision = SourceRevision(row);
+            }
             WriteVerifiedCache(row, review.Options, review.InstalledHash, review.Result.Assets);
-            return review.Result;
+            return review.Result with { Revision = revision };
         }
 
         private static string ApprovalPrefix(SourceOptions options, string installedHash) =>
@@ -406,6 +534,9 @@ namespace TldModManager
             public List<DllPackage.Asset> Assets { get; set; }
         }
 
+        private static readonly object VerifiedCacheLock = new();
+        private static readonly Dictionary<string, VerifiedCache> persistedCaches = new();
+
         private static string CachePath(ModRow row) =>
             Path.Combine(DllPackage.Root, "ReleaseCache", Convert.ToHexString(
                 System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(Key(row)))) + ".json");
@@ -418,18 +549,41 @@ namespace TldModManager
         {
             try
             {
-                string path = CachePath(row);
-                Directory.CreateDirectory(Path.GetDirectoryName(path));
-                string temporary = path + "." + Guid.NewGuid().ToString("N");
-                try
+                string key = Key(row);
+                string fingerprint = CacheFingerprint(options);
+                lock (VerifiedCacheLock)
                 {
-                    File.WriteAllText(temporary, JsonSerializer.Serialize(new VerifiedCache
-                    { Fingerprint = CacheFingerprint(options), InstalledDigest = hash, Assets = assets }));
-                    File.Move(temporary, path, true);
+                    bool seen = persistedCaches.TryGetValue(key, out var saved);
+                    if (seen && saved.Fingerprint == fingerprint && saved.InstalledDigest == hash &&
+                        SameAssets(saved.Assets, assets)) return;
+                    string path = CachePath(row);
+                    var updated = new VerifiedCache
+                        { Fingerprint = fingerprint, InstalledDigest = hash, Assets = new(assets) };
+                    string json = JsonSerializer.Serialize(updated);
+                    if (seen || !File.Exists(path) || File.ReadAllText(path) != json)
+                    {
+                        Directory.CreateDirectory(Path.GetDirectoryName(path));
+                        string temporary = path + "." + Guid.NewGuid().ToString("N");
+                        try
+                        {
+                            File.WriteAllText(temporary, json);
+                            File.Move(temporary, path, true);
+                        }
+                        finally { File.Delete(temporary); }
+                    }
+                    if (persistedCaches.Count >= 2048 && !seen) persistedCaches.Clear();
+                    persistedCaches[key] = updated;
                 }
-                finally { File.Delete(temporary); }
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+        }
+
+        private static bool SameAssets(List<DllPackage.Asset> left, List<DllPackage.Asset> right)
+        {
+            if (left.Count != right.Count) return false;
+            for (int i = 0; i < left.Count; i++)
+                if (left[i] != right[i]) return false;
+            return true;
         }
 
         private static Result ReadVerifiedCache(ModRow row, string repository, string error)
@@ -475,13 +629,15 @@ namespace TldModManager
         internal static async Task<Result> Connect(ModRow row, string input, string asset, string prefix, bool prereleases,
             List<Entry> entries, Action<ConnectionReview> review, CancellationToken token)
         {
+            RefreshRegistry();
             if (!DllPackage.Supports(row)) throw new IOException("This installation cannot be managed as a single Mods DLL.");
             var (repo, tag) = ParseReleaseAddress(input);
             if (repo == null) throw new IOException("Enter a GitHub repository or release URL.");
             var options = new SourceOptions(repo, asset.Trim(), prefix.Trim(), prereleases, DllPackage.IsLatestAlias(tag) ? tag : null);
             if (!options.Asset.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) || options.Asset != Path.GetFileName(options.Asset) ||
                 options.Asset.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0) throw new IOException("Enter the exact DLL asset name.");
-            var result = await Verify(row, repo, "Manual GitHub connection + installed SHA-256", entries, token, options, review).ConfigureAwait(false);
+            var result = await Verify(row, repo, "Manual GitHub connection + installed SHA-256", Task.FromResult(entries),
+                token, options, review, SourceRevision(row)).ConfigureAwait(false);
             if (result.Repository == null) throw new IOException(result.Method);
             return result;
         }
@@ -489,40 +645,63 @@ namespace TldModManager
         private static string LoadKey(ModRow row, string repo, string digest) =>
             Key(row) + "|loaded|" + repo + "|" + GameVersion + "|" + LoaderVersion + "|" + digest;
 
-        private static bool WasLoadedHere(ModRow row, string repo, string digest)
-        {
-            lock (RegistryLock) return ReadRegistry().ContainsKey(LoadKey(row, repo, digest));
-        }
-
-        private static void SaveBinding(ModRow row, string repo, string loadedDigest, SourceOptions options, bool manual, string approval = null)
+        private static bool SaveBinding(ModRow row, string repo, string loadedDigest, SourceOptions options, bool manual,
+            string approval = null, long? expectedRevision = null)
         {
             lock (RegistryLock)
             {
+                if (manual) RefreshRegistry();
                 var bindings = ReadRegistry();
                 string key = Key(row);
+                if (expectedRevision.HasValue && expectedRevision.Value != SourceRevision(row)) return false;
                 string evidence = loadedDigest == null ? null : LoadKey(row, repo, loadedDigest);
-                if (!manual && bindings.TryGetValue(key, out var disconnected) && disconnected == "") return;
+                if (!manual && bindings.TryGetValue(key, out var disconnected) && disconnected == "") return false;
                 if (!manual && bindings.TryGetValue(key, out string previous) && previous == repo &&
-                    bindings.ContainsKey(key + "|asset") && (evidence == null || bindings.ContainsKey(evidence))) return;
-                if (approval != null) bindings[key + "|approval"] = approval;
-                else if (manual) bindings.Remove(key + "|approval");
-                bindings[key] = repo;
-                bindings[key + "|asset"] = options.Asset;
-                bindings[key + "|prefix"] = options.TagPrefix;
-                bindings[key + "|prereleases"] = options.Prereleases ? "true" : "false";
-                if (options.AliasTag == null) bindings.Remove(key + "|alias");
-                else bindings[key + "|alias"] = options.AliasTag;
-                if (evidence != null) bindings[evidence] = repo;
-                WriteRegistry(bindings);
+                    bindings.ContainsKey(key + "|asset") && (evidence == null || bindings.ContainsKey(evidence))) return true;
+                if (!manual && registryStamp != GetRegistryStamp())
+                {
+                    RefreshRegistry();
+                    return false;
+                }
+                var updated = new Dictionary<string, string>(bindings);
+                if (approval != null) updated[key + "|approval"] = approval;
+                else if (manual) updated.Remove(key + "|approval");
+                updated[key] = repo;
+                updated[key + "|asset"] = options.Asset;
+                updated[key + "|prefix"] = options.TagPrefix;
+                updated[key + "|prereleases"] = options.Prereleases ? "true" : "false";
+                if (options.AliasTag == null) updated.Remove(key + "|alias");
+                else updated[key + "|alias"] = options.AliasTag;
+                if (evidence != null) updated[evidence] = repo;
+                if (WriteRegistry(updated) && manual) sourceRevisions[key] = ++revisionCounter;
+                return true;
             }
         }
 
-        private static void WriteRegistry(Dictionary<string, string> bindings)
+        private static bool WriteRegistry(Dictionary<string, string> bindings)
         {
+            if (bindings.Count == registry.Count)
+            {
+                bool unchanged = true;
+                foreach (var item in bindings)
+                    if (!registry.TryGetValue(item.Key, out string value) || value != item.Value)
+                    {
+                        unchanged = false;
+                        break;
+                    }
+                if (unchanged) return false;
+            }
             Directory.CreateDirectory(DllPackage.Root);
             string temp = RegistryPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            File.WriteAllText(temp, JsonSerializer.Serialize(bindings));
-            File.Move(temp, RegistryPath, true);
+            try
+            {
+                File.WriteAllText(temp, JsonSerializer.Serialize(bindings));
+                File.Move(temp, RegistryPath, true);
+                registry = bindings;
+                registryStamp = GetRegistryStamp();
+                return true;
+            }
+            finally { File.Delete(temp); }
         }
 
         private static bool IsManagerRow(ModRow row) =>
@@ -583,7 +762,8 @@ namespace TldModManager
         {
             lock (RegistryLock)
             {
-                var data = ReadRegistry();
+                RefreshRegistry();
+                var data = new Dictionary<string, string>(ReadRegistry());
                 string key = Key(row);
                 var previous = Options(row);
                 if (previous.Repository == null && !data.ContainsKey(key)) previous = displayed;
@@ -603,14 +783,57 @@ namespace TldModManager
                 data.Remove(key + "|prereleases");
                 data.Remove(key + "|alias");
                 data.Remove(key + "|approval");
-                WriteRegistry(data);
+                if (WriteRegistry(data)) sourceRevisions[key] = ++revisionCounter;
             }
         }
 
         private static string RegistryPath => Path.Combine(DllPackage.Root, "Sources.json");
         private static string Key(ModRow row) => row.File + "|" + row.Name;
-        private static Dictionary<string, string> ReadRegistry() => File.Exists(RegistryPath) ?
-            JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(RegistryPath)) ?? new() : new();
+        private static Dictionary<string, string> registry;
+        private static (bool Exists, long Size, DateTime Created, DateTime Written) registryStamp;
+        private static readonly Dictionary<string, long> sourceRevisions = new();
+        private static long revisionCounter;
+        private static long registryReloadRevision;
+
+        private static (bool, long, DateTime, DateTime) GetRegistryStamp()
+        {
+            var info = new FileInfo(RegistryPath);
+            return info.Exists ? (true, info.Length, info.CreationTimeUtc, info.LastWriteTimeUtc) : default;
+        }
+
+        internal static void RefreshRegistry()
+        {
+            lock (RegistryLock)
+            {
+                var stamp = GetRegistryStamp();
+                if (registry != null && stamp == registryStamp) return;
+                registry = stamp.Item1 ? LoadRegistryFile() : new();
+                registryStamp = stamp;
+                registryReloadRevision = ++revisionCounter;
+                sourceRevisions.Clear();
+            }
+        }
+
+        private static Dictionary<string, string> LoadRegistryFile() =>
+            JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(RegistryPath)) ?? new();
+
+        private static Dictionary<string, string> ReadRegistry()
+        {
+            if (registry == null) RefreshRegistry();
+            return registry;
+        }
+
+        private static long SourceRevision(ModRow row)
+        {
+            lock (RegistryLock)
+            {
+                ReadRegistry();
+                return sourceRevisions.TryGetValue(Key(row), out var version) ? version : registryReloadRevision;
+            }
+        }
+
+        internal static bool IsCurrent(Result result) =>
+            !result.Revision.HasValue || result.Revision.Value == SourceRevision(result.Row);
         private static string GetBinding(ModRow row)
         {
             lock (RegistryLock)

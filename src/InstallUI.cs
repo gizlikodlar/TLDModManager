@@ -12,7 +12,6 @@ namespace TldModManager
         private readonly record struct InstallDraft(string File, string Path, string Hash, DllPackage.PackageIdentity Identity, string Origin,
             string ReleaseAsset = null, string TagPrefix = null, bool Prereleases = false, DllPackage.ArchiveLayout Package = null, string AliasTag = null);
         private readonly record struct RemovedPackage(string File, string Path, string Hash, string Name, string Version, DateTime Archived, DllPackage.ArchiveLayout Package = null, string AliasTag = null);
-        private static readonly Color RemoveColor = new Color32(228, 119, 119, 255);
         private AddPage addPage;
         private Vector2 addScroll;
         private Vector2 catalogScroll;
@@ -84,20 +83,19 @@ namespace TldModManager
         }
 
         private bool AddLink(Rect area, string label, Color color, bool enabled = true) =>
-            Control(area, label, color, enabled, alignment: TextAnchor.MiddleLeft);
+            Control(area, label, color, enabled, primary: true, alignment: TextAnchor.MiddleLeft);
 
         private bool Control(Rect area, string label, Color color, bool enabled = true,
-            bool selected = false, bool primary = false, TextAnchor alignment = TextAnchor.MiddleCenter, int size = 18, Color? hoverColor = null, Texture2D icon = null, bool trash = false)
+            bool selected = false, bool primary = false, TextAnchor alignment = TextAnchor.MiddleCenter, int size = 18,
+            Color? hoverColor = null, Texture2D icon = null, bool trash = false, bool destructive = false)
         {
             bool hovered = enabled && area.Contains(Event.current.mousePosition);
-            bool positive = color.Equals(Green) || primary;
-            bool negative = color.Equals(RemoveColor) || label == "Disconnect";
-            Color fill = !enabled ? ChipColor : positive ?
-                (hovered ? new Color32(39, 76, 58, 255) : new Color32(29, 50, 41, 255)) : negative ?
-                (hovered ? new Color32(83, 45, 45, 255) : new Color32(53, 34, 34, 255)) :
-                hovered ? Border : ChipColor;
-            Rounded(area, fill, selected ? Border : null, 6);
-            Color ink = !enabled ? Muted : negative ? RemoveColor : hovered ? hoverColor ?? color : color;
+            Color fill = !enabled ? Palette.Row : destructive ?
+                Color.Lerp(ChipColor, Palette.Disabled, hovered ? .50f : .32f) :
+                primary ? (hovered ? Palette.AccentHover : Palette.AccentFill) :
+                hovered ? Palette.Hover : ChipColor;
+            Rounded(area, fill, selected ? Green : Border, 7);
+            Color ink = !enabled ? Muted : hovered ? hoverColor ?? color : color;
             if (icon || trash)
             {
                 const float iconWidth = 18, gap = 8;
@@ -171,7 +169,7 @@ namespace TldModManager
         }
 
         private static Rect AddButtonRect(Rect panel) =>
-            new(panel.xMax - Inset - 205, panel.yMax - 125, 161, 42);
+            new(panel.xMax - Inset - 164, panel.yMax - 107, 164, 37);
 
         private Rect AddMenuRect()
         {
@@ -199,13 +197,9 @@ namespace TldModManager
             float width = popup.width - 2 * AddMenuInset * unit;
             Text(new Rect(x, popup.y + 17 * unit, width - 68 * unit, 59 * unit),
                 "Add Mod", Mathf.RoundToInt(30 * unit), Ink, true);
-            var close = new Rect(popup.xMax - 61 * unit, popup.y + 24 * unit, 46 * unit, 45 * unit);
-            bool closeHover = close.Contains(Event.current.mousePosition);
-            Icon(addMenuClose, new Rect(close.center.x - 11 * unit, close.center.y - 11 * unit, 22 * unit, 22 * unit),
-                closeHover ? Green : Muted);
-            if (Click(close, "Close")) { ShowAdd(AddPage.Closed); return; }
+            if (CloseButton(popup)) { ShowAdd(AddPage.Closed); return; }
 
-            Rounded(new Rect(x, popup.y + 97 * unit, width, 2 * unit), new Color32(68, 68, 68, 255), radius: 0);
+            Rounded(new Rect(x, popup.y + 97 * unit, width, 2 * unit), Palette.SectionDivider, radius: 0);
             float top = popup.y + AddMenuCardsTop * unit;
             for (int i = 0; i < AddMenuLabels.Length; i++)
             {
@@ -348,7 +342,7 @@ namespace TldModManager
                     if (action == "Install")
                     {
                         if (Control(actionArea, action, actionColor, !addBusy,
-                            alignment: TextAnchor.MiddleCenter, hoverColor: Green)) PrepareCatalogInstall(entry);
+                            primary: true, alignment: TextAnchor.MiddleCenter, hoverColor: Green)) PrepareCatalogInstall(entry);
                     }
                     else
                     {
@@ -389,7 +383,7 @@ namespace TldModManager
         }
 
         private bool CancelButton(Rect area, bool enabled = true) =>
-            Control(area, "Cancel", RemoveColor, enabled, size: 18, hoverColor: RemoveColor);
+            Control(area, "Cancel", RemoveColor, enabled, size: 18, destructive: true);
 
         private void DrawRemoved(float x, float y, float w, float bottom)
         {
@@ -406,7 +400,7 @@ namespace TldModManager
                     Text(new Rect(0, i * 65, w - 155, 32), item.Name, 21, Ink);
                     Text(new Rect(0, i * 65 + 29, w - 155, 27), $"v{item.Version}  |  Local backup", 17, Muted);
                     Rule(0, i * 65 + 63, w - 20);
-                    if (Control(new Rect(w - 130, i * 65, 110, 36), "Restore", Green, !addBusy))
+                    if (Control(new Rect(w - 130, i * 65, 110, 36), "Restore", Green, !addBusy, primary: true))
                     {
                         if (item.Package != null) PrepareArchiveRestore(item);
                         else PrepareInstall(item.File, new DllPackage.Asset(item.Version, item.Hash, null, new FileInfo(item.Path).Length, item.Path), "Local backup");
@@ -462,7 +456,8 @@ namespace TldModManager
             }
             float center = popup.center.x;
 
-            if (Control(new Rect(center - 106, y + 5, 212, 36), "Uninstall Mod", RemoveColor, !Busy(row) && !staged.ContainsKey(row), trash: true))
+            if (Control(new Rect(center - 106, y + 5, 212, 36), "Uninstall Mod", RemoveColor, !Busy(row) && !staged.ContainsKey(row),
+                trash: true, destructive: true))
             {
                 try
                 {
@@ -501,7 +496,7 @@ namespace TldModManager
                 details.Add(new DialogRow(item.Name, IsEnabled(item) ? "Will be disabled" : "Already disabled",
                     IsEnabled(item) ? Pending : Muted, Divider: true));
             DrawDialog("Review Uninstallation", details,
-                new[] { new DialogNotice("A verified backup, settings and repository link are retained.", Green),
+                new[] { new DialogNotice("A verified backup, settings and repository link are retained.", Green, Shield: true),
                     new DialogNotice("Restart required to apply changes.", Pending) },
                 ref addScroll, "Confirm Uninstallation", true, () => ShowAdd(AddPage.Closed),
                 () =>
@@ -515,7 +510,7 @@ namespace TldModManager
                 });
         }
 
-        private static void DrawTrash(float x, float y)
+        private void DrawTrash(float x, float y)
         {
             Rounded(new Rect(x + 1, y + 3, 16, 1.5f), RemoveColor, radius: 0);
             Rounded(new Rect(x + 6, y, 6, 1.5f), RemoveColor, radius: 0);
