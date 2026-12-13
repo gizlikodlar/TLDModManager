@@ -36,6 +36,14 @@ namespace TldModManager
 
         internal readonly record struct CatalogReport(List<Entry> Entries, CatalogStatistics Statistics);
 
+        internal static List<Entry> GetFreshCatalogEntries()
+        {
+            lock (CatalogLock)
+                return lastCatalogAttempt is CatalogReport cached && !cached.Statistics.Stale &&
+                    DateTimeOffset.UtcNow < catalogExpires && ReferenceEquals(cached.Entries, lastGoodCatalog)
+                    ? cached.Entries : null;
+        }
+
         internal static async Task<CatalogReport> ReadCatalogReport(CancellationToken token)
         {
             token.ThrowIfCancellationRequested();

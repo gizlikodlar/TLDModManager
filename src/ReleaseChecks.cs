@@ -23,8 +23,9 @@ namespace TldModManager
             internal long? Revision { get; init; } = null;
             internal string InstalledDigest { get; init; } = null;
             internal object ObservedFile { get; init; } = null;
+            internal string CatalogVersion { get; init; } = null;
         }
-        internal readonly record struct Entry(string Repository, string File, string Name, string Version, string Game, string Loader, bool Eligible, bool Blocked, string Author, string[] Dependencies, bool SingleDll, string Status, string Tag = null, bool RequiresMultipleFiles = false, bool LatestAsset = false, string CatalogError = null, DateTime? Updated = null, string[] Categories = null);
+        internal readonly record struct Entry(string Repository, string File, string Name, string Version, string Game, string Loader, bool Eligible, bool Blocked, string Author, string[] Dependencies, bool SingleDll, string Status, string Tag = null, bool RequiresMultipleFiles = false, bool LatestAsset = false, string CatalogError = null, DateTime? Updated = null, string[] Categories = null, bool HasCatalogError = false, bool Beta = false);
         internal readonly record struct Report(Result[] Releases, List<Entry> Catalog, DllPackage.MetadataStatistics Metadata, CatalogStatistics CatalogHttp);
         internal readonly record struct SourceOptions(string Repository, string Asset, string TagPrefix, bool Prereleases, string AliasTag = null);
         private static readonly object RegistryLock = new();
@@ -80,8 +81,8 @@ namespace TldModManager
                     {
                         // Give catalog discovery a chance to enter the rate-limit queue.
                         while (started < known.Count && known[started].Repository == null)
-                            jobs.Add(Resolve(known[started++], entries, token));
-                        if (started < known.Count) jobs.Add(Resolve(known[started++], entries, token));
+                            jobs.Add(Resolve(known[started++], catalog, entries, token));
+                        if (started < known.Count) jobs.Add(Resolve(known[started++], catalog, entries, token));
                     }
                     var catalogEntries = await entries.ConfigureAwait(false);
                     var remaining = known.GetRange(started, known.Count - started);
@@ -96,7 +97,7 @@ namespace TldModManager
                     known.Sort((left, right) => history.Compare(left.Repository, right.Repository));
                 }
                 for (int i = started; i < known.Count && !token.IsCancellationRequested; i++)
-                    jobs.Add(Resolve(known[i], entries, token));
+                    jobs.Add(Resolve(known[i], catalog, entries, token));
                 completedJobs = Task.WhenAll(jobs);
                 var results = await completedJobs.ConfigureAwait(false);
                 var snapshot = await catalog.ConfigureAwait(false);
@@ -110,7 +111,11 @@ namespace TldModManager
                     if (completedJobs == null) await Task.WhenAll(jobs).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (token.IsCancellationRequested) { }
-                finally { SaveCheckHistory(history, stats); }
+                finally
+                {
+                    SaveCheckHistory(history, stats);
+                    await DllPackage.FlushSavedMetadata().ConfigureAwait(false);
+                }
             }
         }
 
@@ -267,7 +272,8 @@ namespace TldModManager
                             categories.Add(category.GetString().Trim());
                 var entry = new Entry(source, file, name, version, game, loader, eligible, blocked, author,
                     dependencyNames.ToArray(), single, catalogStatus, tag, multiple, latestAsset,
-                    Updated: CatalogFilters.ParseUpdated(Text(item, "Updated")), Categories: categories.ToArray());
+                    Updated: CatalogFilters.ParseUpdated(Text(item, "Updated")), Categories: categories.ToArray(),
+                    HasCatalogError: !string.IsNullOrWhiteSpace(Text(item, "Error")), Beta: beta);
                 string displayName = Text(item, "DisplayName");
                 if (!string.IsNullOrWhiteSpace(displayName) && !string.Equals(displayName, name, StringComparison.OrdinalIgnoreCase))
                     entries.Add(entry with { Name = displayName });
@@ -345,13 +351,76 @@ namespace TldModManager
             element.ValueKind == JsonValueKind.Object && element.TryGetProperty(property, out var field) &&
             field.ValueKind == JsonValueKind.String ? field.GetString() : null;
 
-        private static async Task<Result> Resolve(ScheduledRow scheduled, Task<List<Entry>> catalog, CancellationToken token)
+        private static async Task<Result> Resolve(ScheduledRow scheduled, Task<CatalogReport> snapshot, Task<List<Entry>> catalog, CancellationToken token)
         {
             var row = scheduled.Row;
             var observed = row.FileStamp;
-            var result = await ResolveSource(scheduled, catalog, token).ConfigureAwait(false);
+            Result result;
+            if (scheduled.Repository != null && !IsManagerRow(row) &&
+                CatalogVersionFor(row, Options(row, scheduled.Repository), await snapshot.ConfigureAwait(false)) is string version)
+                result = new Result(row, scheduled.Repository, "Community catalog", new List<DllPackage.Asset>())
+                    { CatalogVersion = version };
+            else
+                result = await ResolveSource(scheduled, catalog, token).ConfigureAwait(false);
             return result with { Revision = scheduled.Revision, ObservedFile = observed };
         }
+
+        internal static Entry ImportCatalogEntry(ModRow row, List<Entry> entries)
+        {
+            Entry match = default;
+            foreach (var entry in entries)
+            {
+                if (entry.Repository == null || entry.File == null || entry.RequiresMultipleFiles || entry.HasCatalogError ||
+                    entry.CatalogError != null || entry.Beta || entry.Tag == null ||
+                    ModVersion.Parse(entry.Tag) == null || ModVersion.Parse(entry.Tag) != ModVersion.Parse(entry.Version) ||
+                    !string.Equals(entry.Name?.Trim(), row.Name?.Trim(), StringComparison.OrdinalIgnoreCase) ||
+                    !string.Equals(entry.File, Path.GetFileNameWithoutExtension(row.File) + "-v" + entry.Version + ".zip",
+                        StringComparison.OrdinalIgnoreCase)) continue;
+                if (match.Repository != null && (match.Repository != entry.Repository || match.File != entry.File))
+                    return default;
+                match = entry;
+            }
+            return match;
+        }
+        internal static string CatalogVersionFor(ModRow row, SourceOptions options, CatalogReport catalog)
+        {
+            if (catalog.Statistics.Stale || options.Repository == null || options.Prereleases ||
+                !string.IsNullOrEmpty(options.TagPrefix) || options.AliasTag != null)
+                return null;
+
+            if (options.Asset?.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) == true)
+            {
+                var entry = ImportCatalogEntry(row, catalog.Entries);
+                if (!string.Equals(entry.Repository, options.Repository, StringComparison.OrdinalIgnoreCase)) return null;
+                var owned = DllPackage.OwnedArchive(row);
+                return owned?.ArchiveHash != null && owned.Version == row.Version &&
+                    string.Equals(options.Asset, entry.File.Replace(entry.Version, owned.Version, StringComparison.Ordinal),
+                        StringComparison.OrdinalIgnoreCase) ? entry.Version : null;
+            }
+            if (!string.Equals(options.Asset, row.File, StringComparison.OrdinalIgnoreCase)) return null;
+            string version = null;
+            foreach (var entry in catalog.Entries)
+            {
+                if (!string.Equals(entry.Repository, options.Repository, StringComparison.OrdinalIgnoreCase) ||
+                    !string.Equals(entry.File, row.File, StringComparison.OrdinalIgnoreCase) ||
+                    !string.Equals(entry.Name?.Trim(), row.Name?.Trim(), StringComparison.OrdinalIgnoreCase))
+                    continue;
+                var parsed = ModVersion.Parse(entry.Version);
+                if ((!entry.SingleDll && !entry.LatestAsset && !DllPackage.IsLatestAlias(entry.Tag)) ||
+                    entry.RequiresMultipleFiles || entry.HasCatalogError || entry.CatalogError != null || entry.Beta ||
+                    parsed == null || parsed.IsPrerelease ||
+                    (entry.Tag != null && !DllPackage.IsLatestAlias(entry.Tag) && ModVersion.Parse(entry.Tag) != parsed) ||
+                    (version != null && ModVersion.Parse(version) != parsed))
+                    return null;
+                version = entry.Version;
+            }
+            return version;
+        }
+
+        internal static Task<Result> VerifyOnDemand(ModRow row, string repository, List<Entry> catalog,
+            long revision, CancellationToken token) =>
+            ResolveSource(new ScheduledRow(row, repository, "Saved GitHub connection", revision),
+                Task.FromResult(catalog), token);
 
         private static async Task<Result> ResolveSource(ScheduledRow scheduled, Task<List<Entry>> catalog, CancellationToken token)
         {
@@ -451,7 +520,9 @@ namespace TldModManager
                     entry.File.Equals(row.File, StringComparison.OrdinalIgnoreCase) && ModVersion.Parse(entry.Version) == ModVersion.Parse(asset.Version) &&
                     TestedHere(entry));
                 bool blocked = entries.Exists(entry => entry.Blocked && string.Equals(entry.Repository, repo, StringComparison.OrdinalIgnoreCase) &&
-                    entry.File.Equals(row.File, StringComparison.OrdinalIgnoreCase) && ModVersion.Parse(entry.Version) == ModVersion.Parse(asset.Version));
+                    (entry.File.Equals(row.File, StringComparison.OrdinalIgnoreCase) || (package != null &&
+                    string.Equals(entry.File, options.Asset.Replace(package.Version, asset.Version, StringComparison.Ordinal), StringComparison.OrdinalIgnoreCase))) &&
+                    ModVersion.Parse(entry.Version) == ModVersion.Parse(asset.Version));
                 assets[i] = asset with { CatalogCompatible = compatible && !blocked, CatalogBlocked = blocked,
                     MatchesInstalled = ModVersion.Parse(asset.Version) == ModVersion.Parse(row.Version) && asset.Digest == verifiedHash };
             }
@@ -823,7 +894,7 @@ namespace TldModManager
             return registry;
         }
 
-        private static long SourceRevision(ModRow row)
+        internal static long SourceRevision(ModRow row)
         {
             lock (RegistryLock)
             {

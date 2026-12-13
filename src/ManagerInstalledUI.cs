@@ -268,6 +268,8 @@ namespace TldModManager
             var row = item.Row;
             releases.TryGetValue(row, out var release);
             var (status, color) = ReleaseTone(release?.Status ?? ReleaseStatus.Unknown);
+            if (sources.TryGetValue(row, out var versionSource) && versionSource.CatalogVersion != null)
+                status = release?.Status == ReleaseStatus.Available ? "Update Available" : "Catalog checked";
             if (release == null && checkedWithoutSource.Contains(row)) status = "No verified source";
             if (release == null && sources.TryGetValue(row, out var source) && source.Repository != null) status = "GitHub connected";
             if (sourceErrors.ContainsKey(row)) { status = "Check unavailable"; color = ErrorColor; }
@@ -360,7 +362,7 @@ namespace TldModManager
                 $"{previews} {(previews == 1 ? "change" : "changes")} pending restart", 18, previews == 0 ? Muted : Pending);
             if (ActionPill(new Rect(right - 316, top + 65, 143, 39), "Update All", HasUpdate())) UpdateAll();
             if (ActionPill(new Rect(right - 163, top + 65, 163, 39), "Restart Game",
-                previews > 0 && activeTransfer == null && queuedTransfers.Count == 0)) RestartGame();
+                activeTransfer == null && queuedTransfers.Count == 0)) RestartGame();
         }
     }
 }

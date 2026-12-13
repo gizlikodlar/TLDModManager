@@ -134,7 +134,7 @@ namespace TldModManager
                 details.Add(new DialogRow(item.Row.Name, Heading: true));
                 details.Add(new DialogRow("Installed version", item.Row.Version));
                 details.Add(new DialogRow("Target version", item.Asset.Version, Green));
-                details.Add(new DialogRow("Source", item.Asset.Url == null ? "Local backup" : "GitHub"));
+                details.Add(new DialogRow("Source", IsCatalogCandidate(item.Asset) ? "Community catalog (GitHub release)" : item.Asset.Url == null ? "Local backup" : "GitHub"));
                 details.Add(new DialogRow("Compatibility", item.Asset.CatalogCompatible ? "Working" : "Unconfirmed",
                     item.Asset.CatalogCompatible ? Green : Pending));
                 if (!item.Asset.CatalogCompatible) notices.Add(new DialogNotice("Compatibility unconfirmed.", Pending));
@@ -155,6 +155,9 @@ namespace TldModManager
             else
             {
                 action = activationConfirm == "Disable All" ? "Confirm Disable" : "Confirm Enable";
+                details.Add(new DialogRow("Affected mods", proposal.Changes.Count.ToString()));
+                if (action == "Confirm Disable")
+                    notices.Add(new DialogNotice("Disabled files move to a separate folder and can be re-enabled.", Pending));
                 foreach (string change in proposal.Changes) details.Add(new DialogRow(change, Divider: true));
             }
             notices.Add(new DialogNotice("Restart required to apply changes.", Pending));
@@ -189,8 +192,7 @@ namespace TldModManager
             }
             catch (Exception error)
             {
-                LoggerInstance.Error("Dependency changes were not scheduled: " + error.Message);
-                return new Dictionary<ModRow, bool>();
+                throw new IOException("Dependency changes could not be prepared: " + error.Message, error);
             }
         }
     }

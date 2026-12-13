@@ -57,8 +57,12 @@ namespace TldModManager
                 {
                     if (targets.TryGetValue(row, out bool previous) && previous != entry.Value)
                         throw new IOException($"Conflicting pending changes for {row.Name}. Cancel the linked change first.");
-                    if (pendingRemoval(row) && (entry.Value || active(row)))
-                        throw new IOException($"{row.Name} is pending uninstall.");
+                    if (pendingRemoval(row))
+                    {
+                        if (entry.Value) throw new IOException($"{row.Name} is pending uninstall.");
+                        // Uninstall already takes this file out of service. Keep traversing dependents.
+                        continue;
+                    }
                     if (entry.Value && missing[row].Count > 0)
                         throw new IOException($"{row.Name} needs: {string.Join(", ", missing[row])}.");
                     if (entry.Value && row.State == ModState.FailedToLoad)

@@ -38,7 +38,7 @@ namespace TldModManager
     public sealed partial class ManagerMod
     {
         private enum GlobalPage { Closed, Settings, News }
-        private enum SettingsSection { UpdateChecks, ColorTheme }
+        private enum SettingsSection { UpdateChecks, GitHubQuota, ColorTheme }
         private GlobalPage globalPage;
         private SettingsSection settingsSection;
         private Texture2D treeIcon, newsIcon, categoryChevron;
@@ -143,10 +143,12 @@ namespace TldModManager
             float footerTop = popup.yMax - footerHeight;
             float height = footerTop - top - 12;
             SettingsSectionButton(new Rect(x, top, sidebarWidth, 40), "Update Checks", SettingsSection.UpdateChecks);
-            SettingsSectionButton(new Rect(x, top + 48, sidebarWidth, 40), "Color Theme", SettingsSection.ColorTheme);
+            SettingsSectionButton(new Rect(x, top + 48, sidebarWidth, 40), "GitHub API Quota", SettingsSection.GitHubQuota);
+            SettingsSectionButton(new Rect(x, top + 96, sidebarWidth, 40), "Color Theme", SettingsSection.ColorTheme);
             Rounded(new Rect(x + sidebarWidth + gap / 2, top, 1, height), Border, radius: 0);
             var view = new Rect(x + sidebarWidth + gap, top, width - sidebarWidth - gap, height);
             if (settingsSection == SettingsSection.UpdateChecks) DrawUpdateSettings(view);
+            else if (settingsSection == SettingsSection.GitHubQuota) DrawGitHubQuota(view);
             else DrawThemeSettings(view);
 
             Rule(x, footerTop, width);
@@ -208,7 +210,7 @@ namespace TldModManager
             float disabledHeight = NoteHeight(disabledHelp, toggleTextWidth);
 
             globalScroll = GUI.BeginScrollView(view, globalScroll,
-                new Rect(0, 0, width, disabledNote + disabledHeight + 16));
+                new Rect(0, 0, width, disabledNote + disabledHeight + 12));
             try
             {
                 Text(new Rect(0, 0, width, 38), "Update Checks", 29, Ink, true);
@@ -238,6 +240,27 @@ namespace TldModManager
                 Note(new Rect(0, disabledNote, toggleTextWidth, disabledHeight), disabledHelp, Muted);
             }
             finally { GUI.EndScrollView(); }
+        }
+
+        private void DrawGitHubQuota(Rect view)
+        {
+            float x = view.x, y = view.y, width = view.width - 22;
+            Text(new Rect(x, y, width, 38), "GitHub API Quota", 29, Ink, true);
+            Rule(x, y + 46, width);
+            var quota = DllPackage.QuotaSnapshot();
+            QuotaRow(61, "Remaining Requests", quota.Remaining?.ToString() ?? "Unknown", Ink);
+            QuotaRow(101, "Request Limit", quota.Limit?.ToString() ?? "Unknown", Ink);
+            QuotaRow(141, "Rate Limit Reset", quota.Reset?.ToLocalTime().ToString("g") ?? "Unknown", Ink);
+            QuotaRow(181, "Cooldown", quota.WaitUntil is DateTimeOffset until
+                ? $"Waiting until {until.ToLocalTime():g}" : "No active cooldown", quota.WaitUntil.HasValue ? Pending : Ink);
+
+            void QuotaRow(float offset, string label, string value, Color color)
+            {
+                Text(new Rect(x, y + offset, width * .46f, 34), label, 18, Muted);
+                Text(new Rect(x + width * .47f, y + offset, width * .53f, 34), value, 18, color,
+                    alignment: TextAnchor.MiddleRight);
+                Rule(x, y + offset + 36, width);
+            }
         }
 
         private bool SettingsToggle(float y, float width, float height, string title, bool enabled, GUIStyle heading)

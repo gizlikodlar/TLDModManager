@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.2.1
+
+- Read eligible update versions from the community catalog. Use GitHub for independent release streams, fallback checks and publisher asset verification before downloading.
+- Persist successful GitHub release metadata across restarts, reduce duplicate requests and keep verified results visible during cooldown. View remaining requests, quota and reset time in Global Settings.
+- Journal and verify file operations and backups with SHA-256. Preserve sources and recovery data when an operation is interrupted. Support Complete and Rollback for supported mixed DLL, managed ZIP and dependency transactions.
+- Separate the Steam relaunch from the file helper. Wait for the previous Steam session to clear and record the new game process. Avoid manually launching from Steam while the helper is applying changes.
+- Import eligible manually installed ZIP packages after comparing their files with the publisher archive. Keep early-load plugins and ambiguous manual packages protected.
+- Improve catalog loading, package validation messages and dialog layout. Show verified backups with nonstandard version labels.
+
 ## v1.2.0
 
 - Move inventory and release checks off the UI thread and apply results in batches. Reuse catalog data, release metadata, registry reads and unchanged DLL fingerprints.

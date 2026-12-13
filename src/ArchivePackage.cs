@@ -11,6 +11,7 @@ namespace TldModManager
 {
     internal static partial class DllPackage
     {
+        private static IOException UnsupportedPackage(string reason) => new IOException("Manual package structure: " + reason);
         internal readonly record struct ArchiveFile(string Relative, string Staged, string Hash);
         internal sealed class ArchiveLayout
         {
@@ -57,20 +58,20 @@ namespace TldModManager
                     string packageFolder = parts.Length == 1 ? "" : parts[0];
                     folder ??= packageFolder;
                     if (folder != packageFolder)
-                        throw new IOException("The archive must use one top-level package folder.");
+                        throw UnsupportedPackage("The archive must use one top-level package folder.");
                     string relative = folder.Length == 0 ? name : name.Substring(folder.Length + 1);
                     string extension = Path.GetExtension(relative).ToLowerInvariant();
                     if (extension == ".dll")
                     {
                         if (main != null || relative.Contains('/'))
-                            throw new IOException("The archive must contain one mod DLL next to its manifest.");
+                            throw UnsupportedPackage("The archive must contain one mod DLL next to its manifest.");
                         main = relative;
                         if (replacing == null) InstallTarget(main);
                         else if (!string.Equals(main, replacing.Main, StringComparison.OrdinalIgnoreCase))
                             throw new IOException(WrongMod);
                     }
                     else if (extension is not (".json" or ".txt" or ".md" or ".png" or ".jpg" or ".jpeg" or ".bundle" or ".unity3d" or ".modcomponent"))
-                        throw new IOException("Unsupported archive file: " + relative);
+                        throw UnsupportedPackage("Unsupported archive file: " + relative);
                     string staged = archive + "." + files.Count + ".stage";
                     files.Add(new ArchiveFile(relative, staged, null));
                     using (var input = entry.Open())
@@ -95,10 +96,10 @@ namespace TldModManager
                         manifest = json.RootElement.ValueKind == JsonValueKind.Object;
                     }
                 }
-                if (mainPath == null) throw new IOException("The archive contains no mod DLL.");
+                if (mainPath == null) throw UnsupportedPackage("The archive contains no mod DLL.");
                 if (folder.Length == 0 && files.Count == 1 && replacing == null) return (main, mainPath, null);
                 if (folder.Length == 0 || !manifest)
-                    throw new IOException("Multi-file archives need a single named folder with a MelonLoader manifest.json.");
+                    throw UnsupportedPackage("Multi-file archives need a single named folder with a MelonLoader manifest.json.");
                 string target = Path.Combine(MelonEnvironment.ModsDirectory, folder);
                 if (replacing != null && folder != replacing.Folder)
                     throw new IOException("The replacement archive changes the package folder.");

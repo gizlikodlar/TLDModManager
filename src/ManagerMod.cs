@@ -8,10 +8,10 @@ using MelonLoader;
 using UnityEngine;
 
 [assembly: MelonPriority(-100)]
-[assembly: AssemblyVersion("1.2.0.0")]
-[assembly: AssemblyFileVersion("1.2.0.0")]
-[assembly: AssemblyInformationalVersion("1.2.0")]
-[assembly: MelonInfo(typeof(TldModManager.ManagerMod), "TLD Mod Manager", "1.2.0", "gizlikodlar")]
+[assembly: AssemblyVersion("1.2.1.0")]
+[assembly: AssemblyFileVersion("1.2.1.0")]
+[assembly: AssemblyInformationalVersion("1.2.1")]
+[assembly: MelonInfo(typeof(TldModManager.ManagerMod), "TLD Mod Manager", "1.2.1", "gizlikodlar")]
 [assembly: MelonGame("Hinterland", "TheLongDark")]
 
 namespace TldModManager
@@ -27,6 +27,10 @@ namespace TldModManager
         private bool CheckingForUpdates => releaseCheck != null || pendingCheckReason != null;
         private bool hasVerifiedUpdateSnapshot;
         private bool visible;
+        private Il2CppSystem.Func<bool> quitGuard;
+        private bool quitGuardAttempted;
+        private bool quitBlocked;
+        private Vector2 quitScroll;
         private bool open;
         private float progress;
 
@@ -47,6 +51,7 @@ namespace TldModManager
         private Font semiboldFont;
         private readonly Dictionary<(int, bool, TextAnchor), GUIStyle> labels = new();
         private readonly List<UICamera> suspendedCameras = new();
+        private readonly List<UICamera> suspendedKeyboards = new();
         private readonly List<(Rect Bounds, Action Draw)> overlayLayers = new();
         private GUIStyle tooltipStyle;
         private GUIContent tooltipMeasure;
@@ -84,6 +89,71 @@ namespace TldModManager
 
         private bool reportedMenuFailure;
         private bool overlayFailed;
+
+        private void RegisterQuitGuard()
+        {
+            if (quitGuardAttempted) return;
+            quitGuardAttempted = true;
+            try
+            {
+                quitGuard = (System.Func<bool>)AllowQuit;
+                Application.wantsToQuit += quitGuard;
+            }
+            catch (Exception error)
+            {
+                quitGuard = null;
+                LoggerInstance.Warning("Quit guard could not be registered: " + error.Message);
+            }
+        }
+
+        private bool AllowQuit()
+        {
+            if (activeTransfer == null && queuedTransfers.Count == 0 && !addBusy && !picking) return true;
+            quitBlocked = true;
+            restartRequested = false;
+            if (visible) SetOpen(true);
+            LoggerInstance.Msg("Quit paused while a mod operation is being prepared.");
+            return false;
+        }
+
+        private void DrawQuitBlocked()
+        {
+            bool ready = activeTransfer == null && queuedTransfers.Count == 0 && !addBusy && !picking;
+            var rows = new List<DialogRow>
+            {
+                new(ready ? "Preparation has finished. You can now quit." :
+                    "A mod operation is still being prepared. Wait for it to finish before quitting.")
+            };
+            DrawDialog("Mod operations in progress", rows, Array.Empty<DialogNotice>(), ref quitScroll,
+                ready ? "Quit Game" : "", false, () => quitBlocked = false,
+                () => { quitBlocked = false; Application.Quit(); }, cancelLabel: "Return to game");
+        }
+        private static ManagerMod escapeOwner;
+        private bool escapeHookAttempted;
+
+        private void EnsureEscapeCapture()
+        {
+            if (escapeHookAttempted) return;
+            escapeHookAttempted = true;
+            try
+            {
+                var target = HarmonyLib.AccessTools.Method(typeof(InputManager), "GetEscapePressed");
+                HarmonyInstance.Patch(target, prefix: new HarmonyLib.HarmonyMethod(
+                    typeof(ManagerMod), nameof(SuppressGameEscape)));
+                escapeOwner = this;
+            }
+            catch (Exception error)
+            {
+                LoggerInstance.Warning("Game Escape capture unavailable: " + error.Message);
+            }
+        }
+
+        private static bool SuppressGameEscape(ref bool __result)
+        {
+            if (escapeOwner == null || !escapeOwner.visible || !escapeOwner.open) return true;
+            __result = false;
+            return false;
+        }
         private bool MainMenuAvailable()
         {
             try
@@ -130,22 +200,11 @@ namespace TldModManager
             UpdateAutomaticRefresh();
             CompleteOperations();
             if (!visible) return;
+            RegisterQuitGuard();
+            EnsureEscapeCapture();
+            CheckInterruptedTransactions();
             CompleteReleaseCheck();
 
-            if (open && Input.GetKeyDown(KeyCode.Escape))
-            {
-                if (globalPage != GlobalPage.Closed) CloseGlobalPage();
-                else if (installedMenu != InstalledMenu.Closed) installedMenu = InstalledMenu.Closed;
-                else if (repositoryField == InstalledSearchField) repositoryField = 0;
-                else if (installErrorMessage != null) ClearInstallError();
-                else if (failedDetails != null) failedDetails = null;
-                else if (disconnectReview != null) disconnectReview = null;
-                else if ((updateReview.Count > 0 || transferReview != null)) ClearUpdateReview();
-                else if (activationProposal != null) activationProposal = null;
-                else if (addPage != AddPage.Closed) ShowAdd(AddPage.Closed);
-                else if (history != null) history = null;
-                else SetOpen(false);
-            }
             progress = Mathf.MoveTowards(progress, open ? 1 : 0, Time.unscaledDeltaTime / .23f);
             var mouse = Input.mousePosition;
             var pointer = new Vector2(mouse.x, Screen.height - mouse.y);
@@ -251,15 +310,32 @@ namespace TldModManager
                 foreach (var camera in suspendedCameras)
                     if (camera) camera.useMouse = true;
                 suspendedCameras.Clear();
+                RestoreGameKeyboard();
                 return;
             }
-            if (suspendedCameras.Count > 0) return;
+            if (!open) RestoreGameKeyboard();
+            if (suspendedCameras.Count > 0 && (!open || suspendedKeyboards.Count > 0)) return;
             foreach (var camera in UnityEngine.Object.FindObjectsByType<UICamera>(FindObjectsSortMode.None))
             {
-                if (!camera || !camera.useMouse) continue;
-                suspendedCameras.Add(camera);
-                camera.useMouse = false;
+                if (!camera) continue;
+                if (camera.useMouse)
+                {
+                    suspendedCameras.Add(camera);
+                    camera.useMouse = false;
+                }
+                if (open && camera.useKeyboard)
+                {
+                    suspendedKeyboards.Add(camera);
+                    camera.useKeyboard = false;
+                }
             }
+        }
+
+        private void RestoreGameKeyboard()
+        {
+            foreach (var camera in suspendedKeyboards)
+                if (camera) camera.useKeyboard = true;
+            suspendedKeyboards.Clear();
         }
 
         private Rect RevealedPanel()
@@ -282,7 +358,10 @@ namespace TldModManager
 
         public override void OnDeinitializeMelon()
         {
+            try { if (quitGuard != null) Application.wantsToQuit -= quitGuard; }
+            catch (Exception error) { LoggerInstance.Warning("Quit guard cleanup: " + error.Message); }
             ApplyOnExit();
+            if (ReferenceEquals(escapeOwner, this)) escapeOwner = null;
             shutdown.Cancel();
             releaseCancellation?.Dispose();
             shutdown.Dispose();
@@ -320,6 +399,12 @@ namespace TldModManager
             if (!visible || Scale <= 0) return;
             try
             {
+                var input = Event.current;
+                if (open && input.type == EventType.KeyDown && input.keyCode == KeyCode.Escape)
+                {
+                    input.Use();
+                    CloseTopOverlay();
+                }
                 DrawOverlay();
             }
             catch (Exception error) when (error.GetType().FullName != "UnityEngine.ExitGUIException" &&
@@ -329,6 +414,27 @@ namespace TldModManager
                 visible = false;
                 LoggerInstance.Error("Mod Manager overlay disabled for this session: " + error);
             }
+        }
+
+        private void CloseTopOverlay()
+        {
+            if (quitBlocked) quitBlocked = false;
+            else if (recoveryPlan != null) recoveryPlan = null;
+            else if (globalPage != GlobalPage.Closed) CloseGlobalPage();
+            else if (installErrorMessage != null) ClearInstallError();
+            else if (failedDetails != null) failedDetails = null;
+            else if (repositoryReview.HasValue) repositoryReview = null;
+            else if (disconnectReview != null) disconnectReview = null;
+            else if (updateReview.Count > 0 || transferReview != null) ClearUpdateReview();
+            else if (activationProposal != null) activationProposal = null;
+            else if (catalogInstallChoices != null) CloseCatalogChoices();
+            else if (browseMenu >= 0) browseMenu = -1;
+            else if (addPage == AddPage.Review) ShowAdd(reviewReturn);
+            else if (addPage is AddPage.Catalog or AddPage.GitHub or AddPage.Removed) ShowAdd(AddPage.Menu);
+            else if (addPage != AddPage.Closed) ShowAdd(AddPage.Closed);
+            else if (history != null) history = null;
+            else if (installedMenu != InstalledMenu.Closed) installedMenu = InstalledMenu.Closed;
+            else SetOpen(false);
         }
 
         private void DrawOverlay()
@@ -468,10 +574,13 @@ namespace TldModManager
             if (disconnectReview != null) layers.Add((default, DrawDisconnectReview));
             if (repositoryReview.HasValue) layers.Add((default, DrawRepositoryReview));
             if (failedDetails != null) layers.Add((default, DrawFailedDetails));
+            if (catalogInstallChoices != null) layers.Add((default, DrawCatalogChoices));
             if (installErrorMessage != null)
                 layers.Add((default, () => DrawErrorDialog("Installation blocked", installErrorName, installErrorMessage,
-                    ref errorDialogScroll, ClearInstallError)));
+                    ref errorDialogScroll, ClearInstallError, installErrorEntry, selectedAsset: installErrorAsset, cause: installErrorCause)));
             if (globalPage != GlobalPage.Closed) layers.Add((default, DrawGlobalPage));
+            if (recoveryPlan != null) layers.Add((default, DrawRecoveryNotice));
+            if (quitBlocked) layers.Add((default, DrawQuitBlocked));
 
             DrawLayer(layers.Count > 0, () =>
             {
@@ -514,8 +623,13 @@ namespace TldModManager
         private void DrawFailedDetails()
         {
             if (!transfers.TryGetValue(failedDetails, out var failure)) { failedDetails = null; return; }
-            DrawErrorDialog("Transfer failed", failedDetails.Name, failure.Error ?? "Transfer failed.",
-                ref failedScroll, () => failedDetails = null);
+            var row = failedDetails;
+            DllPackage.Asset? asset = attempts.TryGetValue(row, out var attempted) ? attempted : null;
+            var entry = ReleaseChecks.FindCatalogEntry(compatibilityEntries, row, ReleaseChecks.Options(row).Repository);
+            DrawErrorDialog("Transfer failed", row.Name, failure.Error ?? "Transfer failed.",
+                ref failedScroll, () => failedDetails = null, catalogEntry: entry.Name == null ? null : entry,
+                installed: row, selectedAsset: asset, cause: failure.Cause,
+                retryTransfer: asset.HasValue ? () => RetryTransfer(row) : null);
         }
 
         private static Rect Logical(Rect rect) => new(rect.x / Scale, rect.y / Scale, rect.width / Scale, rect.height / Scale);
@@ -602,14 +716,16 @@ namespace TldModManager
             internal readonly long? Total;
             internal readonly string Error;
             internal readonly bool CountFailure;
+            internal readonly Exception Cause;
 
-            internal TransferView(TransferPhase phase, long received, long? total, string error, bool countFailure = false)
+            internal TransferView(TransferPhase phase, long received, long? total, string error, bool countFailure = false, Exception cause = null)
             {
                 Phase = phase;
                 Received = received;
                 Total = total;
                 Error = error;
                 CountFailure = countFailure;
+                Cause = cause;
             }
         }
 
@@ -696,7 +812,7 @@ namespace TldModManager
                 if (DrawPendingAction(area, VisualEnabled(row) ? "Enable" : "Disable"))
                     CancelActivation(row);
             }
-            else if (release?.Status == ReleaseStatus.Available && CanDownload(row, Latest(row)))
+            else if (release?.Status == ReleaseStatus.Available && CanUpdateAll(row))
             {
                 DrawInlineStatus(ref area, "Update Available", UpdateBlue, 118);
                 if (Control(TakeInlineSpace(ref area, 108), "Update", UpdateBlue, CanManage(row) && MainControlsEnabled,
@@ -744,6 +860,7 @@ namespace TldModManager
             connectionRow = null;
             confirmRemoval = null;
             LoadHistory(row);
+            LoadCatalogReleaseHistory(row);
             historyAnchor = anchor;
             historyScroll = Vector2.zero;
             versionScroll = Vector2.zero;
@@ -939,7 +1056,7 @@ namespace TldModManager
             }
 
             string help = preview ? "Cancel the queued switch change" : "Apply when the game closes";
-            if (!CanMoveActivation(row)) { GUI.Label(track, new GUIContent("", "Package management is unavailable for this mod")); return; }
+            if (!CanMoveActivation(row)) { GUI.Label(track, new GUIContent("", row.Path != null && string.Equals(System.IO.Path.GetDirectoryName(row.Path), MelonLoader.Utils.MelonEnvironment.PluginsDirectory, StringComparison.OrdinalIgnoreCase) ? "Early-load plugins are managed outside Mod Manager" : "Package management is unavailable for this mod")); return; }
             if (MainControlsEnabled && Click(track, help))
             {
                 if (preview) CancelActivation(row);
@@ -991,13 +1108,15 @@ namespace TldModManager
         private void Rule(float x, float y, float width) =>
             GUI.DrawTexture(new Rect(x, y, width, 1.5f), Texture2D.whiteTexture, ScaleMode.StretchToFill, true, 0, Border, 0, 0);
 
-        private static void Rounded(Rect rect, Color color, Color? border = null, float radius = 8)
+        private static void Rounded(Rect rect, Color color, Color? border = null, float radius = 8, float? borderWidth = null)
         {
             var texture = Texture2D.whiteTexture;
             if (border.HasValue)
             {
                 GUI.DrawTexture(rect, texture, ScaleMode.StretchToFill, true, 0, border.Value, 0, radius);
-                rect = new Rect(rect.x + 1, rect.y + 1, rect.width - 2, rect.height - 2);
+                float inset = borderWidth ?? 1;
+                rect = Rect.MinMaxRect(rect.xMin + inset, rect.yMin + inset, rect.xMax - inset, rect.yMax - inset);
+                if (borderWidth.HasValue) radius = Mathf.Max(0, radius - inset);
             }
             GUI.DrawTexture(rect, texture, ScaleMode.StretchToFill, true, 0, color, 0, radius);
         }

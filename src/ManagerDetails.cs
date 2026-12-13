@@ -53,6 +53,10 @@ namespace TldModManager
             var update = latestVersion == null || installed == null ? ("Unknown", Muted) :
                 latestVersion > installed ? ReleaseTone(ReleaseStatus.Available) :
                 latestVersion == installed ? ReleaseTone(ReleaseStatus.Current) : ("Installed version is newer", Muted);
+            if (source.CatalogVersion != null && ModVersion.Parse(source.CatalogVersion) > installed)
+                update = ReleaseTone(ReleaseStatus.Available);
+            else if (source.CatalogVersion != null && latestVersion == null)
+                update = ("Catalog checked", Muted);
             Text(new Rect(6, y, width * .58f, 28), update.Item1, 20, update.Item2);
             bool enabled = IsEnabled(row);
             Text(new Rect(width * .60f, y, width * .40f - 24, 28), enabled ? "Enabled" : "Disabled",
@@ -64,7 +68,9 @@ namespace TldModManager
             else if (IsPendingPreview(row) || QueuedDependencyEnable(row) || QueuedRemovalDisable(row))
                 Value("Operation", PendingLabel(!QueuedRemovalDisable(row) && (PlannedEnabled(row) || QueuedDependencyEnable(row)) ? "Enable" : "Disable"), Pending);
             Value("Installed version", row.Version);
-            if (latest != row.Version && latest != null) Value("Latest version", latest);
+            if (source.CatalogVersion != null) Value("Catalog version", source.CatalogVersion);
+            if (latest != null && (latest != row.Version || source.CatalogVersion != null))
+                Value("GitHub verified version", latest);
 
             Section("Compatibility");
             Value("Current Game Version", ReleaseChecks.GameVersion);
@@ -116,6 +122,20 @@ namespace TldModManager
                 Value("Pre-releases", settings.Prereleases ? "Yes" : "No");
             }
             if (CanManage(row)) y += DrawConnection(row, 6, y + 4, width - 30);
+            if (!CanManage(row) && DllPackage.ImportFolder(row) != null &&
+                ReleaseChecks.ImportCatalogEntry(row, compatibilityEntries).Repository != null)
+            {
+                if (Control(new Rect(6, y + 4, width - 30, 36), "Import into Mod Manager", Green,
+                    importingPackage == null && !ReleaseChecks.IsDisconnected(row), size: 17))
+                    ImportManualPackage(row);
+                y += 43;
+                if (importingPackage == row || importMessages.TryGetValue(row, out _))
+                {
+                    DrawMessage(new Rect(6, y, width - 30, 46), importingPackage == row
+                        ? "Verifying the installed files against the publisher archive..." : importMessages[row], Pending);
+                    y += 48;
+                }
+            }
             Section("Dependencies");
             dependencyGraph ??= DllPackage.ReadDependencies(rows);
             DetailsList(null, dependencyGraph.Dependencies(row), dependencyGraph.Missing(row));

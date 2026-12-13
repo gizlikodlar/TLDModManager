@@ -50,7 +50,7 @@ namespace TldModManager
                 if (Path.GetExtension(path).Equals(".zip", StringComparison.OrdinalIgnoreCase))
                     return await StageZipInstall(DllPackage.LocalArchive(path), "Local file", inventory, token, planning: false);
                 return await StageInstall(Path.GetFileName(path), DllPackage.ManualAsset(path), "Local file", inventory, token);
-            }, AcceptDraft, DiscardInstall);
+            }, AcceptDraft, DiscardInstall, error => ShowInstallFailure("Install from File", error));
         }
 
         private void FindInstallAssets()
@@ -82,26 +82,42 @@ namespace TldModManager
 
         private void LoadCatalog()
         {
-            if (catalog == null && compatibilityEntries.Exists(entry => entry.CatalogError == null))
+            if (catalogLoading) return;
+            var cached = ReleaseChecks.GetFreshCatalogEntries();
+            if (cached != null)
+            {
+                if (!HasBrowseCatalog || !ReferenceEquals(cached, compatibilityEntries)) SetBrowseCatalog(cached);
+                compatibilityEntries = cached;
+                return;
+            }
+            if (!HasBrowseCatalog && compatibilityEntries.Exists(entry => entry.CatalogError == null))
                 SetBrowseCatalog(compatibilityEntries);
-            addMessage = "";
-            AddWork(ReleaseChecks.ReadCatalogReport, report =>
+
+            catalogLoading = true;
+            var token = shutdown.Token;
+            _ = Task.Run(async () =>
             {
-                LogCatalogStatistics(report.Statistics);
-                var result = report.Entries;
-                SetBrowseCatalog(result);
-                if (result.Exists(entry => entry.CatalogError == null)) compatibilityEntries = result;
-                if (result.Count == 0) addMessage = "No catalog entries could be loaded.";
-            }, onFailure: error =>
-            {
-                string message = FriendlyError(error);
-                if (catalog != null && catalog.Exists(entry => entry.CatalogError == null)) return;
-                catalog = new List<ReleaseChecks.Entry>
+                try
                 {
-                    new(null, "", "Community catalog unavailable", "", "", "", false, false, "", Array.Empty<string>(),
-                        false, "Unknown", CatalogError: message)
-                };
-                addMessage = message;
+                    var report = await ReleaseChecks.ReadCatalogReport(token);
+                    operationEvents.Enqueue(() =>
+                    {
+                        catalogLoading = false;
+                        LogCatalogStatistics(report.Statistics);
+                        if (!HasBrowseCatalog || !ReferenceEquals(compatibilityEntries, report.Entries))
+                            SetBrowseCatalog(report.Entries);
+                        if (report.Entries.Exists(entry => entry.CatalogError == null))
+                            compatibilityEntries = report.Entries;
+                    });
+                }
+                catch (Exception error)
+                {
+                    operationEvents.Enqueue(() =>
+                    {
+                        catalogLoading = false;
+                        LoggerInstance.Warning("Community catalog: " + error.Message);
+                    });
+                }
             });
         }
 
@@ -135,20 +151,154 @@ namespace TldModManager
             var inventory = new List<ModRow>(rows);
             var entries = new List<ReleaseChecks.Entry>(compatibilityEntries);
             var planned = rows.FindAll(row => !PlannedEnabled(row) || removals.Contains(row));
-            AddWork(token => PlanCatalogInstall(entry, inventory, entries, planned, token), AcceptInstallPlan, DiscardInstallPlan,
+            AddWork(token => FindCatalogInstallPlans(entry, inventory, entries, planned, token), options =>
+                {
+                    catalogInstallChoices = options.Choices;
+                    catalogInstallNotice = options.Notice;
+                    if (catalogInstallChoices.Count == 1 && options.Notice == null)
+                        SelectCatalogInstall(catalogInstallChoices[0].Plan);
+                }, options => DiscardCatalogChoices(options.Choices),
                 error =>
                 {
-                    installErrorName = entry.Name;
-                    installErrorMessage = FriendlyError(error);
-                    countInstallFailure = error is not CatalogAssetUnavailable && CountsAsOperationFailure(error);
-                    errorDialogScroll = UnityEngine.Vector2.zero;
-                    addMessage = "";
+                    ShowInstallFailure(entry.Name, error, entry, retry: () => PrepareCatalogInstall(entry));
                     if (error is CatalogAssetUnavailable)
                     {
                         unavailableCatalog[CatalogKey(entry)] = FriendlyError(error);
                         addMessage = "";
                     }
                 });
+        }
+
+        private readonly record struct CatalogInstallChoice(InstallPlan Plan, string Label, string Compatibility);
+        private List<CatalogInstallChoice> catalogInstallChoices;
+        private string catalogInstallNotice;
+
+        private void DiscardCatalogChoices(List<CatalogInstallChoice> choices, InstallPlan keep = null)
+        {
+            if (choices == null) return;
+            foreach (var choice in choices)
+                if (choice.Plan != keep) DiscardInstallPlan(choice.Plan);
+        }
+
+        private void SelectCatalogInstall(InstallPlan plan)
+        {
+            DiscardCatalogChoices(catalogInstallChoices, plan);
+            catalogInstallChoices = null;
+            AcceptInstallPlan(plan);
+        }
+
+        private async Task<(List<CatalogInstallChoice> Choices, string Notice)> FindCatalogInstallPlans(
+            ReleaseChecks.Entry entry, List<ModRow> inventory, List<ReleaseChecks.Entry> entries,
+            List<ModRow> planned, CancellationToken token)
+        {
+            var choices = new List<CatalogInstallChoice>();
+            Exception rejected = null;
+            string blockedVersion = null;
+            var catalogVersion = ModVersion.Parse(entry.Version);
+            var taggedVersion = ModVersion.Parse(entry.Tag);
+            bool explicitTrack = entry.Beta || catalogVersion?.IsPrerelease == true ||
+                entry.Tag != null && !DllPackage.IsLatestAlias(entry.Tag) && (taggedVersion == null || taggedVersion.IsPrerelease);
+            string file = entry.File ?? "";
+            DllPackage.Asset? catalogAsset = null;
+            Exception catalogRejection = null;
+            int attempts = 0;
+            try
+            {
+                if (!explicitTrack && catalogVersion != null && string.IsNullOrEmpty(file))
+                {
+                    var names = await DllPackage.AssetNames(entry.Repository, "", false, token);
+                    var matching = names.FindAll(name => NormalizeCatalogName(Path.GetFileNameWithoutExtension(name)) ==
+                        NormalizeCatalogName(entry.Name));
+                    if (matching.Count == 1) file = matching[0];
+                }
+                if (!explicitTrack && catalogVersion != null &&
+                    (file.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) || file.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)))
+                {
+                    DllPackage.Asset? rejectedMetadata = null;
+                    var releases = await DllPackage.History(entry.Repository, file, token, archiveVersion: entry.Version,
+                        checkCompanionAssets: true, rejectedCandidate: (asset, reason) =>
+                        {
+                            var error = new CatalogAssetUnavailable(reason);
+                            error.Data["ReleaseAsset"] = asset;
+                            var version = ModVersion.Parse(asset.Version);
+                            if (version == catalogVersion) catalogRejection = error;
+                            if (!rejectedMetadata.HasValue || version.CompareTo(ModVersion.Parse(rejectedMetadata.Value.Version)) > 0)
+                            {
+                                rejectedMetadata = asset;
+                                rejected = error;
+                            }
+                        });
+                    releases.Sort((a, b) => ModVersion.Parse(b.Version).CompareTo(ModVersion.Parse(a.Version)));
+                    if (rejectedMetadata.HasValue && (releases.Count == 0 ||
+                        ModVersion.Parse(rejectedMetadata.Value.Version).CompareTo(ModVersion.Parse(releases[0].Version)) >= 0))
+                        blockedVersion = rejectedMetadata.Value.Version;
+                    else rejected = null;
+                    var exact = releases.FindAll(asset => ModVersion.Parse(asset.Version) == catalogVersion);
+                    if (exact.Count == 1) catalogAsset = exact[0];
+                    var tried = new HashSet<ModVersion>();
+                    foreach (var release in releases)
+                    {
+                        var version = ModVersion.Parse(release.Version);
+                        if (version == null || release.Prerelease || !tried.Add(version)) continue;
+                        if (releases.Exists(asset => ModVersion.Parse(asset.Version) == version && asset != release)) continue;
+                        if (attempts == 3) break;
+                        attempts++;
+                        try
+                        {
+                            var plan = await PlanCatalogInstall(entry, inventory, entries, planned, token, rootAsset: release);
+                            bool fromCatalog = version == catalogVersion;
+                            string label = fromCatalog ? "Catalog Version" :
+                                rejected == null && tried.Count == 1 ? "Latest GitHub Release" : "Alternative Version";
+                            string status = fromCatalog ? CatalogCompatibility.Display(entry.Status, ReleaseChecks.GameVersion)
+                                : "Compatibility unconfirmed for this game version";
+                            choices.Add(new CatalogInstallChoice(plan, label, status));
+                            break;
+                        }
+                        catch (Exception error) when (error is IOException or BadImageFormatException or
+                            InvalidDataException or System.Text.Json.JsonException or Mono.Cecil.AssemblyResolutionException)
+                        {
+                            rejected ??= error;
+                            blockedVersion ??= release.Version;
+                            if (version == catalogVersion) catalogRejection = error;
+                            if (error is CatalogIdentityMismatch) throw;
+                        }
+                    }
+                }
+
+                if (attempts < 3 && catalogRejection == null &&
+                    (choices.Count == 0 || ModVersion.Parse(choices[0].Plan.Items[^1].Identity.Version) > catalogVersion))
+                {
+                    try
+                    {
+                        var plan = await PlanCatalogInstall(entry, inventory, entries, planned, token, rootAsset: catalogAsset);
+                        choices.Add(new CatalogInstallChoice(plan, "Catalog Version",
+                            CatalogCompatibility.Display(entry.Status, ReleaseChecks.GameVersion)));
+                    }
+                    catch (Exception error) when (error is IOException or BadImageFormatException or
+                        InvalidDataException or System.Text.Json.JsonException or Mono.Cecil.AssemblyResolutionException)
+                    {
+                        if (error is CatalogIdentityMismatch || choices.Count == 0)
+                        {
+                            if (rejected != null && error is not CatalogIdentityMismatch) throw rejected;
+                            throw;
+                        }
+                    }
+                }
+                if (choices.Count == 0)
+                    throw rejected ?? catalogRejection ?? new CatalogAssetUnavailable("No verified stable release was found.");
+                return (choices, rejected != null ? "A release passed validation and is available for installation. Blocked " +
+                    (blockedVersion == null ? "release: " : $"release v{blockedVersion}: ") + FriendlyError(rejected) : null);
+            }
+            catch
+            {
+                DiscardCatalogChoices(choices);
+                throw;
+            }
+        }
+
+        private sealed class CatalogIdentityMismatch : IOException
+        {
+            internal CatalogIdentityMismatch() : base("The release DLL does not match the catalog mod identity.") { }
         }
 
         private sealed class InstallPlan
@@ -161,7 +311,8 @@ namespace TldModManager
         private readonly Dictionary<InstallDraft, InstallPlan> queuedPlans = new();
 
         private async Task<InstallPlan> PlanCatalogInstall(ReleaseChecks.Entry root, List<ModRow> inventory,
-            List<ReleaseChecks.Entry> entries, List<ModRow> disabled, CancellationToken token, ModRow enableRoot = null)
+            List<ReleaseChecks.Entry> entries, List<ModRow> disabled, CancellationToken token, ModRow enableRoot = null,
+            DllPackage.Asset? rootAsset = null)
         {
             var plan = new InstallPlan();
             var staged = new List<InstallDraft>();
@@ -196,7 +347,8 @@ namespace TldModManager
                     checking.Remove(key);
                     return;
                 }
-                var draft = await StageCatalogPackage(entry, inventory, token, planning: true);
+                var draft = await StageCatalogPackage(entry, inventory, token, planning: true,
+                    candidate: entry.Equals(root) ? rootAsset : null);
                 staged.Add(draft);
                 try
                 {
@@ -205,7 +357,12 @@ namespace TldModManager
                     foreach (string name in requirements)
                         if (!string.IsNullOrWhiteSpace(name)) await Require(name.Trim());
                 }
-                catch (IOException error) { throw new IOException(draft.Identity.Name + " requires a dependency: " + error.Message, error); }
+                catch (IOException error)
+                {
+                    var failure = new IOException(draft.Identity.Name + " requires a dependency: " + error.Message, error);
+                    failure.Data["Dependencies"] = false;
+                    throw failure;
+                }
                 if (plan.Items.Exists(item => SameName(item.File, draft.File) || SameName(item.Identity.Assembly, draft.Identity.Assembly)))
                     throw new IOException("Two catalog entries resolve to the same DLL: " + draft.File);
                 plan.Items.Add(draft);
@@ -298,12 +455,13 @@ namespace TldModManager
             ShowAdd(AddPage.Closed);
         }
 
-        private async Task<InstallDraft> StageCatalogPackage(ReleaseChecks.Entry entry, List<ModRow> inventory, CancellationToken token, bool planning = false)
+        private async Task<InstallDraft> StageCatalogPackage(ReleaseChecks.Entry entry, List<ModRow> inventory, CancellationToken token, bool planning = false,
+            DllPackage.Asset? candidate = null)
         {
             string unavailable = CatalogUnavailable(entry);
             if (unavailable != null) throw new IOException(unavailable);
             var version = ModVersion.Parse(entry.Version);
-            string prefix = DllPackage.ReleasePrefix(entry.Tag, version);
+            string prefix = candidate.HasValue ? "" : DllPackage.ReleasePrefix(entry, version);
             string expected = entry.File ?? "";
             var files = new List<string>();
             if (expected.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) ||
@@ -318,9 +476,11 @@ namespace TldModManager
 
             var verified = new List<(string File, DllPackage.Asset Asset)>();
             string rejectedAsset = null;
-            foreach (string file in files)
+            if (candidate.HasValue)
+                verified.Add((Uri.UnescapeDataString(candidate.Value.Url.Segments[^1]), candidate.Value));
+            else foreach (string file in files)
             {
-                var releases = await DllPackage.History(entry.Repository, file, token, prefix, entry.Tag != null, entry.Tag, entry.LatestAsset, entry.Version, rejectedAsset: reason => rejectedAsset = reason);
+                var releases = await DllPackage.History(entry.Repository, file, token, prefix, entry.Tag != null, entry.Tag, entry.LatestAsset, entry.Version, rejectedAsset: reason => rejectedAsset = reason, checkCompanionAssets: true);
                 foreach (var asset in releases)
                     if (ModVersion.Parse(asset.Version) == version) verified.Add((file, asset));
             }
@@ -330,7 +490,7 @@ namespace TldModManager
                 if (sameFile != null)
                 {
                     var exact = await DllPackage.History(entry.Repository, sameFile, token,
-                        rejectedAsset: reason => rejectedAsset ??= reason);
+                        rejectedAsset: reason => rejectedAsset ??= reason, checkCompanionAssets: true);
                     verified.Clear();
                     foreach (var asset in exact)
                         if (!asset.Prerelease && ModVersion.Parse(asset.Version) == version) verified.Add((sameFile, asset));
@@ -348,11 +508,27 @@ namespace TldModManager
                     draft = await StageZipInstall(selected.Asset, entry.Repository, inventory, token, planning);
                 string name = NormalizeCatalogName(entry.Name);
                 if (name != NormalizeCatalogName(draft.Identity.Name) && name != NormalizeCatalogName(draft.Identity.Assembly))
-                    throw new CatalogAssetUnavailable("The release DLL does not match the catalog mod identity.");
+                    throw new CatalogIdentityMismatch();
+                if (selected.Asset.HasCompanionAssets)
+                    throw new IOException("Manual package structure: the release includes separate game assets.");
                 return draft with { ReleaseAsset = selected.File, TagPrefix = prefix, Prereleases = selected.Asset.Prerelease,
-                    AliasTag = DllPackage.IsLatestAlias(entry.Tag) ? entry.Tag : null };
+                    AliasTag = !candidate.HasValue && DllPackage.IsLatestAlias(entry.Tag) ? entry.Tag : null };
             }
-            catch { DiscardInstall(draft); throw; }
+            catch (Exception error)
+            {
+                error.Data["ReleaseAsset"] = selected.Asset;
+                if (draft.Path != null)
+                {
+                    error.Data["SHA-256 integrity"] = true;
+                    error.Data["Package structure"] = !selected.Asset.HasCompanionAssets;
+                    error.Data["Target game"] = true;
+                    error.Data["DLL version"] = true;
+                    error.Data["MelonLoader requirements"] = true;
+                    error.Data["Repository identity"] = error is not CatalogIdentityMismatch;
+                }
+                DiscardInstall(draft);
+                throw;
+            }
         }
 
         private async Task<InstallDraft> StageZipInstall(DllPackage.Asset asset, string origin, List<ModRow> inventory,
@@ -373,7 +549,17 @@ namespace TldModManager
                     }
                     return draft with { Identity = identity, Hash = DllPackage.Digest(extracted.Path) };
                 }
-                catch { DiscardInstall(draft); throw; }
+                catch (Exception error)
+                {
+                    error.Data["Package structure"] = true;
+                    DiscardInstall(draft);
+                    throw;
+                }
+            }
+            catch (Exception error)
+            {
+                if (asset.Url != null) error.Data["SHA-256 integrity"] = true;
+                throw;
             }
             finally { DropDraft(archive); }
         }
@@ -443,7 +629,22 @@ namespace TldModManager
         private void PrepareInstall(string file, DllPackage.Asset asset, string origin)
         {
             var inventory = new List<ModRow>(rows);
-            AddWork(token => StageInstall(file, asset, origin, inventory, token), AcceptDraft, DiscardInstall);
+            AddWork(token => StageInstall(file, asset, origin, inventory, token), AcceptDraft, DiscardInstall,
+                error => ShowInstallFailure(file, error, asset: asset, retry: () => PrepareInstall(file, asset, origin)));
+        }
+
+        private void ShowInstallFailure(string name, Exception error, ReleaseChecks.Entry? entry = null,
+            DllPackage.Asset? asset = null, Action retry = null)
+        {
+            installErrorEntry = entry;
+            installErrorAsset = error.Data["ReleaseAsset"] is DllPackage.Asset released ? released : asset;
+            installErrorCause = error;
+            installErrorRetry = IsRetryableInstallError(error) ? retry : null;
+            installErrorName = name;
+            installErrorMessage = FriendlyError(error);
+            countInstallFailure = error is not CatalogAssetUnavailable && CountsAsOperationFailure(error);
+            errorDialogScroll = UnityEngine.Vector2.zero;
+            addMessage = "";
         }
 
         private async Task<InstallDraft> StageInstall(string file, DllPackage.Asset asset, string origin, List<ModRow> inventory, CancellationToken token, bool planning = false)
@@ -455,8 +656,9 @@ namespace TldModManager
                 var identity = DllPackage.InspectInstall(path, asset.Version, inventory, planning);
                 return new InstallDraft(file, path, asset.Digest, identity, origin);
             }
-            catch
+            catch (Exception error)
             {
+                if (asset.Url != null) error.Data["SHA-256 integrity"] = true;
                 DropDraft(path);
                 throw;
             }
@@ -561,8 +763,7 @@ namespace TldModManager
                     }
                     catch (Exception error)
                     {
-                        LoggerInstance.Error("Installation plan canceled: " + error.Message);
-                        DiscardInstallPlan(plan);
+                        throw new IOException("Installation plan could not be prepared: " + error.Message, error);
                     }
                     continue;
                 }
@@ -579,8 +780,7 @@ namespace TldModManager
                 }
                 catch (Exception error)
                 {
-                    LoggerInstance.Warning($"{item.Identity.Name}: {error.Message}");
-                    DropDraft(item.Path);
+                    throw new IOException($"{item.Identity.Name}: {error.Message}", error);
                 }
             }
             DiscardInstall(draftInstall);

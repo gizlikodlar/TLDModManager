@@ -35,9 +35,10 @@ namespace TldModManager
         [MethodImpl(MethodImplOptions.NoInlining)]
         private void RegisterUpdateSettings()
         {
-            var bridge = new UpdateCheckSettings(AcceptPreferences);
-            bridge.Bind(preferences);
-            syncModSettings = bridge.Reload;
+            var bridge = new UpdateCheckSettings(SavePreferences);
+            bridge.Sync(preferences);
+            bridge.AddToModSettings("TLD Mod Manager");
+            syncModSettings = () => bridge.Sync(preferences);
         }
 
         private void AcceptPreferences(UpdatePreferences values)
@@ -68,7 +69,7 @@ namespace TldModManager
         }
     }
 
-    internal sealed class UpdateCheckSettings : JsonModSettings
+    internal sealed class UpdateCheckSettings : ModSettingsBase
     {
         [Name("Automatic Update Checks")]
         public bool AutomaticUpdateChecks = true;
@@ -88,32 +89,27 @@ namespace TldModManager
         [Choice("Modern Dark", "Hearth", "Glacier", "Modern Green", "Custom")]
         public int ColourPalette = (int)UpdatePreferences.DefaultPalette;
 
-        public string CustomPaletteHex = "";
-        public int PaletteSchemaVersion = UpdatePreferences.CurrentPaletteSchema;
+        private string customPaletteHex = "";
 
         private readonly Action<UpdatePreferences> apply;
 
-        internal UpdateCheckSettings(Action<UpdatePreferences> apply) : base(UpdatePreferences.FileName) => this.apply = apply;
+        internal UpdateCheckSettings(Action<UpdatePreferences> apply) => this.apply = apply;
 
-        internal void Bind(UpdatePreferences values)
+        internal void Sync(UpdatePreferences values)
         {
             AutomaticUpdateChecks = values.Automatic;
             MinimumAutomaticCheckInterval = (int)values.Interval;
             IncludeDisabledMods = values.IncludeDisabled;
             ColourPalette = (int)values.Palette;
-            CustomPaletteHex = values.CustomPaletteHex;
-            PaletteSchemaVersion = UpdatePreferences.CurrentPaletteSchema;
-            AddToModSettings("TLD Mod Manager");
-            SetFieldVisible(nameof(CustomPaletteHex), false);
-            SetFieldVisible(nameof(PaletteSchemaVersion), false);
+            customPaletteHex = values.CustomPaletteHex;
+            RefreshGUI();
         }
 
         protected override void OnConfirm()
         {
-            base.OnConfirm();
             apply(new UpdatePreferences(AutomaticUpdateChecks,
                 AutomaticCheckOptions.Interval(MinimumAutomaticCheckInterval), IncludeDisabledMods,
-                UpdatePreferences.GetPalette(ColourPalette), ThemeHex.Normalize(CustomPaletteHex)));
+                UpdatePreferences.GetPalette(ColourPalette), customPaletteHex));
         }
     }
 

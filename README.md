@@ -1,28 +1,34 @@
 # TLD Mod Manager
 
-[![Version](docs/badges/version.svg)](https://github.com/gizlikodlar/TLDModManager/releases/tag/v1.2.0)
+[![Version](docs/badges/version.svg)](https://github.com/gizlikodlar/TLDModManager/releases/tag/v1.2.1)
 [![Total Downloads](https://img.shields.io/github/downloads/gizlikodlar/TLDModManager/TldModManager.dll?label=Total%20Downloads&displayAssetName=false&color=18743a)](https://github.com/gizlikodlar/TLDModManager/releases)
-[![Latest Downloads](https://img.shields.io/github/downloads/gizlikodlar/TLDModManager/v1.2.0/TldModManager.dll?label=Latest%20Downloads&displayAssetName=false&color=28679b)](https://github.com/gizlikodlar/TLDModManager/releases/tag/v1.2.0)
+[![Latest Downloads](https://img.shields.io/github/downloads/gizlikodlar/TLDModManager/v1.2.1/TldModManager.dll?label=Latest%20Downloads&displayAssetName=false&color=28679b)](https://github.com/gizlikodlar/TLDModManager/releases/tag/v1.2.1)
 [![Stars](https://img.shields.io/github/stars/gizlikodlar/TLDModManager.svg?style=flat&label=Stars&labelColor=41454a&color=925c00)](https://github.com/gizlikodlar/TLDModManager/stargazers)
 [![Watchers](https://img.shields.io/github/watchers/gizlikodlar/TLDModManager.svg?style=flat&label=Watchers&labelColor=41454a&color=6741a6)](https://github.com/gizlikodlar/TLDModManager/watchers)
 
 Manage The Long Dark mods from the game's main menu. Review your installed mods, find releases, and queue supported changes for when the game closes.
 
-[![Download Latest Release](docs/badges/download.svg)](https://github.com/gizlikodlar/TLDModManager/releases/tag/v1.2.0)
+[![Download Latest Release](docs/badges/download.svg)](https://github.com/gizlikodlar/TLDModManager/releases/tag/v1.2.1)
 
-The current stable release is v1.2.0 for Steam on Windows.
+The current stable release is v1.2.1 for Steam on Windows.
 
 <img src="docs/images/main-menu-overlay.jpg" width="960" alt="Mod Manager open on The Long Dark main menu">
 
-*Screenshots show the v1.2.0 interface in Steam.*
+*Screenshots show the v1.2.1 interface in Steam.*
 
-## New in v1.2.0
+## New in v1.2.1
 
-- **Faster checks.** Inventory and release checks run in the background. The manager reuses catalog data, release metadata and verified DLL fingerprints, then applies results to the menu in small batches.
-- **Automatic update checks.** Open **Global Settings → Update Checks** to enable or disable automatic checks, choose a minimum interval, or include disabled mods. The default interval is one hour. Checks run on eligible main-menu entries and remember their last run across restarts. Manual Refresh includes disabled mods and respects GitHub cooldowns.
-- **GitHub rate limits.** After a cooldown, repositories that were skipped or failed get priority. Verified results can remain visible during a temporary failure.
-- **Installed mod filters and themes.** Search by name and filter by category or installation status. Open **Global Settings → Color Theme** to choose a preset or expand **Custom** below the presets. Hearth is the default for new settings. Saved selections are preserved.
-- **What’s New.** Open the in-game release notes from the panel header. Pending operations and error actions appear in their mod rows.
+- **Catalog-first update checks.** For eligible catalog entries, Mod Manager uses the community catalog version to discover updates. GitHub covers other release streams and verifies publisher metadata and asset checksums before installation.
+- **Persistent GitHub cache.** Release metadata is reused across game sessions. When GitHub imposes a cooldown, previously verified information can stay visible and missed repositories get priority after the reset.
+- **Safer file operations.** The exit helper verifies backups and writes a transaction journal. Supported interrupted DLL, managed ZIP and dependency operations can be completed or rolled back.
+- **Verified package import.** Eligible manually installed ZIPs can be imported by comparing their contents with the publisher's archive. Early-load plugins and packages with ambiguous ownership remain protected.
+- **Interface improvements.** Browse Mods shows loading status and can retry failed catalog requests. Package errors include expected and detected details when available. Dialog buttons have better spacing.
+
+### GitHub API Quota
+
+Open **Mods → Global Settings → GitHub API Quota**, between **Update Checks** and **Color Theme**. The page shows the remaining requests, request limit, local reset time and cooldown from existing GitHub responses. Values are shown as **Unknown** until the corresponding headers have been received. Opening the page sends no requests. GitHub sign-in is unnecessary.
+
+<img src="docs/images/github-api-quota.jpg" width="660" alt="GitHub API Quota in Global Settings showing the reported quota and cooldown">
 
 ## Key Features
 
@@ -69,7 +75,7 @@ The validator checks assembly identity and version against the installed runtime
 
 ### Verification
 
-On Steam for Windows, a player verified normal startup, the main menu, the Mods panel, Add Mod, and a populated Browse Mods list. The offline recovery script also restored a verified backup on the Steam installation without changing Mod Manager settings. See the [release checklist](STABLE-CHECKLIST.md) for the remaining tests, including a full official-channel upgrade.
+Steam testing covered normal Quit with pending work, Quit during ZIP verification, repeated Restart Game, a two-mod Update All with official assets, and Complete and Rollback for interrupted package and dependency operations. See [TESTING.md](TESTING.md) for scope and remaining limitations.
 
 ## Requirements and installation
 
@@ -157,6 +163,9 @@ Under **Manage Mod**, choose **Uninstall Mod** and confirm. A pending uninstall 
 
 Mod Manager inspects DLL metadata without executing the candidate. It checks declared dependencies and runtime requirements, rejects filename and assembly conflicts, and verifies online asset length and SHA-256. Compatibility checks use available metadata and cannot predict every runtime failure. Existing DLLs are backed up before replacement or removal. The exit helper verifies file hashes again after the game process closes.
 
+> [!IMPORTANT]
+> Wait for the file helper to finish before clicking **Play** in Steam. **Restart Game** launches the game after the helper finishes. A manual launch can race with file operations because Steam and MelonLoader do not share the transaction lock. If the manager reports an interrupted operation, close the game and use the recovery prompt on the next launch. A controlled collision preserved verified copies and the recovery plan. The exact cause of the earlier v1.2.0 report involving 33 DLLs remains unconfirmed. Use v1.2.1 in place of the withdrawn v1.2.0 build.
+
 | Location under the game folder | Contents |
 | --- | --- |
 | `UserData/TldModManager/Backups` | Previous versions saved before updates and switches |
@@ -177,7 +186,7 @@ The release ZIP includes an [offline recovery guide and script](RECOVERY.md). Cl
 
 ## Troubleshooting
 
-**Refresh and GitHub limits:** Mod Manager reuses successful GitHub release metadata for five minutes. A rate limit delays new network requests until the reset time. Previously verified information can remain visible, while remote changes still require source and file validation.
+**Refresh and GitHub limits:** Mod Manager stores successful GitHub release metadata across game sessions. A rate limit delays new network requests until the reset time. Previously verified information can remain visible, while remote changes still require source and file validation.
 
 **Repository not found:** Try the repository URL in the form `https://github.com/owner/repository`. Use **Find DLLs**, choose the asset for your installed mod, and select **Verify & Save**. For projects that publish several DLLs, check the exact asset, tag prefix, and pre-release setting.
 

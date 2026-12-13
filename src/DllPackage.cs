@@ -34,6 +34,46 @@ namespace TldModManager
         internal readonly record struct MetadataVisit(DateTimeOffset Attempt, DateTimeOffset Success, Exception Failure);
         internal static readonly AsyncLocal<MetadataStatistics> CurrentMetadataStatistics = new();
         private static DateTimeOffset MetadataRetryAfter;
+        private sealed class GitHubQuota
+        {
+            internal readonly int? Remaining, Limit;
+            internal readonly DateTimeOffset? Reset, WaitUntil;
+
+            internal GitHubQuota(int? remaining, int? limit, DateTimeOffset? reset, DateTimeOffset? waitUntil) =>
+                (Remaining, Limit, Reset, WaitUntil) = (remaining, limit, reset, waitUntil);
+        }
+        private static readonly Lazy<DateTimeOffset> StartupQuotaWait = new(ReadPersistedRateLimit);
+        private static volatile GitHubQuota quota = new(null, null, null, null);
+
+        internal static (int? Remaining, int? Limit, DateTimeOffset? Reset, DateTimeOffset? WaitUntil) QuotaSnapshot()
+        {
+            var snapshot = quota;
+            var now = DateTimeOffset.UtcNow;
+            bool fresh = snapshot.Reset > now;
+            var wait = snapshot.WaitUntil ?? StartupQuotaWait.Value;
+            return (fresh ? snapshot.Remaining : null, snapshot.Limit, fresh ? snapshot.Reset : null, wait > now ? wait : null);
+        }
+
+        private static string QuotaValue(HttpResponseMessage response, string name)
+        {
+            if (response.Headers.TryGetValues(name, out var values))
+                foreach (string value in values) return value;
+            return null;
+        }
+
+        private static int? QuotaHeader(HttpResponseMessage response, string name) =>
+            int.TryParse(QuotaValue(response, name), out int number) && number >= 0 ? number : null;
+
+        private static void ObserveQuota(HttpResponseMessage response, DateTimeOffset? waitUntil)
+        {
+            DateTimeOffset? reset = null;
+            if (long.TryParse(QuotaValue(response, "X-RateLimit-Reset"), out long seconds) && seconds >= 0 && seconds <= 253402300799)
+                reset = DateTimeOffset.FromUnixTimeSeconds(seconds);
+            int? remaining = QuotaHeader(response, "X-RateLimit-Remaining");
+            int? limit = QuotaHeader(response, "X-RateLimit-Limit");
+            var previous = quota;
+            quota = new(remaining ?? previous.Remaining, limit ?? previous.Limit, reset ?? previous.Reset, waitUntil);
+        }
         private static string RateLimitFile => Path.Combine(Root, "github-rate-limit.txt");
 
         internal sealed class GitHubRateLimitException : HttpRequestException
@@ -52,7 +92,8 @@ namespace TldModManager
                 if (stats != null && stats.Visits.TryGetValue(url, out var earlier) && earlier.Failure != null)
                     throw earlier.Failure;
                 var now = DateTimeOffset.UtcNow;
-                if (Metadata.TryGetValue(url, out var cached) && cached.Expires > now)
+                if (!Metadata.TryGetValue(url, out var cached)) cached = ReadSavedMetadata(url, now);
+                if (cached.Expires > now)
                 {
                     if (stats != null)
                     {
@@ -80,6 +121,7 @@ namespace TldModManager
                 }
                 using var ownedResponse = response;
                 var retryAt = RateLimitReset(response, DateTimeOffset.UtcNow);
+                ObserveQuota(response, retryAt);
                 if (retryAt.HasValue)
                 {
                     MetadataRetryAfter = retryAt.Value;
@@ -102,6 +144,7 @@ namespace TldModManager
                     json = document.RootElement.Clone();
                 }
                 var success = RememberMetadata(url, body, json);
+                RememberSavedMetadata(url, body, success);
                 if (stats != null) stats.Visits[url] = new MetadataVisit(attempt, success, null);
                 return json;
             }
@@ -121,7 +164,20 @@ namespace TldModManager
 
         private static DateTimeOffset RememberMetadata(string url, string body, JsonElement json)
         {
-            if (Metadata.Count >= 128 && !Metadata.ContainsKey(url))
+            var now = DateTimeOffset.UtcNow;
+            StoreMetadata(url, body, json, now);
+            return now;
+        }
+
+        private static (DateTimeOffset Checked, DateTimeOffset Expires, string Body, JsonElement Json)
+            StoreMetadata(string url, string body, JsonElement json, DateTimeOffset checkedAt)
+        {
+            if (Metadata.Count == 0) metadataCharacters = 0;
+            int size = body?.Length ?? 0;
+            if (size > MetadataCharacterBudget)
+                return (checkedAt, checkedAt, body, json);
+            if (Metadata.Remove(url, out var previous)) metadataCharacters -= previous.Body?.Length ?? 0;
+            while (Metadata.Count >= MetadataCapacity || metadataCharacters + size > MetadataCharacterBudget)
             {
                 string oldest = null;
                 var expiry = DateTimeOffset.MaxValue;
@@ -131,11 +187,11 @@ namespace TldModManager
                         oldest = entry.Key;
                         expiry = entry.Value.Expires;
                     }
-                if (oldest != null) Metadata.Remove(oldest);
+                metadataCharacters -= Metadata[oldest].Body?.Length ?? 0;
+                Metadata.Remove(oldest);
             }
-            var now = DateTimeOffset.UtcNow;
-            Metadata[url] = (now, now.AddSeconds(body == null ? 20 : 300), body, json);
-            return now;
+            metadataCharacters += size;
+            return Metadata[url] = (checkedAt, checkedAt.AddSeconds(body == null ? 20 : 300), body, json);
         }
 
         private static DateTimeOffset ReadPersistedRateLimit()
@@ -185,7 +241,7 @@ namespace TldModManager
             return (denied && (exhausted || (int)response.StatusCode == 429 || reset.HasValue)) ? now.AddMinutes(1) : null;
         }
 
-        internal readonly record struct Asset(string Version, string Digest, Uri Url, long Size, string Backup, bool CatalogCompatible = false, bool CatalogBlocked = false, bool Prerelease = false, bool MatchesInstalled = false, string ArchiveBackup = null);
+        internal readonly record struct Asset(string Version, string Digest, Uri Url, long Size, string Backup, bool CatalogCompatible = false, bool CatalogBlocked = false, bool Prerelease = false, bool MatchesInstalled = false, string ArchiveBackup = null, bool HasCompanionAssets = false);
 
         internal static string Target(ModRow row, bool enabled) =>
             enabled ? Path.Combine(MelonEnvironment.ModsDirectory, row.File) : Path.Combine(Root, "Disabled", "Mods", row.File);
@@ -201,9 +257,10 @@ namespace TldModManager
             using var sha = SHA256.Create(); return Convert.ToHexString(sha.ComputeHash(stream));
         }
 
-        internal static async Task<List<Asset>> History(string repo, string fileName, CancellationToken token, string tagPrefix = "", bool prereleases = false, string exactTag = null, bool exactLatest = false, string catalogAliasVersion = null, string archiveVersion = null, Action<string> rejectedAsset = null)
+        internal static async Task<List<Asset>> History(string repo, string fileName, CancellationToken token, string tagPrefix = "", bool prereleases = false, string exactTag = null, bool exactLatest = false, string catalogAliasVersion = null, string archiveVersion = null, Action<string> rejectedAsset = null, bool checkCompanionAssets = false, Action<Asset, string> rejectedCandidate = null)
         {
             var assets = new List<Asset>();
+            bool rejectedStable = false;
             string endpoint = exactTag != null ? "/tags/" + Uri.EscapeDataString(exactTag) :
                 exactLatest ? "/latest" : "?per_page=50";
             string root = $"https://api.github.com/repos/{repo.ToLowerInvariant()}/releases";
@@ -211,7 +268,7 @@ namespace TldModManager
             if (document.ValueKind == JsonValueKind.Array)
             {
                 foreach (var release in document.EnumerateArray()) AddAssets(release);
-                if (!assets.Exists(asset => !asset.Prerelease))
+                if (!assets.Exists(asset => !asset.Prerelease) && !(rejectedCandidate != null && rejectedStable))
                 {
                     try
                     {
@@ -235,24 +292,45 @@ namespace TldModManager
                 if (version == null) return;
                 preview |= ModVersion.Parse(version)?.IsPrerelease == true;
                 if (preview && !prereleases) return;
-                foreach (var asset in release.GetProperty("assets").EnumerateArray())
+                var releaseAssets = release.GetProperty("assets");
+                bool hasCompanion = false;
+                if (checkCompanionAssets && fileName.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
+                    foreach (var item in releaseAssets.EnumerateArray())
+                    {
+                        string name = item.GetProperty("name").GetString() ?? "";
+                        if (name.EndsWith(".modcomponent", StringComparison.OrdinalIgnoreCase) ||
+                            name.EndsWith(".bundle", StringComparison.OrdinalIgnoreCase) ||
+                            name.EndsWith(".unity3d", StringComparison.OrdinalIgnoreCase))
+                            hasCompanion = true;
+                    }
+                foreach (var asset in releaseAssets.EnumerateArray())
                 {
                     string expectedName = archiveVersion == null ? fileName : fileName.Replace(archiveVersion, version, StringComparison.Ordinal);
                     string actualName = asset.GetProperty("name").GetString();
                     if (actualName != fileName && actualName != expectedName) continue;
                     string hash = asset.TryGetProperty("digest", out var hashNode) ? hashNode.GetString() : null;
                     long size = asset.GetProperty("size").GetInt64();
-                    if (hash == null || !hash.StartsWith("sha256:", StringComparison.Ordinal) || hash.Length != 71 ||
-                        size <= 0 || size > Limit)
+                    var url = new Uri($"https://github.com/{repo}/releases/download/{Uri.EscapeDataString(tag)}/{Uri.EscapeDataString(actualName)}");
+                    string failure = null;
+                    if (size <= 0) failure = "Invalid package size.";
+                    else if (size > Limit) failure = $"Package exceeds the supported file size limit ({size:N0} bytes; maximum {Limit:N0} bytes).";
+                    else if (string.IsNullOrWhiteSpace(hash)) failure = "SHA-256 checksum unavailable.";
+                    else if (!hash.StartsWith("sha256:", StringComparison.Ordinal) || hash.Length != 71)
+                        failure = "Invalid SHA-256 checksum format.";
+                    else
                     {
-                        rejectedAsset?.Invoke(hash == null ? $"{actualName} ({tag}) has no published SHA-256 digest." :
-                            $"{actualName} ({tag}) has an invalid digest or unsupported size.");
+                        try { Convert.FromHexString(hash.Substring(7)); }
+                        catch (FormatException) { failure = "Invalid SHA-256 checksum format."; }
+                    }
+                    if (failure != null)
+                    {
+                        rejectedStable |= !preview;
+                        rejectedAsset?.Invoke($"{actualName} ({tag}): {failure}");
+                        rejectedCandidate?.Invoke(new Asset(version, null, url, size, null, Prerelease: preview), failure);
                         continue;
                     }
-                    try { Convert.FromHexString(hash.Substring(7)); }
-                    catch (FormatException) { continue; }
-                    assets.Add(new Asset(version, hash.Substring(7).ToUpperInvariant(),
-                        new Uri($"https://github.com/{repo}/releases/download/{Uri.EscapeDataString(tag)}/{Uri.EscapeDataString(actualName)}"), size, null, Prerelease: preview));
+                    assets.Add(new Asset(version, hash.Substring(7).ToUpperInvariant(), url, size, null,
+                        Prerelease: preview, HasCompanionAssets: hasCompanion));
                 }
             }
         }
@@ -310,14 +388,18 @@ namespace TldModManager
         internal static bool IsLatestAlias(string tag) =>
             string.Equals(tag, "latest", StringComparison.OrdinalIgnoreCase);
 
-        internal static string ReleasePrefix(string tag, ModVersion version)
+        internal static string ReleasePrefix(ReleaseChecks.Entry entry, ModVersion version)
         {
+            string tag = entry.Tag;
             if (tag == null || version == null || IsLatestAlias(tag)) return "";
             for (int i = 0; i < tag.Length; i++)
                 if ((i == 0 || !char.IsLetterOrDigit(tag[i - 1])) &&
                     ModVersion.Parse(ReleaseVersion(tag, tag.Substring(0, i))) == version)
                     return tag.Substring(0, i);
-            throw new IOException($"Expected release version {version}; GitHub tag was '{tag}'.");
+            string author = string.IsNullOrWhiteSpace(entry.Author) ? "" : $" by {entry.Author}";
+            string asset = string.IsNullOrWhiteSpace(entry.File) ? "" : $" Asset: {entry.File}.";
+            throw new IOException($"Release version mismatch for {entry.Name}{author} ({entry.Repository}). " +
+                $"The community catalog lists '{entry.Version}', but the GitHub tag is '{tag}'.{asset}");
         }
 
         internal static async Task<(string File, string Path)> ExtractSingleDll(string archive, CancellationToken token)
@@ -426,7 +508,8 @@ namespace TldModManager
             foreach (var path in Directory.EnumerateFiles(folder, row.File + ".*.bak"))
             {
                 var metadata = Path.GetFileName(path).Substring(row.File.Length + 1).Split('_');
-                if (metadata.Length != 3 || ReleaseChecks.Parse(metadata[0]) == null || metadata[1].Length != 64) continue;
+                if (metadata.Length != 3 || !System.Text.RegularExpressions.Regex.IsMatch(metadata[0], @"\A[0-9A-Za-z][0-9A-Za-z.+-]{0,63}\z") ||
+                    !System.Text.RegularExpressions.Regex.IsMatch(metadata[1], @"\A[0-9a-fA-F]{64}\z")) continue;
                 assets.Add(new Asset(metadata[0], metadata[1], null, new FileInfo(path).Length, path));
             }
             return assets;
@@ -471,9 +554,8 @@ namespace TldModManager
                 }
                 verifying();
                 token.ThrowIfCancellationRequested();
-                if (Digest(path) != asset.Digest) throw new IOException("SHA-256 verification failed.");
-                if (row != null) VerifyIdentity(row, path, asset.Version,
-                    inventory);
+                if (Digest(path) != asset.Digest) throw new IOException("SHA-256 checksum mismatch.");
+                if (row != null) VerifyCandidateIdentity(row, path, asset.Version, inventory, asset.Backup != null);
                 return path;
             }
             catch
@@ -484,7 +566,18 @@ namespace TldModManager
         }
 
         internal const string WrongMod = "The selected DLL belongs to a different mod. No files have been modified. Use Add Mod to install a different mod.";
-        internal static void VerifyIdentity(ModRow row, string path, string version, List<ModRow> recoveryInventory = null)
+        internal static void VerifyIdentity(ModRow row, string path, string version, List<ModRow> recoveryInventory = null) =>
+            VerifyCandidateIdentity(row, path, version, recoveryInventory, false);
+
+        private static bool SameCandidateVersion(string actual, string expected, bool localLegacy)
+        {
+            var version = ModVersion.Parse(expected);
+            return version != null ? ModVersion.Parse(actual) == version :
+                localLegacy && !string.IsNullOrWhiteSpace(expected) && string.Equals(actual, expected, StringComparison.Ordinal);
+        }
+
+        private static void VerifyCandidateIdentity(ModRow row, string path, string version,
+            List<ModRow> recoveryInventory, bool localLegacy)
         {
             using var assembly = AssemblyDefinition.ReadAssembly(path);
             using var baseline = AssemblyDefinition.ReadAssembly(row.Path);
@@ -493,12 +586,12 @@ namespace TldModManager
             {
                 var remaining = recoveryInventory.FindAll(item => item != row &&
                     !string.Equals(item.Path, row.Path, StringComparison.OrdinalIgnoreCase));
-                InspectInstall(path, version, remaining);
+                InspectInstallCore(path, version, remaining, false, localLegacy);
             }
             foreach (var attribute in assembly.CustomAttributes)
                 if (attribute.AttributeType.FullName == "MelonLoader.MelonInfoAttribute" && attribute.ConstructorArguments.Count >= 3 &&
                     attribute.ConstructorArguments[1].Value as string == row.Name &&
-                    ModVersion.Parse(attribute.ConstructorArguments[2].Value as string) == ModVersion.Parse(version)) return;
+                    SameCandidateVersion(attribute.ConstructorArguments[2].Value as string, version, localLegacy || path == row.Path)) return;
             throw new IOException("The DLL identity or version does not match the requested package.");
         }
 
@@ -669,7 +762,11 @@ namespace TldModManager
 
         internal readonly record struct PackageIdentity(string Name, string Author, string Version, string Assembly, string[] RequiredMods);
 
-        internal static PackageIdentity InspectInstall(string path, string version, List<ModRow> inventory, bool planning = false)
+        internal static PackageIdentity InspectInstall(string path, string version, List<ModRow> inventory, bool planning = false) =>
+            InspectInstallCore(path, version, inventory, planning, false);
+
+        private static PackageIdentity InspectInstallCore(string path, string version, List<ModRow> inventory,
+            bool planning, bool localLegacy)
         {
             using var assembly = AssemblyDefinition.ReadAssembly(path);
             var environment = new AssemblyEnvironment(inventory);
@@ -714,6 +811,7 @@ namespace TldModManager
 
             PackageIdentity identity = default;
             bool gameMatched = false;
+            var detectedGames = new List<string>();
             foreach (var attribute in assembly.CustomAttributes)
             {
                 if (attribute.AttributeType.Scope.Name != "MelonLoader") continue;
@@ -727,6 +825,7 @@ namespace TldModManager
                             arguments[2].Value as string, assembly.Name.Name, new List<string>(modDependencies).ToArray());
                         break;
                     case "MelonGameAttribute" when arguments.Count >= 2:
+                        detectedGames.Add($"{arguments[0].Value} / {arguments[1].Value}");
                         gameMatched |= arguments[0].Value as string == "Hinterland" && arguments[1].Value as string == "TheLongDark";
                         break;
                     case "MelonGameVersionAttribute" when arguments.Count == 1:
@@ -756,13 +855,28 @@ namespace TldModManager
                         throw new IOException("The DLL declares a runtime restriction this installer cannot verify.");
                 }
             }
-            if (!gameMatched || string.IsNullOrWhiteSpace(identity.Name) || ModVersion.Parse(identity.Version) == null ||
-                (version != null && ModVersion.Parse(identity.Version) != ModVersion.Parse(version)))
-                throw new IOException("The DLL must target The Long Dark and match the selected version.");
+            if (!gameMatched)
+                throw IdentityError("Target game mismatch.", dllVersionFailed: false);
+            if (string.IsNullOrWhiteSpace(identity.Name))
+                throw new IOException("The DLL does not declare a mod name in MelonInfo.");
+            if (version == null ? ModVersion.Parse(identity.Version) == null : !SameCandidateVersion(identity.Version, version, localLegacy))
+                throw IdentityError("DLL version mismatch.", dllVersionFailed: true);
             foreach (var row in inventory)
                 if (row.State != ModState.PendingRestart && row.Name.Equals(identity.Name, StringComparison.OrdinalIgnoreCase))
                     throw new IOException("A mod with this identity is already installed. Use Manual Update.");
             return identity;
+
+            IOException IdentityError(string message, bool dllVersionFailed)
+            {
+                var error = new IOException(message);
+                error.Data["Expected target game"] = "Hinterland / TheLongDark";
+                error.Data["Detected target game"] = detectedGames.Count == 0 ? "No MelonGame declaration" : string.Join(", ", detectedGames);
+                error.Data["Expected DLL version"] = version ?? "A supported version";
+                error.Data["Detected DLL version"] = identity.Version ?? "Unknown";
+                error.Data["Target game"] = gameMatched;
+                if (dllVersionFailed) error.Data["DLL version"] = false;
+                return error;
+            }
         }
 
         private static IOException AssemblyRequirement(AssemblyNameReference required, string available) =>
@@ -834,15 +948,33 @@ namespace TldModManager
         internal static void Schedule(List<object> operations, bool restart)
         {
             Directory.CreateDirectory(Root);
-            string plan = Path.Combine(Root, Guid.NewGuid().ToString("N") + ".json");
-            string helper = Path.Combine(Root, "ApplyPackage.ps1");
-            using (var script = typeof(DllPackage).Assembly.GetManifestResourceStream("ApplyPackage.ps1"))
-            using (var file = File.Create(helper)) script.CopyTo(file);
-            using var game = Process.GetCurrentProcess();
-            File.WriteAllText(plan, JsonSerializer.Serialize(new
+            string id = Guid.NewGuid().ToString("N");
+            string plan = Path.Combine(Root, id + ".json");
+            string helper = Path.Combine(Root, id + ".helper.ps1");
+            using (var script = typeof(DllPackage).Assembly.GetManifestResourceStream("ApplyPackage.ps1")
+                ?? throw new IOException("The transaction helper resource is missing."))
+            using (var file = new FileStream(helper, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
-                GamePid = game.Id, Started = game.StartTime.ToUniversalTime().Ticks.ToString(), Operations = operations, Restart = restart, Mods = MelonEnvironment.ModsDirectory
-            }));
+                script.CopyTo(file);
+                file.Flush(flushToDisk: true);
+            }
+            using var game = Process.GetCurrentProcess();
+            byte[] payload = JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                Id = id,
+                GamePid = game.Id,
+                Started = game.StartTime.ToUniversalTime().Ticks.ToString(),
+                Operations = operations,
+                Restart = restart,
+                Mods = MelonEnvironment.ModsDirectory
+            });
+            string draft = plan + ".tmp";
+            using (var file = new FileStream(draft, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                file.Write(payload, 0, payload.Length);
+                file.Flush(flushToDisk: true);
+            }
+            File.Move(draft, plan);
             var start = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe"))
                 { UseShellExecute = false, CreateNoWindow = true };
             foreach (var arg in new[] { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", helper, "-Plan", plan })

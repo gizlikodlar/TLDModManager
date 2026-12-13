@@ -24,6 +24,8 @@ namespace TldModManager
         private List<DllPackage.Asset> addReleases;
         private string selectedAsset, fetchedRepository;
         private List<ReleaseChecks.Entry> catalog;
+        private bool catalogLoading;
+        private bool HasBrowseCatalog => catalog?.Count > 0 && catalog[0].CatalogError == null;
         private List<RemovedPackage> removedPackages;
         private InstallDraft draftInstall;
         private readonly List<InstallDraft> newInstalls = new();
@@ -56,6 +58,7 @@ namespace TldModManager
 
         private void ShowAdd(AddPage page)
         {
+            CloseCatalogChoices();
             browseMenu = -1;
             if (addPage == AddPage.Uninstall && page != AddPage.Uninstall)
             {
@@ -87,14 +90,22 @@ namespace TldModManager
 
         private bool Control(Rect area, string label, Color color, bool enabled = true,
             bool selected = false, bool primary = false, TextAnchor alignment = TextAnchor.MiddleCenter, int size = 18,
-            Color? hoverColor = null, Texture2D icon = null, bool trash = false, bool destructive = false)
+            Color? hoverColor = null, Texture2D icon = null, bool trash = false, bool destructive = false,
+            bool dialogButton = false)
         {
             bool hovered = enabled && area.Contains(Event.current.mousePosition);
             Color fill = !enabled ? Palette.Row : destructive ?
                 Color.Lerp(ChipColor, Palette.Disabled, hovered ? .50f : .32f) :
                 primary ? (hovered ? Palette.AccentHover : Palette.AccentFill) :
                 hovered ? Palette.Hover : ChipColor;
-            Rounded(area, fill, selected ? Green : Border, 7);
+            if (dialogButton)
+            {
+                float scale = Scale;
+                var frame = Rect.MinMaxRect(Mathf.Round(area.xMin * scale) / scale, Mathf.Round(area.yMin * scale) / scale,
+                    Mathf.Round(area.xMax * scale) / scale, Mathf.Round(area.yMax * scale) / scale);
+                Rounded(frame, fill, selected ? Green : Border, 7, Mathf.Max(1, 1.5f / scale));
+            }
+            else Rounded(area, fill, selected ? Green : Border, 7);
             Color ink = !enabled ? Muted : hovered ? hoverColor ?? color : color;
             if (icon || trash)
             {
@@ -215,7 +226,7 @@ namespace TldModManager
                         break;
                     case 2:
                         ShowAdd(AddPage.Catalog);
-                        if (catalog == null || !catalog.Exists(entry => entry.CatalogError == null)) LoadCatalog();
+                        if (!HasBrowseCatalog) LoadCatalog();
                         break;
                     case 3:
                         ShowAdd(AddPage.Removed);
@@ -266,17 +277,33 @@ namespace TldModManager
 
         private void DrawCatalog(float x, float y, float w, float bottom)
         {
+            if (!HasBrowseCatalog)
+            {
+                float centerX = x + w / 2;
+                float centerY = (y + bottom) / 2;
+                if (catalogLoading)
+                {
+                    if (Event.current.type == EventType.Repaint)
+                        DrawSpinner(new Rect(centerX - 15, centerY - 50, 30, 30));
+                    Text(new Rect(x, centerY - 10, w, 30), "Loading mod catalog...", 22, Ink, true, TextAnchor.MiddleCenter);
+                    Text(new Rect(x, centerY + 22, w, 28), "Fetching the latest mod information.", 17, Muted,
+                        alignment: TextAnchor.MiddleCenter);
+                }
+                else
+                {
+                    Text(new Rect(x, centerY - 44, w, 32), "Community catalog unavailable", 22, Ink, true,
+                        TextAnchor.MiddleCenter);
+                    Text(new Rect(x, centerY - 10, w, 30), "Could not load the mod catalog. Try again shortly.", 17, Muted,
+                        alignment: TextAnchor.MiddleCenter);
+                    if (Control(new Rect(centerX - 56, centerY + 28, 112, 36), "Retry", Green, primary: true))
+                        LoadCatalog();
+                }
+                return;
+            }
             Text(new Rect(x, y, 80, 35), "Search", 19, Muted);
             string search = RepositoryField(1, new Rect(x + 82, y, w - 82, 35), catalogSearch, 90);
             if (search != catalogSearch) { catalogSearch = search; catalogScroll = Vector2.zero; }
             y += 48;
-            if (catalog == null) return;
-            if (catalog.Count == 1 && catalog[0].CatalogError != null)
-            {
-                Text(new Rect(x, y, w, 38), "Community catalog unavailable", 19, Muted);
-                return;
-            }
-
             float filterY = y;
             var choices = BrowseChoices();
             DrawBrowseFilters(x, filterY, w, choices);

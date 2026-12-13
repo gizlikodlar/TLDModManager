@@ -10,6 +10,11 @@ namespace TldModManager
 
 
         private string installErrorName, installErrorMessage;
+        private ReleaseChecks.Entry? installErrorEntry;
+        private DllPackage.Asset? installErrorAsset;
+        private System.Exception installErrorCause;
+        private System.Action installErrorRetry;
+        private Vector2 catalogChoiceScroll;
         private bool countInstallFailure;
         private Vector2 errorDialogScroll;
         private Texture2D warningIcon, shieldIcon, errorIcon, navigationBackIcon;
@@ -19,20 +24,105 @@ namespace TldModManager
         private bool IsReviewPage => addPage is AddPage.Review or AddPage.Uninstall;
         private bool ModalOpen => history != null || addPage != AddPage.Closed || activationProposal != null || updateReview.Count > 0 ||
             transferReview != null || disconnectReview != null || failedDetails != null || installErrorMessage != null ||
-            globalPage != GlobalPage.Closed;
+            globalPage != GlobalPage.Closed || recoveryPlan != null || quitBlocked;
 
         private void ClearInstallError()
         {
             installErrorMessage = null;
             countInstallFailure = false;
             installErrorName = null;
+            installErrorEntry = null;
+            installErrorAsset = null;
+            installErrorCause = null;
+            installErrorRetry = null;
             errorDialogScroll = Vector2.zero;
         }
 
-        private void DrawErrorDialog(string title, string mod, string message, ref Vector2 scroll, System.Action close)
+        private static bool IsRetryableInstallError(System.Exception error) =>
+            error is DllPackage.GitHubRateLimitException or System.OperationCanceledException ||
+            error is System.Net.Http.HttpRequestException http &&
+                (http.StatusCode == null || (int)http.StatusCode.Value >= 500 ||
+                 http.StatusCode is System.Net.HttpStatusCode.RequestTimeout or System.Net.HttpStatusCode.TooManyRequests);
+
+        private void CloseCatalogChoices()
+        {
+            DiscardCatalogChoices(catalogInstallChoices);
+            catalogInstallChoices = null;
+            catalogInstallNotice = null;
+            catalogChoiceScroll = Vector2.zero;
+        }
+
+        private void DrawCatalogChoices()
+        {
+            var choices = catalogInstallChoices;
+            var rows = new List<DialogRow>();
+            if (catalogInstallNotice != null) rows.Add(new(catalogInstallNotice));
+            foreach (var choice in choices)
+            {
+                string version = choice.Plan.Items[^1].Identity.Version;
+                rows.Add(new($"v{version} — {choice.Label}", "Verified", Green));
+                rows.Add(new("Game compatibility", choice.Compatibility));
+            }
+            var first = choices[0];
+            DrawDialog("Choose an installation version", rows, System.Array.Empty<DialogNotice>(),
+                ref catalogChoiceScroll, $"Install v{first.Plan.Items[^1].Identity.Version}", false,
+                CloseCatalogChoices, () => SelectCatalogInstall(first.Plan),
+                extraActions: choices.Count == 2 ? new (string, System.Action)[]
+                {
+                    ($"Install v{choices[1].Plan.Items[^1].Identity.Version}", () => SelectCatalogInstall(choices[1].Plan))
+                } : null);
+        }
+
+        private void DrawErrorDialog(string title, string mod, string message, ref Vector2 scroll, System.Action close,
+            ReleaseChecks.Entry? catalogEntry = null, ModRow installed = null, DllPackage.Asset? selectedAsset = null,
+            System.Exception cause = null, System.Action retryTransfer = null)
         {
             var rows = new List<DialogRow> { new(mod, Heading: true) };
             var warnings = new List<DialogNotice>();
+            var actions = new List<(string, System.Action)>();
+            string repository = catalogEntry?.Repository ?? (installed == null ? null : ReleaseChecks.Options(installed).Repository);
+            if (repository == null && selectedAsset?.Url is System.Uri url &&
+                url.Host == "github.com" && url.Segments.Length >= 3)
+                repository = url.Segments[1].TrimEnd('/') + "/" + url.Segments[2].TrimEnd('/');
+            string publisher = ReleaseChecks.Repository("https://github.com/" + repository);
+            if (catalogEntry is ReleaseChecks.Entry entry)
+            {
+                if (!string.IsNullOrWhiteSpace(entry.Author)) rows.Add(new("Author / Developer", entry.Author));
+                if (!string.IsNullOrWhiteSpace(entry.Version)) rows.Add(new("Catalog version", entry.Version));
+                if (!string.IsNullOrWhiteSpace(entry.Tag)) rows.Add(new("Catalog GitHub tag", entry.Tag));
+                if (!string.IsNullOrWhiteSpace(entry.File) && entry.File.Contains(".", System.StringComparison.Ordinal))
+                    rows.Add(new("Catalog release asset", entry.File));
+            }
+            if (publisher != null)
+            {
+                rows.Add(new("Repository", publisher));
+                actions.Add(("View GitHub Releases", () => Application.OpenURL("https://github.com/" + publisher + "/releases")));
+            }
+            if (installed != null) rows.Add(new("Installed version", installed.Version));
+            if (selectedAsset is DllPackage.Asset asset)
+            {
+                rows.Add(new("Selected version", asset.Version));
+                if (asset.Url != null)
+                {
+                    var parts = asset.Url.Segments;
+                    rows.Add(new("GitHub release tag", System.Uri.UnescapeDataString(parts[^2].TrimEnd('/'))));
+                    rows.Add(new("Release asset", System.Uri.UnescapeDataString(parts[^1])));
+                }
+                rows.Add(new("Package size", $"{asset.Size:N0} bytes"));
+            }
+            foreach (string label in new[] { "Expected target game", "Detected target game", "Expected DLL version", "Detected DLL version" })
+                if (cause?.Data[label] is string value) rows.Add(new(label, value));
+            bool unsupportedStructure = message.Contains("Manual package structure:", System.StringComparison.Ordinal);
+            bool manual = installed == null && (unsupportedStructure ||
+                message.Contains("exceeds the supported file size limit", System.StringComparison.Ordinal) ||
+                selectedAsset?.HasCompanionAssets == true);
+            if (manual)
+            {
+                title = "Manual installation required";
+                rows.Add(new(unsupportedStructure || selectedAsset?.HasCompanionAssets == true ?
+                    "This mod contains a multi-file package structure that is not currently supported by TLD Mod Manager. Please download and install this mod manually by following the author's installation instructions." :
+                    "This package exceeds the supported download size. Follow the author's manual installation instructions."));
+            }
             const string requirement = "Assembly requirement: ";
             const string available = ". Available: ";
             int start = message.IndexOf(requirement, System.StringComparison.Ordinal);
@@ -40,34 +130,57 @@ namespace TldModManager
             if (start >= 0 && separator > start)
             {
                 var required = message.Substring(start + requirement.Length, separator - start - requirement.Length).Split(',');
-                var installed = message.Substring(separator + available.Length).TrimEnd('.').Split(',');
+                var availableAssembly = message.Substring(separator + available.Length).TrimEnd('.').Split(',');
                 bool loader = required[0] == "MelonLoader";
                 rows.Add(new DialogRow(loader ? "Incompatible MelonLoader version" : "Assembly requirement not met", Tint: ErrorColor));
                 rows.Add(new DialogRow("Assembly", required[0]));
                 if (required.Length > 1) rows.Add(new DialogRow("Required version", required[1].Trim().Replace("Version=", "")));
-                rows.Add(new DialogRow("Installed version", installed.Length > 1 ? installed[1].Trim().Replace("Version=", "") : installed[0]));
+                rows.Add(new DialogRow("Available assembly version", availableAssembly.Length > 1 ? availableAssembly[1].Trim().Replace("Version=", "") : availableAssembly[0]));
                 if (loader && title == "Installation blocked")
                     warnings.Add(new DialogNotice("Update MelonLoader before installing this mod.", Pending));
             }
-            else if (message.Contains("has no published SHA-256 digest", System.StringComparison.Ordinal))
-            {
-                int colon = message.LastIndexOf(':');
-                string asset = message.Substring(colon + 1).Trim();
-                int versionStart = asset.IndexOf(" (", System.StringComparison.Ordinal);
-                int versionEnd = asset.IndexOf(')');
-                rows.Add(new DialogRow("Dependency verification failed", Tint: ErrorColor));
-                if (versionStart > 0 && versionEnd > versionStart)
-                {
-                    rows.Add(new DialogRow("Required asset", asset.Substring(0, versionStart)));
-                    rows.Add(new DialogRow("Version", asset.Substring(versionStart + 2, versionEnd - versionStart - 2)));
-                }
-                rows.Add(new DialogRow("SHA-256 digest", "Not published"));
-                warnings.Add(new DialogNotice("Installation blocked because the dependency cannot be verified.", Pending));
-            }
             else rows.Add(new DialogRow("Operation could not be completed", Tint: ErrorColor));
+            rows.Add(new("Validation Results", Heading: true));
+            Validation("Repository identity", "does not match the catalog mod identity");
+            Validation("SHA-256 integrity", "SHA-256 checksum mismatch", "Invalid SHA-256 checksum format", "SHA-256 checksum unavailable");
+            Validation("Target game", "Target game mismatch");
+            Validation("DLL version", "DLL version mismatch");
+            Validation("Package structure", "Manual package structure:");
+            Validation("MelonLoader requirements", "Assembly requirement: MelonLoader", "incompatible MelonLoader");
+            Validation("Dependencies");
             rows.Add(new DialogRow("Technical details", Heading: true));
             rows.Add(new DialogRow(message));
-            DrawDialog(title, rows, warnings.ToArray(), ref scroll, "Close", true, null, close);
+            rows.Add(new("No game files were modified.", Tint: Green));
+            actions.Insert(0, ("Copy Details", () =>
+            {
+                var details = new List<string> { title };
+                foreach (var row in rows)
+                    if (row.Label != message) details.Add(row.Value == null ? row.Label :
+                        row.Label + ": " + (row.Label == "Repository" ? row.Value : SafeCopiedError(row.Value)));
+                details.Add(SafeCopiedError(message));
+                GUIUtility.systemCopyBuffer = string.Join("\n", details);
+            }));
+            var retry = installed == null ? installErrorRetry :
+                cause != null && IsRetryableInstallError(cause) ? retryTransfer : null;
+            if (retry != null && DllPackage.QuotaSnapshot().WaitUntil == null)
+                actions.Add(("Retry", () => { close(); retry(); }));
+            DrawDialog(title, rows, warnings.ToArray(), ref scroll, "Close", true, null, close, extraActions: actions);
+
+            void Validation(string label, params string[] failures)
+            {
+                bool? passed = cause?.Data[label] is bool result ? result :
+                    System.Array.Exists(failures, text => message.Contains(text, System.StringComparison.OrdinalIgnoreCase)) ? false : null;
+                rows.Add(new(label, passed == true ? "Passed" : passed == false ? "Failed" : "Not checked",
+                    passed == true ? Green : passed == false ? ErrorColor : Muted));
+            }
+        }
+
+        private static string SafeCopiedError(string message)
+        {
+            if (message.Contains("\\", System.StringComparison.Ordinal) || message.Contains("://", System.StringComparison.Ordinal) ||
+                System.Text.RegularExpressions.Regex.IsMatch(message, @"(?:[A-Za-z]:/|(?:^|\s)/(?:Users|home|tmp|mnt)/)"))
+                return "Some technical details were omitted because they may contain a local path or URL.";
+            return message;
         }
 
         private Rect DialogBounds(float height, float? bottom = null)
@@ -112,16 +225,20 @@ namespace TldModManager
         }
 
         private void DrawDialog(string title, List<DialogRow> rows, DialogNotice[] notices,
-            ref Vector2 scrollPosition, string confirm, bool destructive, System.Action cancel, System.Action apply)
+            ref Vector2 scrollPosition, string confirm, bool destructive, System.Action cancel, System.Action apply,
+            string cancelLabel = null, IList<(string Label, System.Action Action)> extraActions = null)
         {
             float contentWidth = DialogBounds(0).width - 70;
             float contentHeight = DialogRowsHeight(rows, contentWidth);
-            float footer = 75 + notices.Length * 42;
+            const float buttonHeight = 36, bottomPadding = 22, buttonGap = 10, dividerGap = 12;
+            bool hasExtraActions = extraActions?.Count > 0;
+            float footer = buttonHeight + bottomPadding + dividerGap + 10 + notices.Length * 42 +
+                (hasExtraActions ? buttonHeight + buttonGap : 0);
             var popup = DialogBounds(75 + contentHeight + footer);
             DrawModalSurface(popup, title, 17);
             float x = popup.x + 24, width = popup.width - 48;
             Text(new Rect(x, popup.y + 10, width - 55, 50), title, 26, Ink, true);
-            var close = cancel ?? (confirm == "Close" ? apply : null);
+            var close = cancelLabel == "Rollback" ? () => recoveryPlan = null : cancel ?? (confirm == "Close" ? apply : null);
             if (close != null && CloseButton(popup)) { close(); return; }
             Rule(x, popup.y + 62, width);
             var view = new Rect(x, popup.y + 70, width, Mathf.Max(1, popup.height - 70 - footer));
@@ -156,15 +273,40 @@ namespace TldModManager
                     notice.Color, false, TextAnchor.MiddleLeft);
                 noticeY += 42;
             }
-            Rule(x, popup.yMax - 65, width);
+            float mainButtonY = popup.yMax - bottomPadding - buttonHeight;
+            float firstButtonY = hasExtraActions ? mainButtonY - buttonGap - buttonHeight : mainButtonY;
+            Rule(x, firstButtonY - dividerGap, width);
+            if (hasExtraActions)
+            {
+                float buttonWidth = (width - (extraActions.Count - 1) * 8) / extraActions.Count;
+                for (int i = 0; i < extraActions.Count; i++)
+                {
+                    var action = extraActions[i];
+                    if (!Control(new Rect(x + i * (buttonWidth + 8), firstButtonY, buttonWidth, buttonHeight),
+                        action.Label, Ink, size: 16, dialogButton: true)) continue;
+                    action.Action();
+                    return;
+                }
+            }
 
 
-            if (cancel != null && CancelButton(new Rect(x, popup.yMax - 54, 112, 36))) cancel();
+            string cancelText = cancelLabel ?? "Cancel";
+            var buttonStyle = LabelStyle(18, false, TextAnchor.MiddleCenter);
+            float cancelWidth = cancel == null ? 0 :
+                Mathf.Max(112, Mathf.Ceil(buttonStyle.CalcSize(new GUIContent(cancelText)).x) + 28);
+            float confirmWidth = string.IsNullOrEmpty(confirm) ? 0 :
+                Mathf.Max(222, Mathf.Ceil(buttonStyle.CalcSize(new GUIContent(confirm)).x) + 28);
+            float available = width - (cancelWidth > 0 && confirmWidth > 0 ? buttonGap : 0);
+            float fit = cancelWidth + confirmWidth > available ? available / (cancelWidth + confirmWidth) : 1;
+            var cancelArea = new Rect(x, mainButtonY, cancelWidth * fit, buttonHeight);
+            if (cancel != null && Control(cancelArea, cancelText, RemoveColor,
+                destructive: true, dialogButton: true)) cancel();
             if (!string.IsNullOrEmpty(confirm))
             {
                 Color tone = destructive ? RemoveColor : Green;
-                if (Control(new Rect(popup.xMax - 246, popup.yMax - 54, 222, 36), confirm, tone,
-                    primary: !destructive, destructive: destructive))
+                float fittedWidth = confirmWidth * fit;
+                if (Control(new Rect(x + width - fittedWidth, mainButtonY, fittedWidth, buttonHeight), confirm, tone,
+                    primary: !destructive, destructive: destructive, dialogButton: true))
                     apply?.Invoke();
             }
         }
