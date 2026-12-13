@@ -33,11 +33,7 @@ Manage The Long Dark mods from the game's main menu. Review your installed mods,
 - See update notifications in the game. GitHub release metadata is cached across game sessions, and repositories skipped during a cooldown are prioritized after the reset.
 - Choose **Update** or **Update All** to review and approve downloads. Apply verified updates on restart.
 
-#### GitHub API Quota
-
-Open **Mods → Global Settings → GitHub API Quota** to see remaining requests, the request limit, local reset time and cooldown. The page uses headers from existing GitHub responses and displays **Unknown** when a value is unavailable. Viewing it sends no requests and requires no GitHub account.
-
-<img src="docs/images/github-api-quota.jpg" width="660" alt="GitHub API Quota in Global Settings showing the reported quota and cooldown">
+- View the [GitHub API quota](#github-api-quota) in Global Settings.
 
 ### Smart Dependency Management
 
@@ -124,6 +120,16 @@ Use **Connect Repository** or **Edit Repository** to supply a GitHub repository,
 ### Compatibility and update status
 
 **Up to date** describes release availability. Browse Mods separately shows **Working**, **Still Working**, **Not Tested**, **Not Working**, or **Unknown** for the detected game version. A confirmed incompatibility blocks catalog installation. Untested or unknown compatibility can be reviewed before installation.
+
+## Global Settings
+
+Open **Mods → Global Settings** to configure automatic update checks or choose a color theme.
+
+### GitHub API Quota
+
+Open **Mods → Global Settings → GitHub API Quota** to see remaining requests, the request limit, local reset time and cooldown. The page uses headers from existing GitHub responses and displays **Unknown** when a value is unavailable. Viewing it sends no requests and requires no GitHub account.
+
+<img src="docs/images/github-api-quota.jpg" width="660" alt="GitHub API Quota in Global Settings showing the reported quota and cooldown">
 
 ## Add and remove mods
 
