@@ -121,16 +121,6 @@ Use **Connect Repository** or **Edit Repository** to supply a GitHub repository,
 
 **Up to date** describes release availability. Browse Mods separately shows **Working**, **Still Working**, **Not Tested**, **Not Working**, or **Unknown** for the detected game version. A confirmed incompatibility blocks catalog installation. Untested or unknown compatibility can be reviewed before installation.
 
-## Global Settings
-
-Open **Mods → Global Settings** to configure automatic update checks or choose a color theme.
-
-### GitHub API Quota
-
-Open **Mods → Global Settings → GitHub API Quota** to see remaining requests, the request limit, local reset time and cooldown. The page uses headers from existing GitHub responses and displays **Unknown** when a value is unavailable. Viewing it sends no requests and requires no GitHub account.
-
-<img src="docs/images/github-api-quota.jpg" width="660" alt="GitHub API Quota in Global Settings showing the reported quota and cooldown">
-
 ## Add and remove mods
 
 <img src="docs/images/add-mod-menu.jpg" width="620" alt="Add Mod menu in the game">
@@ -203,6 +193,28 @@ The release ZIP includes an [offline recovery guide and script](RECOVERY.md). Cl
 Unsupported catalog layouts remain visible for inspection. For a multi-file entry marked Unavailable, use **View GitHub Releases** when a valid publisher address is listed. Follow the publisher's installation instructions.
 
 When the installed DLL is verified against its connected repository and exactly matches a multi-file catalog entry, Mod Manager blocks partial updates, reinstalls, restores and removal unless it owns the package. Update All skips the protected entry. For an unlisted or unverified manual package, Mod Manager cannot establish file ownership. Use the publisher instructions for the whole package, particularly if its main DLL is directly under Mods.
+
+## Global Settings
+
+Open the gear menu in the **Mods** panel to find these settings.
+
+### Update Checks
+
+Turn automatic checks on or off, choose a minimum interval between checks, and decide whether they include disabled mods.
+
+<img src="docs/images/update-check-settings.jpg" width="660" alt="Update Checks settings with automatic checks, intervals and the disabled mods toggle">
+
+### GitHub API Quota
+
+See remaining requests, the request limit, local reset time and cooldown. Values come from existing GitHub responses. Opening the page sends no requests.
+
+<img src="docs/images/github-api-quota.jpg" width="660" alt="GitHub API Quota in Global Settings showing the reported quota and cooldown">
+
+### Color Theme
+
+Choose a preset or expand **Custom** to edit individual colors. Preview changes before applying them.
+
+<img src="docs/images/color-theme-settings.jpg" width="660" alt="Color Theme settings showing the available presets and the Custom option">
 
 ## Build and license
 
