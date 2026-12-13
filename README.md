@@ -8,27 +8,9 @@
 
 Manage The Long Dark mods from the game's main menu. Review your installed mods, find releases, and queue supported changes for when the game closes.
 
-[![Download Latest Release](docs/badges/download.svg)](https://github.com/gizlikodlar/TLDModManager/releases/tag/v1.2.1)
-
-The current stable release is v1.2.1 for Steam on Windows.
+[![Download Latest Release](docs/badges/download.svg)](https://github.com/gizlikodlar/TLDModManager/releases/latest)
 
 <img src="docs/images/main-menu-overlay.jpg" width="960" alt="Mod Manager open on The Long Dark main menu">
-
-*Screenshots show the v1.2.1 interface in Steam.*
-
-## New in v1.2.1
-
-- **Catalog-first update checks.** For eligible catalog entries, Mod Manager uses the community catalog version to discover updates. GitHub covers other release streams and verifies publisher metadata and asset checksums before installation.
-- **Persistent GitHub cache.** Release metadata is reused across game sessions. When GitHub imposes a cooldown, previously verified information can stay visible and missed repositories get priority after the reset.
-- **Safer file operations.** The exit helper verifies backups and writes a transaction journal. Supported interrupted DLL, managed ZIP and dependency operations can be completed or rolled back.
-- **Verified package import.** Eligible manually installed ZIPs can be imported by comparing their contents with the publisher's archive. Early-load plugins and packages with ambiguous ownership remain protected.
-- **Interface improvements.** Browse Mods shows loading status and can retry failed catalog requests. Package errors include expected and detected details when available. Dialog buttons have better spacing.
-
-### GitHub API Quota
-
-Open **Mods → Global Settings → GitHub API Quota**, between **Update Checks** and **Color Theme**. The page shows the remaining requests, request limit, local reset time and cooldown from existing GitHub responses. Values are shown as **Unknown** until the corresponding headers have been received. Opening the page sends no requests. GitHub sign-in is unnecessary.
-
-<img src="docs/images/github-api-quota.jpg" width="660" alt="GitHub API Quota in Global Settings showing the reported quota and cooldown">
 
 ## Key Features
 
@@ -37,17 +19,25 @@ Open **Mods → Global Settings → GitHub API Quota**, between **Update Checks*
 - Browse the [tldmods.net community catalog](https://tldmods.net/) from the game's main menu and install supported mods without copying DLLs by hand.
 - See recognized mods already installed in the Mods folder, including those installed manually.
 - Install supported releases from GitHub or choose a local DLL or supported ZIP.
+- Import eligible manually installed ZIP packages by verifying their files against the publisher's archive. Early-load plugins and packages with uncertain ownership retain their protections.
 
 ### Mod Management
 
 - Enable, disable, update, reinstall, and uninstall supported mods from one panel.
 - Review changes before confirming them, then apply queued operations with a single game restart.
 
-### Automatic Updates
+### Update Checks
 
 - Connect manually installed mods to verified GitHub releases, including mods outside the community catalog.
-- Check for new releases automatically and see in-game update notifications and counts.
+- Discover updates for eligible mods from the community catalog. Other release streams and catalog fallbacks use GitHub.
+- See update notifications in the game. GitHub release metadata is cached across game sessions, and repositories skipped during a cooldown are prioritized after the reset.
 - Choose **Update** or **Update All** to review and approve downloads. Apply verified updates on restart.
+
+#### GitHub API Quota
+
+Open **Mods → Global Settings → GitHub API Quota** to see remaining requests, the request limit, local reset time and cooldown. The page uses headers from existing GitHub responses and displays **Unknown** when a value is unavailable. Viewing it sends no requests and requires no GitHub account.
+
+<img src="docs/images/github-api-quota.jpg" width="660" alt="GitHub API Quota in Global Settings showing the reported quota and cooldown">
 
 ### Smart Dependency Management
 
@@ -65,6 +55,7 @@ Open **Mods → Global Settings → GitHub API Quota**, between **Update Checks*
 - Back up supported mods before updates and removals. Restore previous versions or recover uninstalled mods from backup.
 - Preserve settings during supported package removal and restoration.
 - Track owned package files and block partial changes to verified manual multi-file installations.
+- Keep a transaction journal and verify backups with SHA-256. Complete or roll back supported interrupted DLL, managed ZIP and dependency operations.
 - Verify downloads and use the release's offline recovery tools if the game cannot start.
 
 ### Package and file verification
@@ -186,7 +177,7 @@ The release ZIP includes an [offline recovery guide and script](RECOVERY.md). Cl
 
 ## Troubleshooting
 
-**Refresh and GitHub limits:** Mod Manager stores successful GitHub release metadata across game sessions. A rate limit delays new network requests until the reset time. Previously verified information can remain visible, while remote changes still require source and file validation.
+**Refresh and GitHub limits:** During a cooldown, previously verified information may remain visible. Check [GitHub API Quota](#github-api-quota) for the reset time. Remote changes still require source and file validation.
 
 **Repository not found:** Try the repository URL in the form `https://github.com/owner/repository`. Use **Find DLLs**, choose the asset for your installed mod, and select **Verify & Save**. For projects that publish several DLLs, check the exact asset, tag prefix, and pre-release setting.
 
@@ -214,3 +205,5 @@ Use PowerShell with a local The Long Dark installation containing MelonLoader an
 TLD Mod Manager is free for personal use under the [project license](LICENSE). The icons are covered by the [Lucide license](assets/lucide/LICENSE). This is an unofficial community project.
 
 Report problems through [GitHub Issues](https://github.com/gizlikodlar/TLDModManager/issues). Include the game, MelonLoader and mod versions, reproduction steps, and relevant log excerpts.
+
+[Latest Release](https://github.com/gizlikodlar/TLDModManager/releases/latest) · [Changelog](CHANGELOG.md)
