@@ -11,7 +11,9 @@ namespace TldModManager
     {
         private bool recoveryChecked;
         private string recoveryPlan;
+        private string unresolvedRecoveryPlan;
         private bool canRecoverActivation;
+        private string recoveryStartError;
         private Vector2 recoveryScroll;
 
         private void CheckInterruptedTransactions()
@@ -24,7 +26,7 @@ namespace TldModManager
                 foreach (string path in Directory.EnumerateFiles(DllPackage.Root, "*.json"))
                 {
                     if (!Guid.TryParseExact(Path.GetFileNameWithoutExtension(path), "N", out _)) continue;
-                    recoveryPlan = path;
+                    recoveryPlan = unresolvedRecoveryPlan = path;
                     using var document = JsonDocument.Parse(File.ReadAllText(path));
                     canRecoverActivation = File.Exists(Path.Combine(DllPackage.Root,
                         Path.GetFileNameWithoutExtension(path) + ".recovery", "files.json")) ||
@@ -51,6 +53,7 @@ namespace TldModManager
                     ? "The recovery helper checks the source, destination and backups before it changes any files. The game closes when recovery starts. Open it again after the helper finishes."
                     : "Keep the transaction plan, mod files and backups. This transaction requires manual review before continuing.")
             };
+            if (recoveryStartError != null) rows.Add(new DialogRow(recoveryStartError, Tint: ErrorColor));
             DrawDialog("Interrupted mod operation", rows, Array.Empty<DialogNotice>(), ref recoveryScroll,
                 canRecoverActivation ? "Complete" : "Close", false,
                 canRecoverActivation ? () => StartRecovery("Rollback") : null,
@@ -60,6 +63,7 @@ namespace TldModManager
 
         private void StartRecovery(string mode)
         {
+            recoveryStartError = null;
             try
             {
                 string helperPath = Path.Combine(DllPackage.Root, Guid.NewGuid().ToString("N") + ".recovery.ps1");
@@ -77,13 +81,14 @@ namespace TldModManager
                     helperPath, "-Plan", recoveryPlan, "-Mode", mode, "-WaitForGamePid", game.Id.ToString() })
                     start.ArgumentList.Add(arg);
                 using var helper = Process.Start(start) ?? throw new IOException("Could not start the recovery helper.");
-                exitPlanAttempted = true;
+                exitPlanPrepared = true;
                 recoveryPlan = null;
                 Application.Quit();
             }
             catch (Exception error)
             {
-                LoggerInstance.Warning("Recovery could not be started: " + error.Message);
+                recoveryStartError = "Recovery could not be started. The transaction plan was retained.";
+                LoggerInstance.Error(recoveryStartError + " " + error);
             }
         }
     }

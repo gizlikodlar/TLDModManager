@@ -18,6 +18,7 @@ namespace TldModManager
         // Boxed so a scan and an in-flight refresh can exchange the stamp atomically.
         internal object FileStamp;
         internal Guid? LoadedModule;
+        internal Inventory.DependencyMetadata Dependencies;
 
         internal ModRow(string name, string version, string file, ModState state, string path)
         {
@@ -32,8 +33,31 @@ namespace TldModManager
     {
         private static readonly object MetadataLock = new();
         private readonly record struct DiskIdentity(string Name, string Version, Guid Module);
-        private static readonly Dictionary<string, (DllPackage.FileStamp Stamp, DiskIdentity[] Identities)> DiskMetadata =
+        internal sealed class DependencyMetadata
+        {
+            internal readonly string Name;
+            internal readonly Version Version;
+            internal readonly Dictionary<string, Version> Required;
+            internal readonly HashSet<string> Optional;
+
+            internal DependencyMetadata(string name, Version version, Dictionary<string, Version> required, HashSet<string> optional)
+            {
+                Name = name;
+                Version = version;
+                Required = required;
+                Optional = optional;
+            }
+        }
+        private readonly record struct DiskInspection(DiskIdentity[] Identities, DependencyMetadata Dependencies);
+        private static readonly Dictionary<string, (DllPackage.FileStamp Stamp, DiskInspection Inspection)> DiskMetadata =
             new(StringComparer.OrdinalIgnoreCase);
+
+        internal static bool IsPluginPath(string path)
+        {
+            if (string.IsNullOrEmpty(path) || string.IsNullOrEmpty(MelonEnvironment.PluginsDirectory)) return false;
+            string root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(MelonEnvironment.PluginsDirectory));
+            return Path.GetFullPath(path).StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+        }
 
         internal static List<ModRow> Read() => ReadFiles(CaptureLoaded(), CancellationToken.None);
 
@@ -65,11 +89,13 @@ namespace TldModManager
                     row.FileStamp = stamp;
                     if (row.LoadedModule.HasValue)
                     {
-                        var disk = ReadMetadata(row.Path, stamp);
+                        var inspection = ReadMetadata(row.Path, stamp);
+                        row.Dependencies = inspection.Dependencies;
+                        var disk = inspection.Identities;
                         var replacement = Array.Find(disk, candidate => candidate.Name == row.Name);
                         if (replacement.Name != null && (replacement.Version != row.Version || replacement.Module != row.LoadedModule))
                         {
-                            rows[i] = DiskRow(row.Path, ModState.Enabled, stamp, replacement);
+                            rows[i] = DiskRow(row.Path, ModState.Enabled, stamp, replacement, inspection.Dependencies);
                         }
                         else if (replacement.Name == null && disk.Length > 0 &&
                             disk[0].Module != row.LoadedModule)
@@ -126,8 +152,9 @@ namespace TldModManager
                 {
                     var stamp = DllPackage.ReadFileStamp(path);
                     var state = disabled ? ModState.Disabled : ModState.FailedToLoad;
-                    foreach (var identity in ReadMetadata(path, stamp))
-                        rows.Add(DiskRow(path, state, stamp, identity));
+                    var inspection = ReadMetadata(path, stamp);
+                    foreach (var identity in inspection.Identities)
+                        rows.Add(DiskRow(path, state, stamp, identity, inspection.Dependencies));
                 }
                 catch (BadImageFormatException)
                 {
@@ -140,16 +167,19 @@ namespace TldModManager
             }
         }
 
-        private static ModRow DiskRow(string path, ModState state, DllPackage.FileStamp? stamp, DiskIdentity identity) =>
+        private static ModRow DiskRow(string path, ModState state, DllPackage.FileStamp? stamp, DiskIdentity identity, DependencyMetadata dependencies) =>
             new(identity.Name, identity.Version, Path.GetFileName(path), state, path)
-                { FileStamp = stamp, LoadedModule = identity.Module };
+                { FileStamp = stamp, LoadedModule = identity.Module, Dependencies = dependencies };
 
-        private static DiskIdentity[] ReadMetadata(string path, DllPackage.FileStamp? stamp)
+        internal static DependencyMetadata ReadDependencyMetadata(string path) =>
+            ReadMetadata(path, DllPackage.ReadFileStamp(path)).Dependencies;
+
+        private static DiskInspection ReadMetadata(string path, DllPackage.FileStamp? stamp)
         {
             if (stamp.HasValue)
                 lock (MetadataLock)
                     if (DiskMetadata.TryGetValue(path, out var cached) && cached.Stamp == stamp)
-                        return cached.Identities;
+                        return cached.Inspection;
 
             using var assembly = AssemblyDefinition.ReadAssembly(path);
             var result = new List<DiskIdentity>();
@@ -161,14 +191,20 @@ namespace TldModManager
                 string version = attribute.ConstructorArguments[2].Value as string ?? "Unknown";
                 result.Add(new DiskIdentity(name, version, assembly.MainModule.Mvid));
             }
-            var rows = result.ToArray();
+            DependencyMetadata dependencies = null;
+            try { dependencies = DllPackage.ReadDependencyMetadata(assembly); }
+            catch (Exception error) when (error is IOException or ArgumentException or AssemblyResolutionException or InvalidOperationException)
+            {
+                // Keep the mod visible even when optional or required dependency attributes are unreadable.
+            }
+            var inspection = new DiskInspection(result.ToArray(), dependencies);
             if (stamp.HasValue)
                 lock (MetadataLock)
                 {
                     if (DiskMetadata.Count >= 2048 && !DiskMetadata.ContainsKey(path)) DiskMetadata.Clear();
-                    DiskMetadata[path] = (stamp.Value, rows);
+                    DiskMetadata[path] = (stamp.Value, inspection);
                 }
-            return rows;
+            return inspection;
         }
     }
 }

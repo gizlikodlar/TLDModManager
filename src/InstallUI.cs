@@ -10,7 +10,12 @@ namespace TldModManager
     {
         private enum AddPage { Closed, Menu, GitHub, Catalog, Removed, Review, Uninstall }
         private readonly record struct InstallDraft(string File, string Path, string Hash, DllPackage.PackageIdentity Identity, string Origin,
-            string ReleaseAsset = null, string TagPrefix = null, bool Prereleases = false, DllPackage.ArchiveLayout Package = null, string AliasTag = null);
+            string ReleaseAsset = null, string TagPrefix = null, bool Prereleases = false, DllPackage.ArchiveLayout Package = null, string AliasTag = null,
+            bool MissingPublishedChecksum = false, string TestedLoader = null)
+        {
+            internal string SelectedFile { get; init; } = null;
+            internal string CachedVersion { get; init; } = null;
+        }
         private readonly record struct RemovedPackage(string File, string Path, string Hash, string Name, string Version, DateTime Archived, DllPackage.ArchiveLayout Package = null, string AliasTag = null);
         private AddPage addPage;
         private Vector2 addScroll;
@@ -24,9 +29,12 @@ namespace TldModManager
         private List<DllPackage.Asset> addReleases;
         private string selectedAsset, fetchedRepository;
         private List<ReleaseChecks.Entry> catalog;
-        private bool catalogLoading;
-        private bool HasBrowseCatalog => catalog?.Count > 0 && catalog[0].CatalogError == null;
+        private bool HasBrowseCatalog => catalog != null &&
+            (selectedSource != CommunitySource || catalog.Count > 0 && catalog[0].CatalogError == null);
         private List<RemovedPackage> removedPackages;
+        private List<RemovedPackage> deleteBackupReview;
+        private bool deleteAllBackups;
+        private Vector2 deleteBackupScroll;
         private InstallDraft draftInstall;
         private readonly List<InstallDraft> newInstalls = new();
         private readonly HashSet<ModRow> removals = new();
@@ -53,11 +61,14 @@ namespace TldModManager
             if (addPage == AddPage.Menu) return AddMenuRect();
             var panel = Logical(PanelRect);
             float height = addPage == AddPage.Catalog ? panel.height - 52 : panel.height - 96;
-            return DialogBounds(Mathf.Max(panel.height * .78f, height));
+            float desired = Mathf.Max(panel.height * .78f, height);
+            if (addPage == AddPage.Removed) desired = Mathf.Min(desired, Screen.height / Scale * .90f);
+            return DialogBounds(desired);
         }
 
         private void ShowAdd(AddPage page)
         {
+            deleteBackupReview = null;
             CloseCatalogChoices();
             browseMenu = -1;
             if (addPage == AddPage.Uninstall && page != AddPage.Uninstall)
@@ -69,6 +80,7 @@ namespace TldModManager
             else DiscardInstall(draftInstall);
             draftPlan = null;
             draftInstall = default;
+            if (page == AddPage.Closed) catalogSearch = "";
             addPage = page;
             ++addRequest;
             addBusy = false;
@@ -147,7 +159,7 @@ namespace TldModManager
             Text(new Rect(x, rect.y + 5, w - 70, 54), (addPage == AddPage.Review && draftInstall.Origin == "Local backup" ? "Review Restoration" : AddTitle(addPage)), 27, Ink, true);
             if (CloseButton(rect)) { ShowAdd(AddPage.Closed); return; }
             Rule(x, y - 8, w);
-            if (addPage != AddPage.Menu)
+            if (addPage != AddPage.Menu && addPage != AddPage.Catalog)
             {
                 if (DrawNavigationBack(new Rect(x, y, 108, 32))) { ShowAdd(addPage == AddPage.Review ? reviewReturn : AddPage.Menu); return; }
                 y += 39;
@@ -226,7 +238,7 @@ namespace TldModManager
                         break;
                     case 2:
                         ShowAdd(AddPage.Catalog);
-                        if (!HasBrowseCatalog) LoadCatalog();
+                        SelectBrowseSource(selectedSource);
                         break;
                     case 3:
                         ShowAdd(AddPage.Removed);
@@ -275,13 +287,18 @@ namespace TldModManager
             finally { GUI.EndScrollView(); }
         }
 
+        private string lastCatalogFrame;
+        private int catalogFrameSamples;
+
         private void DrawCatalog(float x, float y, float w, float bottom)
         {
+            long frameStart = System.Diagnostics.Stopwatch.GetTimestamp();
+            y = DrawCatalogSources(x, y, w);
             if (!HasBrowseCatalog)
             {
                 float centerX = x + w / 2;
                 float centerY = (y + bottom) / 2;
-                if (catalogLoading)
+                if (loadingSources.Contains(selectedSource))
                 {
                     if (Event.current.type == EventType.Repaint)
                         DrawSpinner(new Rect(centerX - 15, centerY - 50, 30, 30));
@@ -296,12 +313,11 @@ namespace TldModManager
                     Text(new Rect(x, centerY - 10, w, 30), "Could not load the mod catalog. Try again shortly.", 17, Muted,
                         alignment: TextAnchor.MiddleCenter);
                     if (Control(new Rect(centerX - 56, centerY + 28, 112, 36), "Retry", Green, primary: true))
-                        LoadCatalog();
+                        SelectBrowseSource(selectedSource);
                 }
                 return;
             }
-            Text(new Rect(x, y, 80, 35), "Search", 19, Muted);
-            string search = RepositoryField(1, new Rect(x + 82, y, w - 82, 35), catalogSearch, 90);
+            string search = RepositoryField(1, new Rect(x, y, w, 35), catalogSearch, 90, "Search mods...");
             if (search != catalogSearch) { catalogSearch = search; catalogScroll = Vector2.zero; }
             y += 48;
             float filterY = y;
@@ -319,8 +335,8 @@ namespace TldModManager
             for (int i = 0; i < results.Count; i++)
             {
                 float nameWidth = CatalogNameWidth(results[i], w);
-                rowHeights[i] = Mathf.Max(33, nameStyle.CalcHeight(new GUIContent(results[i].Name), nameWidth)) + 78 +
-                    (CatalogPublisherLink(results[i]) != null ? 30 : 0);
+                rowHeights[i] = Mathf.Max(33, nameStyle.CalcHeight(new GUIContent(results[i].Name), nameWidth)) + 84 +
+                    (CatalogPublisherLink(results[i]) != null ? 24 : 0);
                 listHeight += rowHeights[i];
             }
             if (browseMenu >= 0 && Event.current.type != EventType.Repaint)
@@ -340,7 +356,7 @@ namespace TldModManager
                     top += rowHeights[i];
                     if (top <= catalogScroll.y) continue;
                     string publisherLink = CatalogPublisherLink(entry);
-                    float labelHeight = rowHeights[i] - 78 - (publisherLink != null ? 30 : 0);
+                    float labelHeight = rowHeights[i] - 84 - (publisherLink != null ? 24 : 0);
                     var local = rows.Find(row => MatchesCatalog(row, entry));
                     bool uninstalling = local != null && removals.Contains(local);
                     bool pending = local?.State == ModState.PendingRestart || CatalogInstallPending(entry);
@@ -356,13 +372,21 @@ namespace TldModManager
                         unavailable != null ? Muted : Green;
                     nameStyle.normal.textColor = Ink;
                     GUI.Label(new Rect(0, rowY, CatalogNameWidth(entry, w), labelHeight), displayName, nameStyle);
+                    if (!string.IsNullOrEmpty(entry.Description) &&
+                        new Rect(0, rowY, CatalogNameWidth(entry, w), labelHeight).Contains(Event.current.mousePosition))
+                        hoverExplanation = entry.Description;
                     string compatibility = CatalogCompatibility.Display(status, ReleaseChecks.GameVersion);
-                    Text(new Rect(0, rowY + labelHeight, w - 20, 25), $"{entry.Author}  |  v{entry.Version}  |  {compatibility}", 16, CompatibilityColor(status));
+                    if (entry.GitHubStable != null && ModVersion.Parse(entry.GitHubStable) != ModVersion.Parse(entry.Version))
+                        compatibility += " (community version)";
+                    string versionLabels = entry.GitHubStable == null ? $"v{entry.Version}" :
+                        $"Community v{entry.Version} / GitHub v{entry.GitHubStable}";
+                    Text(new Rect(0, rowY + labelHeight, w - 20, 25), $"{entry.Author}  |  {versionLabels}  |  {compatibility}", 16, CompatibilityColor(status));
                     string tested = entry.CatalogError ?? (string.IsNullOrEmpty(entry.Game) && string.IsNullOrEmpty(entry.Loader)
                         ? "Last tested version not listed"
-                        : $"Last tested: TLD {PresentCatalogVersion(entry.Game)} / ML {PresentCatalogVersion(entry.Loader)}");
+                        : $"Last tested: TLD {PresentCatalogVersion(entry.Game)} / ML {DisplayMelonLoaderVersion(entry.Loader)}");
                     Text(new Rect(0, rowY + labelHeight + 25, w - 20, 25), tested, 16, Muted);
-                    Text(new Rect(0, rowY + labelHeight + 50, w - 20, 25), entry.CatalogError != null ? "" : "Dependencies: " +
+                    Text(new Rect(0, rowY + labelHeight + 50, w - 20, 25), entry.CatalogError != null ? "" :
+                        "Dependencies: " +
                         (entry.Dependencies.Length == 0 ? "None listed" : string.Join(", ", entry.Dependencies)), 16, Muted);
                     float actionWidth = LabelStyle(18, false, TextAnchor.MiddleCenter).CalcSize(new GUIContent(action)).x + 26;
                     var actionArea = new Rect(w - 22 - actionWidth, rowY, actionWidth, 33);
@@ -374,10 +398,24 @@ namespace TldModManager
                     else
                     {
                         Text(actionArea, action, 18, actionColor, alignment: TextAnchor.MiddleCenter);
-                        if (unavailable != null && actionArea.Contains(Event.current.mousePosition)) hoverExplanation = unavailable;
+                        if (installed && IsManagerCatalogEntry(entry))
+                        {
+                            if (!addBusy && Click(actionArea, "Manage Mod"))
+                            {
+                                ShowAdd(AddPage.Closed);
+                                OpenHistory(local, Logical(RevealedPanel()).position);
+                            }
+                            if (actionArea.Contains(Event.current.mousePosition)) hoverExplanation = "Manage Mod";
+                        }
+                        else if (unavailable != null && actionArea.Contains(Event.current.mousePosition))
+                            hoverExplanation = unavailable;
                     }
                     if (publisherLink != null)
-                        DrawPublisherLink(new Rect(0, top - 30, 210, 28), publisherLink);
+                    {
+                        DrawPublisherLink(new Rect(0, top - 28, 210, 24), publisherLink, browse: true);
+                        if (entry.RequiresMultipleFiles && ReleaseChecks.PublisherReleases(entry) is string releasesLink)
+                            DrawPublisherLink(new Rect(215, top - 28, 210, 24), releasesLink);
+                    }
                     Rule(0, top - 2, w - 18);
                 }
             }
@@ -386,16 +424,49 @@ namespace TldModManager
                 GUI.EndScrollView();
             }
             DrawBrowseFilterMenu(x, filterY, w, bottom, choices);
+            if (catalogFrameSamples < 40 && Event.current.type == EventType.Repaint)
+            {
+                string frameKey = selectedSource + "|" + catalog.Count + "|" + catalogSearch + "|" + string.Join(",", browseSelections);
+                if (frameKey != lastCatalogFrame)
+                {
+                    lastCatalogFrame = frameKey;
+                    catalogFrameSamples++;
+                    double elapsed = 1000d * (System.Diagnostics.Stopwatch.GetTimestamp() - frameStart) /
+                        System.Diagnostics.Stopwatch.Frequency;
+                    LoggerInstance.Msg($"Browse repaint: {results.Count}/{catalog.Count}, search length {catalogSearch?.Length ?? 0}, " +
+                        $"filters [{string.Join(",", browseSelections)}], {elapsed:F2} ms.");
+                }
+            }
         }
 
-        private string CatalogPublisherLink(ReleaseChecks.Entry entry) =>
-            entry.RequiresMultipleFiles && !entry.Blocked && !rows.Exists(row => MatchesCatalog(row, entry))
-                ? ReleaseChecks.PublisherReleases(entry) : null;
-
-        private void DrawPublisherLink(Rect area, string url)
+        private static string CatalogPublisherLink(ReleaseChecks.Entry entry)
         {
-            Text(area, "View GitHub Releases", 17, area.Contains(Event.current.mousePosition) ? Ink : Green);
-            if (Click(area, "Open publisher's GitHub releases")) Application.OpenURL(url);
+            string repo = ReleaseChecks.Repository("https://github.com/" + entry.Repository);
+            return repo == null ? entry.Website : "https://github.com/" + repo + "#readme";
+        }
+
+        private void DrawPublisherLink(Rect area, string url, bool browse = false)
+        {
+            var uri = new Uri(url);
+            string label = uri.IdnHost switch
+            {
+                "github.com" => uri.Fragment == "#readme" ? "GitHub README" : "View GitHub Releases",
+                "nexusmods.com" or "www.nexusmods.com" => "Nexus Mods Page",
+                _ => "Mod Website"
+            };
+            Color color = browse && label == "GitHub README" ? BrowseReadmeColor : Green;
+            Text(area, label, 17, area.Contains(Event.current.mousePosition) ? Ink : color);
+            if (Click(area, label)) OpenDocumentation(url);
+        }
+        private Color BrowseReadmeColor
+        {
+            get
+            {
+                if (preferences.Palette != PaletteChoice.Custom) return Rgb(0x93B4D8);
+                var surface = Surface.linear;
+                float luminance = .2126f * surface.r + .7152f * surface.g + .0722f * surface.b;
+                return luminance < .18f ? Rgb(0x93B4D8) : Rgb(0x173557);
+            }
         }
 
         private float CatalogNameWidth(ReleaseChecks.Entry entry, float width)
@@ -414,24 +485,35 @@ namespace TldModManager
 
         private void DrawRemoved(float x, float y, float w, float bottom)
         {
+            var all = removedPackages?.FindAll(CanOfferBackupDeletion);
+            if (Control(new Rect(x + w - 205, y, 205, 34), "Delete All Backups", RemoveColor,
+                !addBusy && all?.Count > 0, destructive: true))
+                OpenBackupDeletion(all, true);
+            y += 43;
             if (removedPackages == null) return;
-            var available = removedPackages.FindAll(item => !rows.Exists(row => SameName(row.File, item.File) || SameName(row.Name, item.Name)));
-            if (available.Count == 0) Text(new Rect(x, y, w, 38), "No uninstalled mods with local backups.", 19, Muted);
+            if (removedPackages.Count == 0) Text(new Rect(x, y, w, 38), "No uninstalled mods with local backups.", 19, Muted);
             var viewport = new Rect(x, y, w, Mathf.Max(1, bottom - y));
-            addScroll = GUI.BeginScrollView(viewport, addScroll, new Rect(0, 0, w - 16, available.Count * 65));
+            addScroll = GUI.BeginScrollView(viewport, addScroll, new Rect(0, 0, w - 16, removedPackages.Count * 65));
             try
             {
-                for (int i = 0; i < available.Count; i++)
+                for (int i = 0; i < removedPackages.Count; i++)
                 {
-                    var item = available[i];
-                    Text(new Rect(0, i * 65, w - 155, 32), item.Name, 21, Ink);
-                    Text(new Rect(0, i * 65 + 29, w - 155, 27), $"v{item.Version}  |  Local backup", 17, Muted);
+                    var item = removedPackages[i];
+                    bool installed = rows.Exists(row => SameName(row.File, item.File) || SameName(row.Name, item.Name));
+                    Text(new Rect(0, i * 65, w - 238, 32), item.Name, 21, Ink);
+                    Text(new Rect(0, i * 65 + 29, w - 238, 27), $"v{item.Version}  |  Local backup", 17, Muted);
                     Rule(0, i * 65 + 63, w - 20);
-                    if (Control(new Rect(w - 130, i * 65, 110, 36), "Restore", Green, !addBusy, primary: true))
+                    if (Control(new Rect(w - 216, i * 65, 110, 36), "Restore", Green, !addBusy && !installed, primary: true))
                     {
                         if (item.Package != null) PrepareArchiveRestore(item);
-                        else PrepareInstall(item.File, new DllPackage.Asset(item.Version, item.Hash, null, new FileInfo(item.Path).Length, item.Path), "Local backup");
+                        else PrepareRemovedDllRestore(item);
                     }
+                    var delete = new Rect(w - 98, i * 65, 78, 36);
+                    bool canDelete = CanOfferBackupDeletion(item);
+                    if (!canDelete && delete.Contains(Event.current.mousePosition))
+                        hoverExplanation = "This backup is protected by a pending operation or contains archived settings.";
+                    if (Control(delete, "Delete", RemoveColor, !addBusy && canDelete, destructive: true))
+                        OpenBackupDeletion(new List<RemovedPackage> { item }, false);
                 }
             }
             finally { GUI.EndScrollView(); }
@@ -441,33 +523,84 @@ namespace TldModManager
         {
             var item = draftInstall;
             bool restoring = item.Origin == "Local backup";
+            var packages = draftPlan?.Items ?? new List<InstallDraft> { item };
+            bool localFile = item.SelectedFile != null;
+            bool review = packages.Exists(candidate =>
+                RequiresPackageReview(candidate.MissingPublishedChecksum, candidate.TestedLoader));
             var details = new List<DialogRow>
             {
-                new(item.Identity.Name, Heading: true),
-                new("Version", "v" + item.Identity.Version, Green),
-                new("Publisher", item.Identity.Author),
-                new("Source", item.Origin),
+                new("Source", localFile ? "Local file" : item.Origin),
                 new("Target", "Mods/" + (item.Package == null ? item.File : item.Package.Folder + "/" + item.Package.Main)),
                 new("Required mods", item.Identity.RequiredMods.Length == 0 ? "None declared" : string.Join(", ", item.Identity.RequiredMods), Divider: true)
             };
+            if (!string.IsNullOrWhiteSpace(item.Identity.Author))
+                details.Insert(0, new DialogRow("Publisher", item.Identity.Author));
+            if (localFile) details.Insert(0, new DialogRow("Selected file", item.SelectedFile));
+            if (item.CachedVersion != null)
+                details.Add(new DialogRow("Latest version (cached)", "v" + item.CachedVersion));
+            if (!review && !localFile)
+            {
+                details.Insert(0, new DialogRow("Version", "v" + item.Identity.Version, Green));
+                details.Insert(0, new DialogRow(item.Identity.Name, Heading: true));
+            }
             if (item.Package != null)
                 details.Add(new DialogRow("Package files", item.Package.Files.Count.ToString()));
             if (draftPlan != null)
             {
                 details.Add(new DialogRow("Installation Plan", Heading: true));
                 foreach (var dependency in draftPlan.Items)
-                    details.Add(new DialogRow(dependency.Identity.Name, "Install v" + dependency.Identity.Version, Green, Divider: true));
+                    if (!review && !localFile)
+                        details.Add(new DialogRow(dependency.Identity.Name, "Install v" + dependency.Identity.Version, Green, Divider: true));
                 foreach (var dependency in draftPlan.Enable)
                     details.Add(new DialogRow(dependency.Name, "Enable", Green, Divider: true));
                 foreach (var dependency in draftPlan.AlreadyInstalled)
                     details.Add(new DialogRow(dependency, "Already installed", Green, Divider: true));
             }
             if (!string.IsNullOrWhiteSpace(addMessage)) details.Add(new DialogRow(addMessage, Tint: ErrorColor));
-            DrawDialog(restoring ? "Review Restoration" : "Review Installation", details,
-                new[] { new DialogNotice("Compatibility may be unconfirmed.", Pending),
-                    new DialogNotice("Restart required to apply changes.", Pending) },
-                ref addScroll, restoring ? "Confirm Restore" : "Confirm Installation", false,
+            var warnings = new List<DialogNotice>();
+            if (review || localFile)
+                foreach (var candidate in packages)
+                    AddPackageVerification(candidate.Identity.Name, candidate.Identity.Version, candidate.Origin,
+                        candidate.Hash, candidate.MissingPublishedChecksum, candidate.TestedLoader, details, warnings,
+                        includeVerified: true, remote: candidate.ReleaseAsset != null || candidate.MissingPublishedChecksum);
+            warnings.Add(new DialogNotice("Game compatibility may be unconfirmed.", Pending));
+            warnings.Add(new DialogNotice("Restart required to apply changes.", Pending));
+            DrawDialog(review || localFile ? "Package Verification" : restoring ? "Review Restoration" : "Review Installation", details,
+                warnings.ToArray(),
+                ref addScroll, review ? "Install Anyway" : restoring ? "Confirm Restore" : "Confirm Installation", false,
                 () => ShowAdd(reviewReturn), QueueInstall);
+        }
+
+        internal static bool RequiresPackageReview(bool missingChecksum, string testedLoader) =>
+            missingChecksum || testedLoader != null &&
+                !CatalogCompatibility.SameLoaderVersion(testedLoader, ReleaseChecks.LoaderVersion);
+
+        private bool AddPackageVerification(string name, string version, string repository, string digest,
+            bool missingChecksum, string testedLoader, List<DialogRow> details, List<DialogNotice> warnings,
+            bool includeVerified = false, bool remote = true)
+        {
+            bool loaderUnconfirmed = RequiresPackageReview(false, testedLoader);
+            if (!includeVerified && !RequiresPackageReview(missingChecksum, testedLoader)) return false;
+            details.Add(new DialogRow(name, "v" + version, Heading: true));
+            if (repository != "Local file") details.Add(new DialogRow("Repository", repository));
+            if (remote)
+                details.Add(new DialogRow("Published checksum", missingChecksum ? "Unavailable" : "Verified",
+                    missingChecksum ? Pending : Green));
+            details.Add(new DialogRow("DLL identity and release version", "Verified", Green));
+            details.Add(new DialogRow("Staged DLL SHA-256 (local)", digest));
+            details.Add(new DialogRow("Installed MelonLoader", DisplayMelonLoaderVersion(ReleaseChecks.LoaderVersion)));
+            details.Add(new DialogRow("Last Tested MelonLoader", DisplayMelonLoaderVersion(testedLoader)));
+            if (missingChecksum)
+            {
+                var notice = new DialogNotice("This release does not provide a verifiable checksum. Install only if you trust the publisher.", Pending);
+                if (!warnings.Contains(notice)) warnings.Add(notice);
+            }
+            if (loaderUnconfirmed)
+            {
+                var notice = new DialogNotice("MelonLoader compatibility is unconfirmed. The mod may still work with your installed version.", Pending);
+                if (!warnings.Contains(notice)) warnings.Add(notice);
+            }
+            return missingChecksum || loaderUnconfirmed;
         }
 
         private void DrawRemove(ModRow row, Rect popup)
@@ -483,12 +616,12 @@ namespace TldModManager
             }
             float center = popup.center.x;
 
-            if (Control(new Rect(center - 106, y + 5, 212, 36), "Uninstall Mod", RemoveColor, !Busy(row) && !staged.ContainsKey(row),
+            if (Control(new Rect(center - 106, y + 5, 212, 36), "Uninstall Mod", RemoveColor, !Busy(row) && !IsRowPendingRestart(row),
                 trash: true, destructive: true))
             {
                 try
                 {
-                    dependencyGraph ??= DllPackage.ReadDependencies(rows);
+                    dependencyGraph ??= DllPackage.ReadDependencies(rows, compatibilityEntries);
                     var affected = dependencyGraph.Closure(row, false);
                     affected.Remove(row);
                     

@@ -15,8 +15,8 @@ namespace TldModManager
         private UpdatePreferences preferences = UpdatePreferences.Default;
         private Action syncModSettings;
         private bool automaticUpdateChecks = true;
-        private AutomaticCheckInterval automaticInterval = AutomaticCheckInterval.Hour;
-        private bool includeDisabledMods;
+        private AutomaticCheckInterval automaticInterval = UpdatePreferences.DefaultInterval;
+        private bool includeDisabledMods = UpdatePreferences.DefaultIncludeDisabled;
 
         public override void OnInitializeMelon()
         {
@@ -64,7 +64,7 @@ namespace TldModManager
             automaticInterval = interval;
             includeDisabledMods = includeDisabled;
             if (!enabled) pendingMenuEntry = null;
-            if (activeCheckIsAutomatic && (!enabled || excludeMore))
+            if ((activeCheckIsAutomatic || activeCheckIsTargeted) && (!enabled || excludeMore))
                 releaseCancellation?.Cancel();
         }
     }
@@ -78,15 +78,15 @@ namespace TldModManager
         [Description("Only check for updates when entering the main menu if the selected time has elapsed since the last check. No periodic checks during gameplay.")]
         [Choice("Every main menu entry", "5 minutes", "15 minutes", "30 minutes", "1 hour",
             "3 hours", "6 hours", "12 hours", "24 hours")]
-        public int MinimumAutomaticCheckInterval = (int)AutomaticCheckInterval.Hour;
+        public int MinimumAutomaticCheckInterval = (int)UpdatePreferences.DefaultInterval;
 
         [Name("Include Disabled Mods")]
         [Description("Include disabled mods in automatic checks. Manual checks always include them.")]
-        public bool IncludeDisabledMods = false;
+        public bool IncludeDisabledMods = UpdatePreferences.DefaultIncludeDisabled;
 
         [Name("Color Theme")]
-        [Description("Edit Custom colors from Global Settings → Color Theme in the Mods panel.")]
-        [Choice("Modern Dark", "Hearth", "Glacier", "Modern Green", "Custom")]
+        [Description("Edit Custom colors from Global Settings -> Color Theme in the Mods panel.")]
+        [Choice("Modern Dark", "Hearth", "Glacier", "Modern Green", "Custom", "Midnight")]
         public int ColourPalette = (int)UpdatePreferences.DefaultPalette;
 
         private string customPaletteHex = "";
@@ -113,7 +113,7 @@ namespace TldModManager
         }
     }
 
-    internal enum PaletteChoice { ModernDark, Hearth, Glacier, ModernGreen, Custom }
+    internal enum PaletteChoice { ModernDark, Hearth, Glacier, ModernGreen, Custom, Midnight }
 
     internal readonly record struct UpdatePreferences(bool Automatic, AutomaticCheckInterval Interval,
         bool IncludeDisabled, PaletteChoice Palette, string CustomPaletteHex = "")
@@ -121,11 +121,13 @@ namespace TldModManager
         internal const string FileName = "TldModManager.json";
         internal const int CurrentPaletteSchema = 2;
         private static string SettingsPath => Path.Combine(MelonEnvironment.ModsDirectory, FileName);
-        internal const PaletteChoice DefaultPalette = PaletteChoice.Hearth;
-        internal static UpdatePreferences Default => new(true, AutomaticCheckInterval.Hour, false, DefaultPalette);
+        internal const PaletteChoice DefaultPalette = PaletteChoice.Midnight;
+        internal const AutomaticCheckInterval DefaultInterval = AutomaticCheckInterval.EveryMenu;
+        internal const bool DefaultIncludeDisabled = true;
+        internal static UpdatePreferences Default => new(true, DefaultInterval, DefaultIncludeDisabled, DefaultPalette);
 
         internal static PaletteChoice GetPalette(int value) =>
-            value >= 0 && value <= (int)PaletteChoice.Custom ? (PaletteChoice)value : DefaultPalette;
+            value >= 0 && value <= (int)PaletteChoice.Midnight ? (PaletteChoice)value : DefaultPalette;
 
         internal static UpdatePreferences Load()
         {
@@ -150,7 +152,7 @@ namespace TldModManager
                 automatic.ValueKind != JsonValueKind.False;
             var interval = root.TryGetProperty("MinimumAutomaticCheckInterval", out var minimum) &&
                 minimum.ValueKind == JsonValueKind.Number && minimum.TryGetInt32(out int value)
-                ? AutomaticCheckOptions.Interval(value) : AutomaticCheckInterval.Hour;
+                ? AutomaticCheckOptions.Interval(value) : DefaultInterval;
             bool disabled = root.TryGetProperty("IncludeDisabledMods", out var included) &&
                 included.ValueKind == JsonValueKind.True;
             var palette = DefaultPalette;
@@ -162,11 +164,12 @@ namespace TldModManager
                     version >= CurrentPaletteSchema;
                 oldPaletteIndex = !current && choice is 4 or 5;
                 palette = oldPaletteIndex
-                    ? (choice == 4 ? PaletteChoice.Hearth : PaletteChoice.Custom)
+                    ? (choice == 4 ? DefaultPalette : PaletteChoice.Custom)
                     : GetPalette(choice);
             }
             string custom = root.TryGetProperty("CustomPaletteHex", out var hex) && hex.ValueKind == JsonValueKind.String
                 ? ThemeHex.Normalize(hex.GetString()) : "";
+            if (palette == PaletteChoice.Custom && string.IsNullOrEmpty(custom)) palette = DefaultPalette;
             return new(legacy?.Enabled ?? enabled, legacy?.Interval ?? interval, disabled, palette, custom);
         }
 
@@ -196,7 +199,7 @@ namespace TldModManager
     internal static class AutomaticCheckOptions
     {
         internal static AutomaticCheckInterval Interval(int value) =>
-            value >= 0 && value <= (int)AutomaticCheckInterval.Hours24 ? (AutomaticCheckInterval)value : AutomaticCheckInterval.Hour;
+            value >= 0 && value <= (int)AutomaticCheckInterval.Hours24 ? (AutomaticCheckInterval)value : UpdatePreferences.DefaultInterval;
 
         internal static (bool Enabled, AutomaticCheckInterval Interval)? LegacySettings(string json)
         {

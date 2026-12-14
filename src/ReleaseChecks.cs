@@ -24,21 +24,34 @@ namespace TldModManager
             internal string InstalledDigest { get; init; } = null;
             internal object ObservedFile { get; init; } = null;
             internal string CatalogVersion { get; init; } = null;
+            internal string VersionSource { get; init; } = null;
         }
-        internal readonly record struct Entry(string Repository, string File, string Name, string Version, string Game, string Loader, bool Eligible, bool Blocked, string Author, string[] Dependencies, bool SingleDll, string Status, string Tag = null, bool RequiresMultipleFiles = false, bool LatestAsset = false, string CatalogError = null, DateTime? Updated = null, string[] Categories = null, bool HasCatalogError = false, bool Beta = false);
+        internal readonly record struct Entry(string Repository, string File, string Name, string Version, string Game, string Loader, bool Eligible, bool Blocked, string Author, string[] Dependencies, bool SingleDll, string Status, string Tag = null, bool RequiresMultipleFiles = false, bool LatestAsset = false, string CatalogError = null, DateTime? Updated = null, string[] Categories = null, bool HasCatalogError = false, bool Beta = false, string Description = null, bool Custom = false, string GitHubStable = null, string GitHubAsset = null, bool Plugin = false, string Website = null);
         internal readonly record struct Report(Result[] Releases, List<Entry> Catalog, DllPackage.MetadataStatistics Metadata, CatalogStatistics CatalogHttp);
         internal readonly record struct SourceOptions(string Repository, string Asset, string TagPrefix, bool Prereleases, string AliasTag = null);
         private static readonly object RegistryLock = new();
 
-        internal static Task<Report> ReadAsync(List<ModRow> rows, CancellationToken token) =>
-            CheckAsync(rows, true, false, token);
+        internal static Task<Report> ReadAsync(List<ModRow> rows, CancellationToken token, bool extended = false) =>
+            CheckAsync(rows, true, false, token, extended);
 
-        internal static Task<Report> ReadAutomaticAsync(List<ModRow> rows, bool includeDisabled, CancellationToken token) =>
-            CheckAsync(rows, includeDisabled, true, token);
+        internal static Task<Report> ReadAutomaticAsync(List<ModRow> rows, bool includeDisabled, CancellationToken token, bool extended = false) =>
+            CheckAsync(rows, includeDisabled, true, token, extended);
+
+        internal const string CheckDeferred = "Check deferred by update settings.";
+        internal const string ChecksOff = "Automatic update checks are off.";
+        internal const string DisabledCheck = "Automatic checks exclude disabled mods.";
+        internal const string QuotaDeferredPrefix = "GitHub rate limit reached";
+
+        internal static Task<Report> ReadChangedAsync(List<ModRow> rows, bool automatic, bool includeDisabled,
+            AutomaticCheckInterval interval, CancellationToken token) =>
+            CheckAsync(rows, true, false, token, extended: true, targeted: true,
+                allowAutomatic: automatic, includeDisabledAutomatic: includeDisabled, interval: interval);
 
         private readonly record struct ScheduledRow(ModRow Row, string Repository, string Method, long Revision);
 
-        private static async Task<Report> CheckAsync(List<ModRow> rows, bool includeDisabled, bool automatic, CancellationToken token)
+        private static async Task<Report> CheckAsync(List<ModRow> rows, bool includeDisabled, bool automatic, CancellationToken token, bool extended,
+            bool targeted = false, bool allowAutomatic = true, bool includeDisabledAutomatic = true,
+            AutomaticCheckInterval interval = AutomaticCheckInterval.EveryMenu)
         {
             var stats = new DllPackage.MetadataStatistics();
             DllPackage.CurrentMetadataStatistics.Value = stats;
@@ -67,8 +80,17 @@ namespace TldModManager
             if (automatic && known.Count == 0 && unresolved.Count == 0)
                 return new Report(Array.Empty<Result>(), new(), stats, new CatalogStatistics());
 
-            var catalog = ReadCatalogReport(token);
+            var catalog = targeted ? Task.FromResult(ManagerMod.ReadCachedExtendedCatalog()) :
+                extended ? ManagerMod.ReadExtendedCatalogReport(token) : ReadCatalogReport(token);
             var entries = CatalogEntries(catalog);
+            var custom = targeted ? Task.FromResult(ManagerMod.ReadCachedCollection()) : ManagerMod.CustomUpdateEntries(token);
+            var extendedEntries = extended ? FreshEntries(catalog) : Task.FromResult(new List<Entry>());
+            bool due = !targeted || history.IsDue(interval, DateTimeOffset.UtcNow);
+            string Defer(ScheduledRow scheduled) => !targeted ? null : !allowAutomatic ? ChecksOff :
+                scheduled.Row.State == ModState.Disabled && !includeDisabledAutomatic ? DisabledCheck : !due ? CheckDeferred : null;
+            Task<Result> Check(ScheduledRow scheduled) =>
+                Resolve(scheduled, catalog, entries, custom, extendedEntries, token, targeted, Defer(scheduled));
+
             var jobs = new List<Task<Result>>();
             Task<Result[]> completedJobs = null;
             try
@@ -81,14 +103,20 @@ namespace TldModManager
                     {
                         // Give catalog discovery a chance to enter the rate-limit queue.
                         while (started < known.Count && known[started].Repository == null)
-                            jobs.Add(Resolve(known[started++], catalog, entries, token));
-                        if (started < known.Count) jobs.Add(Resolve(known[started++], catalog, entries, token));
+                            jobs.Add(Check(known[started++]));
+                        if (started < known.Count) jobs.Add(Check(known[started++]));
                     }
                     var catalogEntries = await entries.ConfigureAwait(false);
+                    var discoveryEntries = catalogEntries;
+                    if (targeted)
+                    {
+                        discoveryEntries = new List<Entry>(catalogEntries);
+                        discoveryEntries.AddRange(await custom.ConfigureAwait(false));
+                    }
                     var remaining = known.GetRange(started, known.Count - started);
                     foreach (var row in unresolved)
                     {
-                        string repository = FindRepository(row.Row, catalogEntries);
+                        string repository = FindRepository(row.Row, discoveryEntries);
                         remaining.Add(repository == null ? row :
                             row with { Repository = repository, Method = "ModLists + installed SHA-256" });
                     }
@@ -97,7 +125,7 @@ namespace TldModManager
                     known.Sort((left, right) => history.Compare(left.Repository, right.Repository));
                 }
                 for (int i = started; i < known.Count && !token.IsCancellationRequested; i++)
-                    jobs.Add(Resolve(known[i], catalog, entries, token));
+                    jobs.Add(Check(known[i]));
                 completedJobs = Task.WhenAll(jobs);
                 var results = await completedJobs.ConfigureAwait(false);
                 var snapshot = await catalog.ConfigureAwait(false);
@@ -159,6 +187,12 @@ namespace TldModManager
         internal static async Task<List<Entry>> ReadCatalog(CancellationToken token) =>
             (await ReadCatalogReport(token).ConfigureAwait(false)).Entries;
 
+        private static async Task<List<Entry>> FreshEntries(Task<CatalogReport> task)
+        {
+            var report = await task.ConfigureAwait(false);
+            return report.Statistics.Stale ? new() : report.Entries;
+        }
+
         private static async Task<List<Entry>> CatalogEntries(Task<CatalogReport> catalog) =>
             (await catalog.ConfigureAwait(false)).Entries;
 
@@ -198,7 +232,7 @@ namespace TldModManager
             }
         }
 
-        private static List<Entry> ReadEntries(JsonElement items, JsonElement policy)
+        internal static List<Entry> ReadEntries(JsonElement items, JsonElement policy)
         {
             var entries = new List<Entry>();
             string catalogGame = Text(policy, "currentVersion");
@@ -273,7 +307,7 @@ namespace TldModManager
                 var entry = new Entry(source, file, name, version, game, loader, eligible, blocked, author,
                     dependencyNames.ToArray(), single, catalogStatus, tag, multiple, latestAsset,
                     Updated: CatalogFilters.ParseUpdated(Text(item, "Updated")), Categories: categories.ToArray(),
-                    HasCatalogError: !string.IsNullOrWhiteSpace(Text(item, "Error")), Beta: beta);
+                    HasCatalogError: !string.IsNullOrWhiteSpace(Text(item, "Error")), Beta: beta, Plugin: Text(item, "Type") == "plugin", Website: PublisherWebsite(Text(item, "ModUrl")));
                 string displayName = Text(item, "DisplayName");
                 if (!string.IsNullOrWhiteSpace(displayName) && !string.Equals(displayName, name, StringComparison.OrdinalIgnoreCase))
                     entries.Add(entry with { Name = displayName });
@@ -292,7 +326,7 @@ namespace TldModManager
 
         internal static bool TestedHere(Entry entry) =>
             Parse(entry.Game) is Version game && game == Parse(GameVersion) &&
-            CatalogCompatibility.SameLoaderVersion(entry.Loader, LoaderVersion);
+            CatalogCompatibility.SameTestedLoaderRelease(entry.Loader, LoaderVersion);
 
         internal static Entry FindCatalogEntry(List<Entry> entries, ModRow row, string repository)
         {
@@ -313,6 +347,59 @@ namespace TldModManager
                 bestScore = score;
             }
             return best;
+        }
+
+        internal static HashSet<string> CatalogPluginDependencies(List<Entry> catalog, ModRow row)
+        {
+            var result = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var version = ModVersion.Parse(row.Version);
+            if (version == null) return result;
+            foreach (var entry in catalog)
+            {
+                if (entry.Custom || entry.Dependencies == null || ModVersion.Parse(entry.Version) != version ||
+                    !string.Equals(entry.Name, row.Name, StringComparison.OrdinalIgnoreCase) ||
+                    !string.Equals(entry.File, row.File, StringComparison.OrdinalIgnoreCase)) continue;
+                foreach (string dependency in entry.Dependencies)
+                    if (catalog.Exists(candidate => candidate.Plugin &&
+                        (string.Equals(candidate.Name, dependency, StringComparison.OrdinalIgnoreCase) ||
+                         string.Equals(Path.GetFileNameWithoutExtension(candidate.File), dependency, StringComparison.OrdinalIgnoreCase))))
+                        result.Add(dependency);
+            }
+            return result;
+        }
+
+        internal sealed class CatalogPluginIndex
+        {
+            private readonly Dictionary<(string Name, string File, ModVersion Version), HashSet<string>> required = new();
+
+            internal CatalogPluginIndex(List<Entry> catalog)
+            {
+                var pluginNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var entry in catalog)
+                {
+                    if (!entry.Plugin) continue;
+                    pluginNames.Add(entry.Name);
+                    pluginNames.Add(Path.GetFileNameWithoutExtension(entry.File));
+                }
+                if (pluginNames.Count == 0) return;
+                foreach (var entry in catalog)
+                {
+                    if (entry.Custom || entry.Name == null || entry.File == null || entry.Dependencies == null) continue;
+                    foreach (var dependency in entry.Dependencies)
+                    {
+                        if (string.IsNullOrWhiteSpace(dependency) || !pluginNames.Contains(dependency)) continue;
+                        var version = ModVersion.Parse(entry.Version);
+                        if (version == null) break;
+                        var key = (entry.Name.ToUpperInvariant(), entry.File.ToUpperInvariant(), version);
+                        if (!required.TryGetValue(key, out var matches)) required[key] = matches = new(StringComparer.OrdinalIgnoreCase);
+                        matches.Add(dependency);
+                    }
+                }
+            }
+
+            internal HashSet<string> For(ModRow row) =>
+                row.Name != null && row.File != null && required.TryGetValue(
+                    (row.Name.ToUpperInvariant(), row.File.ToUpperInvariant(), ModVersion.Parse(row.Version)), out var names) ? names : null;
         }
 
         private static bool HasDistinctDownloadFiles(IEnumerable<string> urls)
@@ -341,6 +428,20 @@ namespace TldModManager
             return repo == null ? null : "https://github.com/" + repo + "/releases";
         }
 
+        internal static string PublisherWebsite(string address)
+        {
+            if (!Uri.TryCreate(address, UriKind.Absolute, out var uri) || !IsGithubUri(uri) ||
+                uri.HostNameType != UriHostNameType.Dns || !uri.IdnHost.Contains('.') ||
+                uri.IsLoopback || uri.IdnHost.EndsWith(".local", StringComparison.OrdinalIgnoreCase) ||
+                uri.IdnHost == "github.com" || uri.IdnHost == "raw.githubusercontent.com")
+                return null;
+            if (uri.IdnHost is "nexusmods.com" or "www.nexusmods.com" &&
+                !System.Text.RegularExpressions.Regex.IsMatch(uri.AbsolutePath, @"^/thelongdark/mods/[0-9]+/?$",
+                    System.Text.RegularExpressions.RegexOptions.IgnoreCase))
+                return null;
+            return uri.AbsoluteUri;
+        }
+
         internal static bool MatchesManualPackage(Entry entry, ModRow row, string verifiedRepository) =>
             entry.RequiresMultipleFiles && !string.IsNullOrEmpty(verifiedRepository) &&
             string.Equals(entry.Repository, verifiedRepository, StringComparison.OrdinalIgnoreCase) &&
@@ -351,18 +452,75 @@ namespace TldModManager
             element.ValueKind == JsonValueKind.Object && element.TryGetProperty(property, out var field) &&
             field.ValueKind == JsonValueKind.String ? field.GetString() : null;
 
-        private static async Task<Result> Resolve(ScheduledRow scheduled, Task<CatalogReport> snapshot, Task<List<Entry>> catalog, CancellationToken token)
+        private static async Task<Result> Resolve(ScheduledRow scheduled, Task<CatalogReport> snapshot,
+            Task<List<Entry>> catalog, Task<List<Entry>> custom, Task<List<Entry>> extended, CancellationToken token,
+            bool targeted = false, string defer = null)
         {
             var row = scheduled.Row;
             var observed = row.FileStamp;
             Result result;
-            if (scheduled.Repository != null && !IsManagerRow(row) &&
+            if (scheduled.Repository != null && !IsManagerRow(row) && GetBinding(row) != null &&
+                ExtendedCatalogVersion(row, Options(row, scheduled.Repository), await extended.ConfigureAwait(false)) is string stable)
+                result = new Result(row, scheduled.Repository, "Community Catalog", new List<DllPackage.Asset>())
+                    { CatalogVersion = stable, VersionSource = "Community Mods / GitHub stable metadata" };
+            else if (scheduled.Repository != null && !IsManagerRow(row) && (!targeted || GetBinding(row) != null) &&
                 CatalogVersionFor(row, Options(row, scheduled.Repository), await snapshot.ConfigureAwait(false)) is string version)
                 result = new Result(row, scheduled.Repository, "Community catalog", new List<DllPackage.Asset>())
-                    { CatalogVersion = version };
+                    { CatalogVersion = version, VersionSource = "Community Mods / tldmods.net version" };
+            else if (scheduled.Repository != null && !IsManagerRow(row) &&
+                GetBinding(row) != null && CustomCatalogVersion(row, Options(row, scheduled.Repository),
+                    await custom.ConfigureAwait(false)) is string customVersion)
+                result = new Result(row, scheduled.Repository, "Custom catalog", new List<DllPackage.Asset>())
+                    { CatalogVersion = customVersion, VersionSource = "gizlikodlar's collection" };
             else
-                result = await ResolveSource(scheduled, catalog, token).ConfigureAwait(false);
+            {
+                bool previous = DllPackage.CachedMetadataOnly.Value;
+                DllPackage.CachedMetadataOnly.Value = defer != null;
+                try
+                {
+                    result = targeted && scheduled.Repository == null && scheduled.Method == "Unknown" &&
+                        (await snapshot.ConfigureAwait(false)).Statistics.Stale
+                        ? new Result(row, null, scheduled.Method, new List<DllPackage.Asset>(), defer ?? CheckDeferred)
+                        : await ResolveSource(scheduled, catalog, token, defer, freshOnly: targeted).ConfigureAwait(false);
+                }
+                finally { DllPackage.CachedMetadataOnly.Value = previous; }
+            }
             return result with { Revision = scheduled.Revision, ObservedFile = observed };
+        }
+
+        internal static string ExtendedCatalogVersion(ModRow row, SourceOptions options, List<Entry> entries)
+        {
+            if (options.Repository == null || options.Prereleases || options.AliasTag != null ||
+                !string.IsNullOrEmpty(options.TagPrefix)) return null;
+            string candidate = null;
+            foreach (var entry in entries)
+            {
+                if (entry.GitHubStable == null || entry.Blocked || entry.RequiresMultipleFiles || entry.HasCatalogError ||
+                    !string.Equals(entry.Repository, options.Repository, StringComparison.OrdinalIgnoreCase) ||
+                    !string.Equals(entry.Name, row.Name, StringComparison.OrdinalIgnoreCase) ||
+                    !string.Equals(entry.GitHubAsset, options.Asset, StringComparison.OrdinalIgnoreCase) ||
+                    !string.Equals(entry.GitHubAsset, row.File, StringComparison.OrdinalIgnoreCase)) continue;
+                if (candidate != null && ModVersion.Parse(candidate) != ModVersion.Parse(entry.GitHubStable)) return null;
+                candidate = entry.GitHubStable;
+            }
+            return candidate;
+        }
+
+        internal static string CustomCatalogVersion(ModRow row, SourceOptions options, List<Entry> entries)
+        {
+            if (options.Repository == null || options.Prereleases || options.AliasTag != null ||
+                !string.IsNullOrEmpty(options.TagPrefix) ||
+                !string.Equals(options.Asset, row.File, StringComparison.OrdinalIgnoreCase)) return null;
+            string version = null;
+            foreach (var entry in entries)
+            {
+                if (!entry.SingleDll || !string.Equals(entry.Repository, options.Repository, StringComparison.OrdinalIgnoreCase) ||
+                    !string.Equals(entry.File, row.File, StringComparison.OrdinalIgnoreCase) ||
+                    !string.Equals(entry.Name, row.Name, StringComparison.OrdinalIgnoreCase)) continue;
+                if (version != null && ModVersion.Parse(version) != ModVersion.Parse(entry.Version)) return null;
+                version = entry.Version;
+            }
+            return version;
         }
 
         internal static Entry ImportCatalogEntry(ModRow row, List<Entry> entries)
@@ -422,7 +580,7 @@ namespace TldModManager
             ResolveSource(new ScheduledRow(row, repository, "Saved GitHub connection", revision),
                 Task.FromResult(catalog), token);
 
-        private static async Task<Result> ResolveSource(ScheduledRow scheduled, Task<List<Entry>> catalog, CancellationToken token)
+        private static async Task<Result> ResolveSource(ScheduledRow scheduled, Task<List<Entry>> catalog, CancellationToken token, string defer = null, bool freshOnly = false)
         {
             var row = scheduled.Row;
             string repository = scheduled.Repository;
@@ -435,11 +593,17 @@ namespace TldModManager
                     return new Result(row, repository, scheduled.Method, new List<DllPackage.Asset>(), result.Method);
                 return result;
             }
+            catch (DllPackage.ReleaseMetadataUnavailable)
+            {
+                return new Result(row, repository, scheduled.Method, new List<DllPackage.Asset>(), defer ?? CheckDeferred);
+            }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or HttpRequestException or
                 JsonException or OperationCanceledException or InvalidOperationException or KeyNotFoundException)
             {
                 token.ThrowIfCancellationRequested();
-                return ReadVerifiedCache(row, repository, SourceError(error));
+                return freshOnly
+                    ? new Result(row, repository, scheduled.Method, new List<DllPackage.Asset>(), SourceError(error))
+                    : ReadVerifiedCache(row, repository, SourceError(error));
             }
         }
 
@@ -473,11 +637,13 @@ namespace TldModManager
                 verifiedHash = package.ArchiveHash;
             }
             var assets = await DllPackage.History(repo, options.Asset, token, options.TagPrefix, options.Prereleases,
-                exactTag: options.AliasTag, catalogAliasVersion: row.Version, archiveVersion: package?.Version).ConfigureAwait(false);
+                exactTag: options.AliasTag, catalogAliasVersion: row.Version, archiveVersion: package?.Version,
+                reviewMissingChecksum: !IsManagerRow(row) && !proposed.HasValue).ConfigureAwait(false);
             var installed = ModVersion.Parse(row.Version);
             bool exact = assets.Exists(asset => ModVersion.Parse(asset.Version) == installed && asset.Digest == verifiedHash);
             bool sameVersion = assets.Exists(asset => ModVersion.Parse(asset.Version) == installed);
             bool manager = IsManagerRow(row);
+            if (!exact) assets.RemoveAll(asset => asset.MissingPublishedChecksum);
             if (manager) assets = SelectManagerReleaseChannel(assets, installed, verifiedHash);
             assets = SelectUniqueVersions(assets);
             // Fetch known Releases data while an expired catalog is being refreshed.
@@ -523,7 +689,10 @@ namespace TldModManager
                     (entry.File.Equals(row.File, StringComparison.OrdinalIgnoreCase) || (package != null &&
                     string.Equals(entry.File, options.Asset.Replace(package.Version, asset.Version, StringComparison.Ordinal), StringComparison.OrdinalIgnoreCase))) &&
                     ModVersion.Parse(entry.Version) == ModVersion.Parse(asset.Version));
-                assets[i] = asset with { CatalogCompatible = compatible && !blocked, CatalogBlocked = blocked,
+                var published = entries.Find(entry => string.Equals(entry.Repository, repo, StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(entry.File, row.File, StringComparison.OrdinalIgnoreCase) &&
+                    ModVersion.Parse(entry.Version) == ModVersion.Parse(asset.Version));
+                assets[i] = asset with { TestedLoader = published.Loader ?? "", CatalogCompatible = compatible && !blocked, CatalogBlocked = blocked,
                     MatchesInstalled = ModVersion.Parse(asset.Version) == ModVersion.Parse(row.Version) && asset.Digest == verifiedHash };
             }
             if (!exact) assets.RemoveAll(asset => asset.Digest != candidate.Digest ||
@@ -687,7 +856,7 @@ namespace TldModManager
                     ordered[version] = asset;
                     ambiguous.Remove(version);
                 }
-                else if (previous.Prerelease == asset.Prerelease && previous.Digest != asset.Digest)
+                else if (previous.Prerelease == asset.Prerelease && (previous.Digest != asset.Digest || asset.MissingPublishedChecksum && previous.Url != asset.Url))
                     ambiguous.Add(version);
             }
             foreach (var version in ambiguous) ordered.Remove(version);

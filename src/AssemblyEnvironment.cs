@@ -63,7 +63,7 @@ namespace TldModManager
             var identities = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var candidate in candidates)
             {
-                if (candidate.Version >= reference.Version &&
+                if (MeetsAssemblyReferenceVersion(candidate.Version, reference.Version) &&
                     string.Equals(candidate.CultureName ?? "", reference.Culture ?? "", StringComparison.OrdinalIgnoreCase) &&
                     Convert.ToHexString(candidate.GetPublicKeyToken() ?? Array.Empty<byte>()) ==
                     Convert.ToHexString(reference.PublicKeyToken ?? Array.Empty<byte>())) return true;
@@ -72,5 +72,8 @@ namespace TldModManager
             found = string.Join(" / ", identities);
             return false;
         }
+
+        internal static bool MeetsAssemblyReferenceVersion(Version installed, Version referenced) =>
+            referenced == null || installed != null && installed >= referenced;
     }
 }

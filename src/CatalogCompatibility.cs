@@ -4,6 +4,14 @@ namespace TldModManager
 {
     internal static class CatalogCompatibility
     {
+        internal static bool SameTestedLoaderRelease(string tested, string current)
+        {
+            var left = ParseVersion(tested);
+            var right = ParseVersion(current);
+            return left != null && right != null && left.Major == right.Major &&
+                left.Minor == right.Minor && Math.Max(left.Build, 0) == Math.Max(right.Build, 0);
+        }
+
         internal static Version ParseVersion(string value) =>
             Version.TryParse(value?.Trim().TrimEnd('+'), out var version) ? version : null;
 

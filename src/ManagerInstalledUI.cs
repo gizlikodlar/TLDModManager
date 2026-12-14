@@ -14,7 +14,6 @@ namespace TldModManager
         private readonly List<InstalledItem> installedItems = new();
         private readonly HashSet<ModRow> checkedWithoutSource = new();
         private readonly List<InstalledItem> installedView = new();
-        private readonly HashSet<ModRow> footerDependencyEnables = new();
         private List<ModRow> indexedRows;
         private List<ReleaseChecks.Entry> indexedCatalog;
         private InstalledCategories categoryIndex;
@@ -30,7 +29,7 @@ namespace TldModManager
         private GUIStyle installedTitleStyle;
         private enum InstalledStatusFilter { All, Updates, Pending, Enabled, Disabled, Failed }
         private static readonly string[] InstalledStatusLabels =
-            { "All mods", "Updates available", "Pending restart", "Enabled", "Disabled", "Failed" };
+            { "Installed", "Updates Available", "Pending Restart", "Enabled", "Disabled", "Failed" };
         private InstalledStatusFilter installedStatus;
         private int installedStatusFrame = -1;
 
@@ -77,9 +76,12 @@ namespace TldModManager
                     installedView.Add(item);
         }
 
-        private bool MatchesInstalledStatus(ModRow row) => installedStatus switch
+        private bool MatchesInstalledStatus(ModRow row) => MatchesInstalledStatus(row, installedStatus);
+
+        private bool MatchesInstalledStatus(ModRow row, InstalledStatusFilter filter) => filter switch
         {
-            InstalledStatusFilter.Updates => releases.TryGetValue(row, out var info) && info.Status == ReleaseStatus.Available,
+            InstalledStatusFilter.Updates => !IsRowPendingRestart(row) &&
+                releases.TryGetValue(row, out var info) && info.Status == ReleaseStatus.Available,
             InstalledStatusFilter.Pending => IsRowPendingRestart(row),
             InstalledStatusFilter.Enabled => row.State is ModState.Enabled or ModState.UpdateAvailable,
             InstalledStatusFilter.Disabled => row.State == ModState.Disabled,
@@ -112,6 +114,25 @@ namespace TldModManager
             else if (installedMenu == InstalledMenu.Category) DrawInstalledCategories(category, statusAnchor, list.yMax);
         }
 
+        private string InstalledFilterLabel(InstalledStatusFilter filter)
+        {
+            int count = 0;
+            foreach (var row in rows)
+                if (MatchesInstalledStatus(row, filter) &&
+                    (filter != InstalledStatusFilter.All || row.State != ModState.PendingRestart))
+                    count++;
+            return $"{InstalledStatusLabels[(int)filter]} ({count})";
+        }
+
+        private Color InstalledFilterColor(InstalledStatusFilter filter) => filter switch
+        {
+            InstalledStatusFilter.Updates => UpdateBlue,
+            InstalledStatusFilter.Pending => Pending,
+            InstalledStatusFilter.Enabled => SuccessColor,
+            InstalledStatusFilter.Disabled or InstalledStatusFilter.Failed => ErrorColor,
+            _ => Ink
+        };
+
         private void DrawInstalledStatusMenu(Rect anchor, Rect category)
         {
             var box = new Rect(anchor.x, anchor.yMax + 5, 264, InstalledStatusLabels.Length * StatusMenuPitch + 10);
@@ -121,19 +142,13 @@ namespace TldModManager
             {
                 var filter = (InstalledStatusFilter)i;
                 var rect = new Rect(box.x + 5, box.y + 5 + i * StatusMenuPitch, box.width - 10, StatusMenuPitch - 3);
-                Color tone = filter switch
-                {
-                    InstalledStatusFilter.Updates => UpdateBlue,
-                    InstalledStatusFilter.Pending => Pending,
-                    InstalledStatusFilter.Enabled => SuccessColor,
-                    InstalledStatusFilter.Failed => ErrorColor,
-                    _ => Ink
-                };
                 bool selected = installedStatus == filter;
                 if (selected || rect.Contains(Event.current.mousePosition))
                     Rounded(rect, selected ? Palette.AccentFill : Palette.Hover, selected ? Green : Border, 6);
-                Text(new Rect(rect.x + 12, rect.y, rect.width - 24, rect.height), InstalledStatusLabels[i], 17, tone, selected);
+                string label = InstalledFilterLabel(filter);
+                Text(new Rect(rect.x + 12, rect.y, rect.width - 24, rect.height), label, 17, InstalledFilterColor(filter), selected);
                 if (!Click(rect, InstalledStatusLabels[i])) continue;
+                if (installedStatus != filter) installedSearch = "";
                 installedStatus = filter;
                 installedFilterChanged = true;
                 installedMenu = InstalledMenu.Closed;
@@ -146,12 +161,13 @@ namespace TldModManager
             float x = area.x, right = area.xMax, w = area.width;
             Icon(treeIcon, new Rect(x + 4, 25, 54, 54), Green);
             Text(new Rect(x + 70, 20, w - 520, 36), "TLD Mod Manager", 32, Ink, true);
-            Text(new Rect(x + 70, 55, w - 490, 24), "The Long Dark – Mod Management", 17, Muted);
+            Text(new Rect(x + 70, 55, w - 490, 24), "The Long Dark - Mod Management", 17, Muted);
             var version = new Rect(right - 390, 32, 136, 36);
             Rounded(version, Palette.Row, Border, 10);
             Text(version, versionLabel, 17, Muted, alignment: TextAnchor.MiddleCenter);
             var news = new Rect(right - 244, 29, 142, 42);
             bool enabled = MainControlsEnabled;
+            DrawNotificationBell(new Rect(right - 438, 29, 42, 42), enabled);
             if (Control(news, "What's New", Ink, enabled, size: 17, icon: newsIcon)) OpenGlobalPage(GlobalPage.News);
             if (unreadNews) Rounded(new Rect(news.xMax - 7, news.y - 3, 10, 10), Green, Surface, 5);
             if (enabled && HeaderIcon(new Rect(right - 92, 29, 42, 42), settingsIcon, "Global Settings"))
@@ -167,17 +183,16 @@ namespace TldModManager
             bool statusHover = !ModalOpen && active.Contains(Event.current.mousePosition);
             Rounded(active, statusHover || installedMenu == InstalledMenu.Status ? Palette.AccentHover : Palette.AccentFill, Green, 8);
             Icon(stackIcon, new Rect(active.x + 15, active.center.y - 10, 20, 20), Green);
-            string title = $"Installed ({rows.Count - newInstalls.Count})";
-            if (installedStatus != InstalledStatusFilter.All) title += " · " + InstalledStatusLabels[(int)installedStatus];
+            string title = InstalledFilterLabel(installedStatus);
             Text(new Rect(active.x + 46, active.y, active.width - 82, active.height), title,
-                installedStatus == InstalledStatusFilter.All ? 21 : 18, Ink, true);
+                installedStatus == InstalledStatusFilter.All ? 21 : 18, InstalledFilterColor(installedStatus), true);
             Icon(categoryChevron, new Rect(active.xMax - 27, active.center.y - 8, 16, 16), Ink);
             if (!ModalOpen && Click(active, "Filter installed mods by status")) ToggleInstalledMenu(InstalledMenu.Status);
             var browse = new Rect(active.xMax + 9, active.y, tabs.xMax - active.xMax - 13, active.height);
             if (Control(browse, "Browse Mods", Ink, MainControlsEnabled, size: 20, icon: downloadIcon))
             {
                 ShowAdd(AddPage.Catalog);
-                LoadCatalog();
+                SelectBrowseSource(selectedSource);
             }
             return active;
         }
@@ -269,10 +284,31 @@ namespace TldModManager
             releases.TryGetValue(row, out var release);
             var (status, color) = ReleaseTone(release?.Status ?? ReleaseStatus.Unknown);
             if (sources.TryGetValue(row, out var versionSource) && versionSource.CatalogVersion != null)
-                status = release?.Status == ReleaseStatus.Available ? "Update Available" : "Catalog checked";
+                status = release?.Status == ReleaseStatus.Available ? "Update Available" :
+                    ModVersion.Parse(versionSource.CatalogVersion) == ModVersion.Parse(row.Version) && release?.Status == ReleaseStatus.Current
+                        ? "Up to date (Catalog)" : "Catalog checked";
+            else if (release?.Status == ReleaseStatus.Current && versionSource.Assets != null)
+                status = versionSource.Assets.Exists(asset => ModVersion.Parse(asset.Version) == ModVersion.Parse(row.Version))
+                    ? "Up to date (GitHub)" : "Installed version not listed";
             if (release == null && checkedWithoutSource.Contains(row)) status = "No verified source";
             if (release == null && sources.TryGetValue(row, out var source) && source.Repository != null) status = "GitHub connected";
-            if (sourceErrors.ContainsKey(row)) { status = "Check unavailable"; color = ErrorColor; }
+            if (sourceErrors.TryGetValue(row, out string reason))
+            {
+                status = reason switch
+                {
+                    ReleaseChecks.ChecksOff => "Checks off",
+                    ReleaseChecks.DisabledCheck => "Disabled mod not checked",
+                    ReleaseChecks.CheckDeferred => "Check deferred",
+                    _ when reason.StartsWith(ReleaseChecks.QuotaDeferredPrefix, StringComparison.Ordinal) => "GitHub rate limit",
+                    _ => "Check unavailable"
+                };
+                color = status == "Check unavailable" ? ErrorColor : Muted;
+            }
+            else if (release == null && !checkedWithoutSource.Contains(row) && status == "Not checked")
+            {
+                if (!automaticUpdateChecks) status = "Checks off";
+                else if (!includeDisabledMods && row.State == ModState.Disabled) status = "Disabled mod not checked";
+            }
             if (row.State == ModState.PendingRestart) status = "Awaiting installation";
             if (row.State == ModState.FailedToLoad) { status = "Failed to load"; color = ErrorColor; }
 
@@ -322,6 +358,7 @@ namespace TldModManager
                     string value = i == 0 ? null : installedCategoryChoices[i];
                     if (!Control(new Rect(0, i * pitch, width, pitch - 2), installedCategoryChoices[i], Ink,
                         selected: value == installedCategory, size: 17)) continue;
+                    if (installedCategory != value) installedSearch = "";
                     installedCategory = value;
                     installedFilterChanged = true;
                     installedMenu = InstalledMenu.Closed;
@@ -337,10 +374,10 @@ namespace TldModManager
             Rule(Inset, top + 8, panel.width - 2 * Inset);
             int installedCount = rows.Count - newInstalls.Count;
             int updates = AvailableUpdateCount();
-            string summary = CheckingForUpdates ? $"{installedCount} installed · Checking for updates…" :
-                releases.Count == 0 ? $"{installedCount} installed · Updates unknown" :
-                updates == 0 && releases.Count < rows.Count ? $"{installedCount} installed · {releases.Count} checked" :
-                $"{installedCount} installed · {updates} {(updates == 1 ? "update" : "updates")} available";
+            string summary = CheckingForUpdates ? $"{installedCount} installed | Checking for updates..." :
+                releases.Count == 0 ? $"{installedCount} installed | Updates unknown" :
+                updates == 0 && releases.Count < rows.Count ? $"{installedCount} installed | {releases.Count} checked" :
+                $"{installedCount} installed | {updates} {(updates == 1 ? "update" : "updates")} available";
             Icon(stackIcon, new Rect(Inset, top + 26, 22, 22), Green);
             Text(new Rect(Inset + 33, top + 16, panel.width - 380, 40), summary, 19, Muted);
             var refresh = new Rect(right - 222, top + 19, 40, 37);
@@ -349,20 +386,13 @@ namespace TldModManager
             var add = AddButtonRect(panel);
             if (Control(add, "+ Add Mod", Green, MainControlsEnabled, primary: true, size: 19)) ShowAdd(AddPage.Menu);
 
-            footerDependencyEnables.Clear();
-            foreach (var plan in queuedPlans.Values) footerDependencyEnables.UnionWith(plan.Enable);
-            int previews = newInstalls.Count + removals.Count + footerDependencyEnables.Count;
-            foreach (var group in removalDependents.Values) previews += group.Count;
-            foreach (var entry in toggles)
-                if (!removals.Contains(entry.Key) && entry.Value.Target != IsEnabled(entry.Key)) previews++;
-            foreach (var entry in transfers.Values)
-                if (entry.Phase == TransferPhase.Ready) previews++;
+            int previews = LauncherNotifications().Pending;
             Icon(refreshIcon, new Rect(Inset, top + 75, 22, 22), previews == 0 ? Muted : Pending);
             Text(new Rect(Inset + 33, top + 64, panel.width - 405, 42),
                 $"{previews} {(previews == 1 ? "change" : "changes")} pending restart", 18, previews == 0 ? Muted : Pending);
             if (ActionPill(new Rect(right - 316, top + 65, 143, 39), "Update All", HasUpdate())) UpdateAll();
             if (ActionPill(new Rect(right - 163, top + 65, 163, 39), "Restart Game",
-                activeTransfer == null && queuedTransfers.Count == 0)) RestartGame();
+                quitGuard != null || !PreparingOperations)) RestartGame();
         }
     }
 }

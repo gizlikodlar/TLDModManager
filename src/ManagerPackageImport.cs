@@ -13,6 +13,7 @@ namespace TldModManager
         private void ImportManualPackage(ModRow row)
         {
             if (importingPackage != null || ReleaseChecks.IsDisconnected(row)) return;
+            const bool extended = true;
             importingPackage = row;
             importMessages.Remove(row);
             _ = Task.Run(async () =>
@@ -20,7 +21,7 @@ namespace TldModManager
                 string error = null;
                 try
                 {
-                    var catalog = await ReleaseChecks.ReadCatalogReport(shutdown.Token);
+                    var catalog = await ReadSelectedCatalogReport(extended, shutdown.Token);
                     var entry = ReleaseChecks.ImportCatalogEntry(row, catalog.Entries);
                     if (catalog.Statistics.Stale || entry.Repository == null)
                         throw new IOException("A current, unambiguous publisher archive is required.");
@@ -39,7 +40,7 @@ namespace TldModManager
                         dependencyGraph = null;
                         if (history == row) connectionRow = null;
                         RefreshInventory();
-                        pendingCheckReason = "package import";
+                        changedReleaseRows.Add(row);
                     }
                 });
             });

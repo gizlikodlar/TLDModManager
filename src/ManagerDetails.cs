@@ -5,6 +5,15 @@ namespace TldModManager
 {
     public sealed partial class ManagerMod
     {
+        internal static string DisplayMelonLoaderVersion(string value)
+        {
+            string display = PresentCatalogVersion(value);
+            return System.Version.TryParse(display, out var version) && version.Revision == 0 &&
+                display.EndsWith(".0", System.StringComparison.Ordinal)
+                ? display[..^2]
+                : display;
+        }
+
         private List<ReleaseChecks.Entry> compatibilityEntries = new();
 
         private string Present(string value) => string.IsNullOrWhiteSpace(value) ? "Unknown" : value;
@@ -27,7 +36,7 @@ namespace TldModManager
 
         private int DetailDependencyCount(ModRow row)
         {
-            dependencyGraph ??= DllPackage.ReadDependencies(rows);
+            dependencyGraph ??= DllPackage.ReadDependencies(rows, compatibilityEntries);
             return System.Math.Max(1, dependencyGraph.Dependencies(row).Count + dependencyGraph.Missing(row).Count) +
                 System.Math.Max(1, dependencyGraph.RequiredBy(row).Count);
         }
@@ -35,7 +44,10 @@ namespace TldModManager
         private float DrawModDetails(ModRow row, float width)
         {
             sources.TryGetValue(row, out var source);
-            var catalog = ReleaseChecks.FindCatalogEntry(compatibilityEntries, row, source.Repository);
+            var sourceRepository = source.Repository ?? ReleaseChecks.Options(row).Repository;
+            var publisherTest = PublisherCompatibility(row, sourceRepository, row.Version);
+            var catalog = publisherTest.Repository != null ? publisherTest :
+                ReleaseChecks.FindCatalogEntry(compatibilityEntries, row, sourceRepository);
             string latest = null;
             ModVersion latestVersion = null;
             if (source.Assets != null && releases.ContainsKey(row))
@@ -74,11 +86,14 @@ namespace TldModManager
 
             Section("Compatibility");
             Value("Current Game Version", ReleaseChecks.GameVersion);
-            Value("Last Tested Game Version", catalog.Game);
-            Value("Current MelonLoader Version", ReleaseChecks.LoaderVersion);
-            Value("Last Tested MelonLoader Version", catalog.Loader);
+            bool testedBuild = installed != null && ModVersion.Parse(catalog.Version) == installed;
+            Value("Last Tested Game Version", testedBuild ? catalog.Game : null);
+            Value("Current MelonLoader Version", DisplayMelonLoaderVersion(ReleaseChecks.LoaderVersion));
+            Value("Last Tested MelonLoader Version", DisplayMelonLoaderVersion(testedBuild ? catalog.Loader : null));
             string compatibility = CompatibilityFor(catalog, installed);
             Value("Compatibility", compatibility, CompatibilityColor(compatibility));
+            if (testedBuild && catalog.Game is { Length: > 0 })
+                Value("Compatibility Source", publisherTest.Repository != null ? "gizlikodlar's collection" : "Community Mods");
             if (!string.IsNullOrWhiteSpace(catalog.Status) && catalog.Status != compatibility) Value("Mod Catalog", catalog.Status);
             if (compatibility is "Not Tested" or "Unknown")
             {
@@ -88,6 +103,28 @@ namespace TldModManager
             }
 
             var settings = displayedOptions;
+            var availableSources = new List<string>();
+            if (sourceRepository != null && compatibilityEntries.Exists(entry => SameSourceIdentity(entry)))
+                availableSources.Add("Community Mods");
+            if (sourceResults.TryGetValue(CollectionUrl, out var collection) &&
+                collection.Entries.Exists(entry => SameSourceIdentity(entry)))
+                availableSources.Add("gizlikodlar's collection");
+            if (settings.Repository != null) availableSources.Add("GitHub repository");
+            Section("Sources");
+            Value("Available Sources", availableSources.Count == 0 ? "Local" : string.Join(", ", availableSources));
+            Value("Version Source", source.VersionSource ?? (latest != null ? "GitHub Releases" : null));
+            if (source.Assets?.Exists(asset => asset.Url != null) == true)
+                Value("Download Source", "GitHub Releases");
+            else if (source.CatalogVersion != null)
+                Value("Download Source", "GitHub Releases / verified on request");
+            else if (System.Uri.TryCreate(catalog.Website, System.UriKind.Absolute, out var website))
+                Value("Publisher Page", website.Host);
+
+            bool SameSourceIdentity(ReleaseChecks.Entry entry) => sourceRepository != null &&
+                string.Equals(entry.Repository, sourceRepository, System.StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(entry.File, row.File, System.StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(entry.Name, row.Name, System.StringComparison.OrdinalIgnoreCase);
+
             var manualPackage = ManualPackage(row);
             if (manualPackage.Repository != null)
             {
@@ -115,13 +152,18 @@ namespace TldModManager
                 float linkWidth = LabelStyle(18, false, TextAnchor.MiddleLeft).CalcSize(new GUIContent(linkLabel)).x + 6;
                 var link = new Rect(6, y, Mathf.Min(linkWidth, width - 30), 34);
                 Text(link, linkLabel, 18, Green);
-                if (Click(link, repository)) Application.OpenURL(repository);
+                if (Click(link, repository)) OpenDocumentation(repository);
                 y += 39;
                 Value("Release Asset", settings.Asset);
                 Value("Tag prefix", string.IsNullOrEmpty(settings.TagPrefix) ? "None" : settings.TagPrefix);
                 Value("Pre-releases", settings.Prereleases ? "Yes" : "No");
             }
-            if (CanManage(row)) y += DrawConnection(row, 6, y + 4, width - 30);
+            if (IsManager(row))
+            {
+                DrawPublisherLink(new Rect(6, y, 210, 32), "https://github.com/gizlikodlar/TLDModManager#readme");
+                y += 36;
+            }
+            else if (CanManage(row)) y += DrawConnection(row, 6, y + 4, width - 30);
             if (!CanManage(row) && DllPackage.ImportFolder(row) != null &&
                 ReleaseChecks.ImportCatalogEntry(row, compatibilityEntries).Repository != null)
             {
@@ -137,8 +179,23 @@ namespace TldModManager
                 }
             }
             Section("Dependencies");
-            dependencyGraph ??= DllPackage.ReadDependencies(rows);
-            DetailsList(null, dependencyGraph.Dependencies(row), dependencyGraph.Missing(row));
+            dependencyGraph ??= DllPackage.ReadDependencies(rows, compatibilityEntries);
+            DetailsList(null, dependencyGraph.Dependencies(row), dependencyGraph.Missing(row), row);
+            var requirements = new HashSet<string>(System.StringComparer.OrdinalIgnoreCase);
+            if (transfers.TryGetValue(row, out var transfer) && transfer.Cause is DllPackage.MissingModDependencies missingRelease)
+                requirements.UnionWith(missingRelease.Names);
+            else foreach (var member in dependencyGraph.Closure(row, true))
+            {
+                foreach (string missing in dependencyGraph.Missing(member)) requirements.Add(missing);
+                if (member != row && !VisualEnabled(member)) requirements.Add(member.Name);
+            }
+            if (requirements.Count > 0)
+            {
+                if (Control(new Rect(6, y + 4, width - 30, 33), "Repair Dependencies", Green,
+                    !Busy(row) && !IsRowPendingRestart(row), primary: true))
+                    RepairDependencies(row, new List<string>(requirements).ToArray());
+                y += 42;
+            }
             Section("Required By");
             DetailsList(null, dependencyGraph.RequiredBy(row), System.Array.Empty<string>());
             Rule(6, y + 7, width - 31);
@@ -164,7 +221,7 @@ namespace TldModManager
                 y += 33;
             }
 
-            void DetailsList(string label, IReadOnlyList<ModRow> items, IReadOnlyList<string> missing)
+            void DetailsList(string label, IReadOnlyList<ModRow> items, IReadOnlyList<string> missing, ModRow consumer = null)
             {
                 if (label != null)
                 {
@@ -181,7 +238,12 @@ namespace TldModManager
                         QueuedRemovalDisable(item) || removals.Contains(item);
                     string state = changing ? PendingLabel(removals.Contains(item) ? "Uninstall" :
                         VisualEnabled(item) ? "Enable" : "Disable") : enabled ? "Enabled" : "Disabled";
-                    DependencyValue(item.Name, state, changing ? Pending : enabled ? Green : RemoveColor);
+                    string name = Inventory.IsPluginPath(item.Path) ? $"{item.Name} v{Present(item.Version)} (plugin)" : item.Name;
+                    string detail = null;
+                    bool mismatch = consumer != null && DllPackage.TryDependencyVersionMismatch(consumer, item, out detail);
+                    if (mismatch && !changing) state += " - Version mismatch";
+                    if (mismatch) name += "\n" + detail;
+                    DependencyValue(name, state, changing || mismatch ? Pending : enabled ? Green : RemoveColor);
                     if (++index < count) Rule(14, y, width - 42);
                 }
                 foreach (string item in missing)

@@ -8,7 +8,11 @@ namespace TldModManager
         private const float ThemeRowPitch = 50;
         private const float PickerHeight = 158;
         private const float PreviewHeight = 200;
-        private static readonly string[] PresetNames = { "Modern Dark", "Hearth", "Glacier", "Modern Green" };
+        private static readonly (PaletteChoice Choice, string Name)[] ThemePresets =
+        {
+            (PaletteChoice.Midnight, "Midnight"), (PaletteChoice.ModernDark, "Modern Dark"),
+            (PaletteChoice.Hearth, "Hearth"), (PaletteChoice.Glacier, "Glacier"), (PaletteChoice.ModernGreen, "Modern Green")
+        };
         private static readonly string[] ThemeColorNames =
         {
             "Panel background", "Mod row background", "Button background", "Hover background", "Border",
@@ -31,7 +35,7 @@ namespace TldModManager
             float width = view.width - 22;
             float helpHeight = NoteHeight(help, width);
             float paletteTop = 46 + helpHeight + 16;
-            float customTop = paletteTop + PresetNames.Length * ThemeRowPitch;
+            float customTop = paletteTop + ThemePresets.Length * ThemeRowPitch;
             float editorTop = customTop + ThemeRowPitch;
             const string editorHelp = "Click a swatch to pick a color, or enter a HEX code.";
             float editorHelpHeight = NoteHeight(editorHelp, width - 142);
@@ -51,20 +55,27 @@ namespace TldModManager
                 if (Control(new Rect(width - 212, 1, 212, 36), "Copy selected preset", Ink,
                     selected != PaletteChoice.Custom, size: 17))
                     OpenCustomTheme(selected);
+                if (selected != UpdatePreferences.DefaultPalette &&
+                    Control(new Rect(width - 415, 1, 193, 36), "Reset Theme", Ink, size: 17))
+                {
+                    settingsDraft = settingsDraft with { Palette = UpdatePreferences.DefaultPalette };
+                    editingCustomTheme = false;
+                    repositoryField = 0;
+                }
 
                 Note(new Rect(0, 46, width, helpHeight), help, Muted);
-                for (int i = 0; i < PresetNames.Length; i++)
+                for (int i = 0; i < ThemePresets.Length; i++)
                 {
-                    var choice = (PaletteChoice)i;
+                    var (choice, name) = ThemePresets[i];
                     var area = new Rect(0, paletteTop + i * ThemeRowPitch, width, 42);
                     bool active = settingsDraft.Palette == choice;
                     var colors = Palettes.Get(choice);
                     bool hover = area.Contains(Event.current.mousePosition);
                     Rounded(area, active ? Palette.AccentFill : hover ? Palette.Hover : Palette.Row, active ? Green : Border, 7);
-                    Text(new Rect(14, area.y, width - 100, area.height), PresetNames[i], 19, Ink, active);
+                    Text(new Rect(14, area.y, width - 100, area.height), name, 19, Ink, active);
                     Rounded(new Rect(width - 64, area.y + 11, 20, 20), colors.Surface, colors.Border, 4);
                     Rounded(new Rect(width - 37, area.y + 11, 20, 20), colors.AccentFill, colors.Accent, 4);
-                    if (Click(area, PresetNames[i]))
+                    if (Click(area, name))
                     {
                         settingsDraft = settingsDraft with { Palette = choice };
                         editingCustomTheme = false;
@@ -99,7 +110,7 @@ namespace TldModManager
                 {
                     Note(new Rect(0, editorTop, width - 142, editorHelpHeight), editorHelp, Muted);
                     if (Control(new Rect(width - 127, editorTop, 127, 36), "Reset colors", Ink, size: 17))
-                        OpenCustomTheme(PaletteChoice.ModernDark);
+                        OpenCustomTheme(UpdatePreferences.DefaultPalette);
                     DrawCustomThemeColors(colorsTop, width, view.height, pointerInside);
                     DrawThemePreview(new Rect(0, previewTop, width, PreviewHeight));
                 }
@@ -136,7 +147,7 @@ namespace TldModManager
                     outline: valid ? (Color?)null : ErrorColor, canFocus: pointerInside);
                 var swatch = new Rect(2, y + 3, 37, 36);
                 Rounded(swatch, valid ? Rgb(rgb) : ChipColor, valid ? Border : ErrorColor, 6);
-                if (!valid) Text(swatch, "—", 18, ErrorColor, alignment: TextAnchor.MiddleCenter);
+                if (!valid) Text(swatch, "-", 18, ErrorColor, alignment: TextAnchor.MiddleCenter);
                 if (Click(swatch, "Pick " + ThemeColorNames[i]))
                 {
                     repositoryField = 0;

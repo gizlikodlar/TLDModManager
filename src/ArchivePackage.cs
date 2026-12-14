@@ -27,7 +27,7 @@ namespace TldModManager
         internal static async Task<(string File, string Path, ArchiveLayout Layout)> StageArchive(
             string archive, CancellationToken token, ArchiveLayout replacing = null)
         {
-            using var zip = new ZipArchive(File.OpenRead(archive));
+            using var zip = OpenVerifiedZip(archive);
             var files = new List<ArchiveFile>();
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             string folder = null, main = null, mainPath = null;
@@ -73,20 +73,23 @@ namespace TldModManager
                     else if (extension is not (".json" or ".txt" or ".md" or ".png" or ".jpg" or ".jpeg" or ".bundle" or ".unity3d" or ".modcomponent"))
                         throw UnsupportedPackage("Unsupported archive file: " + relative);
                     string staged = archive + "." + files.Count + ".stage";
-                    files.Add(new ArchiveFile(relative, staged, null));
                     using (var input = entry.Open())
                     using (var output = File.Open(staged, FileMode.CreateNew))
                     {
+                        files.Add(new ArchiveFile(relative, staged, null));
                         var buffer = new byte[8192];
                         long total = 0;
+                        uint crc = uint.MaxValue;
                         int count;
                         while ((count = await input.ReadAsync(buffer, 0, buffer.Length, token)) != 0)
                         {
                             total += count;
                             if (total > entry.Length) throw new IOException("The archive expands beyond its declared size.");
+                            crc = UpdateZipCrc(crc, buffer, count);
                             await output.WriteAsync(buffer, 0, count, token);
                         }
                         if (total != entry.Length) throw new IOException("An archive entry is incomplete.");
+                        if (~crc != entry.Crc32) throw new IOException("An archive entry failed its CRC-32 integrity check.");
                     }
                     files[^1] = new ArchiveFile(relative, staged, Digest(staged));
                     if (relative == main) mainPath = staged;

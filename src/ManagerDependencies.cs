@@ -11,14 +11,14 @@ namespace TldModManager
         private readonly Dictionary<ModRow, bool> activationIntent = new();
         private ActivationProposal activationProposal;
         private Vector2 activationScroll;
-        private string activationConfirm = "Confirm";
+        private readonly record struct ActivationChange(ModRow Row, bool Enable, bool Cancellation);
 
         private sealed class ActivationProposal
         {
             internal readonly Dictionary<ModRow, bool> Intent;
             internal readonly Dictionary<ModRow, bool> Targets;
-            internal readonly List<string> Changes;
-            internal ActivationProposal(Dictionary<ModRow, bool> intent, Dictionary<ModRow, bool> targets, List<string> changes)
+            internal readonly List<ActivationChange> Changes;
+            internal ActivationProposal(Dictionary<ModRow, bool> intent, Dictionary<ModRow, bool> targets, List<ActivationChange> changes)
             {
                 Intent = intent;
                 Targets = targets;
@@ -35,8 +35,24 @@ namespace TldModManager
         private bool VisualEnabled(ModRow row) =>
             !QueuedRemovalDisable(row) && (QueuedDependencyEnable(row) || PlannedEnabled(row));
 
+        private List<ActivationChange> DescribeActivation(Dictionary<ModRow, bool> targets)
+        {
+            var changes = new List<ActivationChange>();
+            foreach (var row in rows)
+            {
+                bool actual = IsEnabled(row);
+                bool previous = PlannedEnabled(row);
+                bool next = targets.TryGetValue(row, out bool target) ? target : actual;
+                if (previous != next)
+                    changes.Add(new ActivationChange(row, next == actual ? previous : next, next == actual));
+            }
+            return changes;
+        }
+
         private void CancelActivation(ModRow row)
         {
+            foreach (var entry in transferDependencyPlans)
+                if (entry.Value.Enable.Contains(row)) { CancelTransfer(entry.Key); return; }
             foreach (var entry in removalDependents)
                 if (entry.Value.Contains(row)) { CancelRemoval(entry.Key); return; }
             foreach (var entry in queuedPlans)
@@ -49,7 +65,7 @@ namespace TldModManager
             if (!CanMoveActivation(row) || removals.Contains(row) || QueuedDependencyEnable(row) || QueuedRemovalDisable(row) || activationProposal != null) return;
             try
             {
-                dependencyGraph ??= DllPackage.ReadDependencies(rows);
+                dependencyGraph ??= DllPackage.ReadDependencies(rows, compatibilityEntries);
                 var intent = new Dictionary<ModRow, bool>(activationIntent);
                 if (!intent.Remove(row))
                 {
@@ -65,32 +81,24 @@ namespace TldModManager
                     new List<ModRow>(dependencyGraph.Closure(row, true)).Exists(item => dependencyGraph.Missing(item).Count > 0))
                 {
                     var entries = new List<ReleaseChecks.Entry>(compatibilityEntries);
+                    const bool extended = true;
                     var inventory = new List<ModRow>(rows);
                     var unavailable = rows.FindAll(item => !PlannedEnabled(item) || removals.Contains(item));
                     ShowAdd(AddPage.Menu);
                     AddWork(async token => await PlanCatalogInstall(default, inventory,
-                        entries.Count == 0 ? await ReleaseChecks.ReadCatalog(token) : entries, unavailable, token, row),
+                        await DependencyCatalogEntries(entries, token, extended), unavailable, token, row),
                         AcceptInstallPlan, DiscardInstallPlan);
                     return;
                 }
                 var targets = dependencyGraph.Plan(intent, IsEnabled, CanMoveActivation, removals.Contains);
-                var changes = new List<string>();
-                bool affectsOthers = false;
-                foreach (var item in rows)
-                {
-                    bool actual = IsEnabled(item);
-                    bool next = targets.TryGetValue(item, out bool target) ? target : actual;
-                    if (next == PlannedEnabled(item)) continue;
-                    if (QueuedDependencyEnable(item) || QueuedRemovalDisable(item))
-                        throw new IOException("Cancel the linked operation first: " + item.Name);
-                    changes.Add((next == actual ? "Cancel pending change: " : next ? "Enable: " : "Disable: ") + item.Name);
-                    affectsOthers |= item != row;
-                }
+                var changes = DescribeActivation(targets);
+                foreach (var change in changes)
+                    if (QueuedDependencyEnable(change.Row) || QueuedRemovalDisable(change.Row))
+                        throw new IOException("Cancel the linked operation first: " + change.Row.Name);
                 rowMessages.Remove(row);
                 var proposal = new ActivationProposal(intent, targets, changes);
-                if (affectsOthers)
+                if (changes.Exists(change => change.Cancellation || change.Row != row))
                 {
-                    activationConfirm = intent.TryGetValue(row, out bool targetState) ? (targetState ? "Enable All" : "Disable All") : "Confirm";
                     activationScroll = Vector2.zero;
                     activationProposal = proposal;
                 }
@@ -127,6 +135,9 @@ namespace TldModManager
             var details = new List<DialogRow>();
             var notices = new List<DialogNotice>();
             string action;
+            string backLabel = null;
+            bool restart = true;
+            bool destructive = false;
             if (review.HasValue)
             {
                 var item = review.Value;
@@ -146,7 +157,7 @@ namespace TldModManager
                 foreach (var item in updateReview)
                 {
                     details.Add(new DialogRow(item.Row.Name, Heading: true));
-                    details.Add(new DialogRow(item.Row.Version + "  \u2192", item.Asset.Version, Green));
+                    details.Add(new DialogRow(item.Row.Version + "  ->", item.Asset.Version, Green));
                     if (!item.Asset.CatalogCompatible)
                         details.Add(new DialogRow("Compatibility unconfirmed", Tint: Pending, Divider: true));
                     else details.Add(new DialogRow("Compatibility", "Working", Green, Divider: true));
@@ -154,14 +165,35 @@ namespace TldModManager
             }
             else
             {
-                action = activationConfirm == "Disable All" ? "Confirm Disable" : "Confirm Enable";
+                bool cancels = proposal.Changes.Exists(change => change.Cancellation);
+                bool enables = proposal.Changes.Exists(change => !change.Cancellation && change.Enable);
+                bool disables = proposal.Changes.Exists(change => !change.Cancellation && !change.Enable);
+                restart = enables || disables;
+                destructive = disables;
+                action = !restart && cancels ? "Confirm Cancellation" :
+                    cancels || enables && disables ? "Confirm Changes" : disables ? "Confirm Disable" : "Confirm Enable";
+                if (cancels) backLabel = "Go Back";
                 details.Add(new DialogRow("Affected mods", proposal.Changes.Count.ToString()));
-                if (action == "Confirm Disable")
+                if (cancels)
+                {
+                    details.Add(new DialogRow("Pending changes to cancel", Heading: true));
+                    foreach (var change in proposal.Changes)
+                        if (change.Cancellation)
+                            details.Add(new DialogRow(change.Row.Name, change.Enable ? "Pending Enable" : "Pending Disable", Divider: true));
+                    notices.Add(new DialogNotice("Cancelling pending changes does not require a restart.", Green));
+                }
+                if (restart)
+                {
+                    if (cancels) details.Add(new DialogRow("New pending changes", Heading: true));
+                    foreach (var change in proposal.Changes)
+                        if (!change.Cancellation)
+                            details.Add(new DialogRow(change.Row.Name, change.Enable ? "Enable" : "Disable", Divider: true));
+                }
+                if (disables)
                     notices.Add(new DialogNotice("Disabled files move to a separate folder and can be re-enabled.", Pending));
-                foreach (string change in proposal.Changes) details.Add(new DialogRow(change, Divider: true));
             }
-            notices.Add(new DialogNotice("Restart required to apply changes.", Pending));
-            DrawDialog(action, details, notices.ToArray(), ref activationScroll, action, action == "Confirm Disable",
+            if (restart) notices.Add(new DialogNotice("Restart required to apply changes.", Pending));
+            DrawDialog(action, details, notices.ToArray(), ref activationScroll, action, destructive,
                 () => { activationProposal = null; ClearUpdateReview(); },
                 () =>
                 {
@@ -173,7 +205,7 @@ namespace TldModManager
                     }
                     else if (proposal == null) ConfirmUpdateAll();
                     else ApplyActivation(proposal);
-                });
+                }, cancelLabel: backLabel);
         }
 
         private Dictionary<ModRow, bool> CollectActivationOperations(List<object> operations)
@@ -181,7 +213,7 @@ namespace TldModManager
             if (activationIntent.Count == 0) return new Dictionary<ModRow, bool>();
             try
             {
-                var graph = DllPackage.ReadDependencies(rows);
+                var graph = DllPackage.ReadDependencies(rows, compatibilityEntries);
                 var plan = graph.Plan(activationIntent, IsEnabled, CanMoveActivation, removals.Contains);
                 var moves = new List<object>();
                 foreach (var entry in plan)

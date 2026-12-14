@@ -64,9 +64,15 @@ namespace TldModManager
                 PaletteChoice.Hearth => Hearth,
                 PaletteChoice.Glacier => Glacier,
                 PaletteChoice.ModernGreen => ModernGreen,
+                PaletteChoice.Midnight => Midnight,
                 PaletteChoice.Custom when !string.IsNullOrEmpty(customHex) => FromHex(customHex),
                 _ => ModernDark
             };
+
+            internal static readonly PaletteColors Midnight = FromHex(
+                "#263143,#1F1F1F,#282828,#313131,#3B3B3B,#EDEDED,#B9B9B9,#A4D39F,#2E412E,#3A4F37," +
+                "#418C5A,#A94648,#8BC7F7,#F5B16B,#F89A95,#92D2A0,#E47777,#FFFFFF,#979797,#606060," +
+                "#A7A7A7,#444444,#515151,#B94444,#000000");
 
             private static PaletteColors FromHex(string packed)
             {

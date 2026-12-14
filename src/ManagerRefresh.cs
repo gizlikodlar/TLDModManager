@@ -13,10 +13,13 @@ namespace TldModManager
         private Task<List<ModRow>> inventoryRefresh;
         private string pendingCheckReason;
         private HashSet<ModRow> inventoryRows = new();
+        private readonly HashSet<ModRow> changedReleaseRows = new();
 
-        private void UpdateAutomaticRefresh()
+        public override void OnSceneWasUnloaded(int buildIndex, string sceneName) => LeaveMainMenu();
+
+        private void UpdateAutomaticRefresh(bool readyForRefresh)
         {
-            if (!visible) return;
+            if (!readyForRefresh || !menuSeen && !visible) return;
             if (!menuSeen)
             {
                 menuSeen = true;
@@ -41,11 +44,17 @@ namespace TldModManager
                 BeginReleaseCheck(reason);
             }
             else if (TakeAutomaticMenuCheck() is string reason) BeginReleaseCheck(reason);
+            else if (pendingMenuEntry == null && changedReleaseRows.Count != 0)
+            {
+                var targets = rows.FindAll(changedReleaseRows.Contains);
+                changedReleaseRows.Clear();
+                if (targets.Count != 0) BeginReleaseCheck("inventory changes", targets);
+            }
         }
 
         private void ConsiderMenuEntry(string reason, DateTimeOffset enteredAt)
         {
-            if (!automaticUpdateChecks || releaseCheck != null) return;
+            if (!automaticUpdateChecks) return;
             pendingMenuEntry = (reason, enteredAt, automaticInterval);
             historyLoad ??= Task.Run(() => UpdateCheckHistory.Session, shutdown.Token);
         }
@@ -82,7 +91,12 @@ namespace TldModManager
             if (inventoryRefresh == null || !inventoryRefresh.IsCompleted) return;
             var task = inventoryRefresh;
             inventoryRefresh = null;
-            if (task.IsCompletedSuccessfully) AdoptInventory(task.Result);
+            if (task.IsCompletedSuccessfully)
+            {
+                dependencyInventory = new List<ModRow>(task.Result);
+                dependencyScanRequested = true;
+                AdoptInventory(task.Result);
+            }
             else if (task.IsFaulted) InventoryFailed(task.Exception.GetBaseException());
         }
 
@@ -104,7 +118,11 @@ namespace TldModManager
             for (int i = 0; i < fresh.Count; i++)
             {
                 var item = fresh[i];
-                if (!byPath.TryGetValue(item.Path ?? "", out var candidates)) continue;
+                if (!byPath.TryGetValue(item.Path ?? "", out var candidates))
+                {
+                    changedReleaseRows.Add(item);
+                    continue;
+                }
                 var previous = candidates.Find(row => row.Name == item.Name && row.Version == item.Version &&
                     row.State == item.State);
                 if (previous != null)
@@ -116,14 +134,18 @@ namespace TldModManager
                         sourceErrors.Remove(previous);
                         checkedWithoutSource.Remove(previous);
                         previous.FileStamp = item.FileStamp;
+                        changedReleaseRows.Add(previous);
                     }
+                    previous.Dependencies = item.Dependencies;
                     fresh[i] = previous;
                 }
+                else changedReleaseRows.Add(item);
             }
             foreach (var item in newInstalls)
                 fresh.Add(new ModRow(item.Identity.Name, item.Identity.Version, item.File, ModState.PendingRestart, null));
             fresh.Sort((left, right) => StringComparer.OrdinalIgnoreCase.Compare(left.Name, right.Name));
             inventoryRows = new HashSet<ModRow>(fresh);
+            changedReleaseRows.IntersectWith(inventoryRows);
             foreach (var previous in rows)
                 if (!inventoryRows.Contains(previous))
                 {

@@ -24,7 +24,8 @@ namespace TldModManager
         private bool IsReviewPage => addPage is AddPage.Review or AddPage.Uninstall;
         private bool ModalOpen => history != null || addPage != AddPage.Closed || activationProposal != null || updateReview.Count > 0 ||
             transferReview != null || disconnectReview != null || failedDetails != null || installErrorMessage != null ||
-            globalPage != GlobalPage.Closed || recoveryPlan != null || quitBlocked;
+            globalPage != GlobalPage.Closed || recoveryPlan != null || quitBlocked || transferDependencyReview != null ||
+            interactionError != null || repositoryReview.HasValue || catalogInstallChoices != null;
 
         private void ClearInstallError()
         {
@@ -60,7 +61,7 @@ namespace TldModManager
             foreach (var choice in choices)
             {
                 string version = choice.Plan.Items[^1].Identity.Version;
-                rows.Add(new($"v{version} — {choice.Label}", "Verified", Green));
+                rows.Add(new($"v{version} - {choice.Label}", "Verified", Green));
                 rows.Add(new("Game compatibility", choice.Compatibility));
             }
             var first = choices[0];
@@ -78,8 +79,23 @@ namespace TldModManager
             System.Exception cause = null, System.Action retryTransfer = null)
         {
             var rows = new List<DialogRow> { new(mod, Heading: true) };
+            foreach (string label in new[] { "Selected file", "Declared mod version", "Declared developer" })
+                if (cause?.Data[label] is string value) rows.Add(new(label, value));
             var warnings = new List<DialogNotice>();
             var actions = new List<(string, System.Action)>();
+            for (var detail = cause; detail != null; detail = detail.InnerException)
+            {
+                if (detail is not ManualDependencyInstall missing) continue;
+                title = "Manual dependency installation required";
+                rows.Add(new("Required dependency", missing.RequiredName, ErrorColor));
+                rows.Add(new("Required assembly version", missing.MinimumAssemblyVersion ?? "Not declared"));
+                rows.Add(new("Catalog package version", missing.Entry.Version ?? "Unknown"));
+                rows.Add(new("Manual installation reason", missing.Message));
+                string dependencyRepo = ReleaseChecks.Repository("https://github.com/" + missing.Entry.Repository);
+                if (dependencyRepo != null)
+                    actions.Add(("Open Dependency Releases", () => OpenDocumentation("https://github.com/" + dependencyRepo + "/releases")));
+                break;
+            }
             string repository = catalogEntry?.Repository ?? (installed == null ? null : ReleaseChecks.Options(installed).Repository);
             if (repository == null && selectedAsset?.Url is System.Uri url &&
                 url.Host == "github.com" && url.Segments.Length >= 3)
@@ -96,7 +112,7 @@ namespace TldModManager
             if (publisher != null)
             {
                 rows.Add(new("Repository", publisher));
-                actions.Add(("View GitHub Releases", () => Application.OpenURL("https://github.com/" + publisher + "/releases")));
+                actions.Add(("View GitHub Releases", () => OpenDocumentation("https://github.com/" + publisher + "/releases")));
             }
             if (installed != null) rows.Add(new("Installed version", installed.Version));
             if (selectedAsset is DllPackage.Asset asset)
@@ -134,8 +150,13 @@ namespace TldModManager
                 bool loader = required[0] == "MelonLoader";
                 rows.Add(new DialogRow(loader ? "Incompatible MelonLoader version" : "Assembly requirement not met", Tint: ErrorColor));
                 rows.Add(new DialogRow("Assembly", required[0]));
-                if (required.Length > 1) rows.Add(new DialogRow("Required version", required[1].Trim().Replace("Version=", "")));
-                rows.Add(new DialogRow("Available assembly version", availableAssembly.Length > 1 ? availableAssembly[1].Trim().Replace("Version=", "") : availableAssembly[0]));
+                if (required.Length > 1)
+                {
+                    string requiredVersion = required[1].Trim().Replace("Version=", "");
+                    rows.Add(new DialogRow("Required version", loader ? DisplayMelonLoaderVersion(requiredVersion) : requiredVersion));
+                }
+                string availableVersion = availableAssembly.Length > 1 ? availableAssembly[1].Trim().Replace("Version=", "") : availableAssembly[0];
+                rows.Add(new DialogRow("Available assembly version", loader ? DisplayMelonLoaderVersion(availableVersion) : availableVersion));
                 if (loader && title == "Installation blocked")
                     warnings.Add(new DialogNotice("Update MelonLoader before installing this mod.", Pending));
             }
@@ -149,16 +170,30 @@ namespace TldModManager
             Validation("MelonLoader requirements", "Assembly requirement: MelonLoader", "incompatible MelonLoader");
             Validation("Dependencies");
             rows.Add(new DialogRow("Technical details", Heading: true));
-            rows.Add(new DialogRow(message));
+            string displayMessage = message;
+            if (message.StartsWith(requirement + "MelonLoader,", System.StringComparison.Ordinal) ||
+                message.StartsWith("The DLL requires MelonLoader ", System.StringComparison.Ordinal))
+            {
+                var versions = System.Text.RegularExpressions.Regex.Matches(message,
+                    @"(?<=Version=|exactly |at least |Installed: )\d+\.\d+\.\d+\.\d+\b");
+                for (int i = versions.Count - 1; i >= 0; i--)
+                {
+                    var version = versions[i];
+                    displayMessage = displayMessage.Remove(version.Index, version.Length)
+                        .Insert(version.Index, DisplayMelonLoaderVersion(version.Value));
+                }
+            }
+            rows.Add(new DialogRow(displayMessage));
             rows.Add(new("No game files were modified.", Tint: Green));
             actions.Insert(0, ("Copy Details", () =>
             {
                 var details = new List<string> { title };
                 foreach (var row in rows)
-                    if (row.Label != message) details.Add(row.Value == null ? row.Label :
+                    if (row.Label != displayMessage) details.Add(row.Value == null ? row.Label :
                         row.Label + ": " + (row.Label == "Repository" ? row.Value : SafeCopiedError(row.Value)));
                 details.Add(SafeCopiedError(message));
-                GUIUtility.systemCopyBuffer = string.Join("\n", details);
+                RunDesktopAction("Could not copy the error details to the clipboard.",
+                    () => GUIUtility.systemCopyBuffer = string.Join("\n", details));
             }));
             var retry = installed == null ? installErrorRetry :
                 cause != null && IsRetryableInstallError(cause) ? retryTransfer : null;

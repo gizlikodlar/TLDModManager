@@ -8,18 +8,15 @@ namespace TldModManager
     {
         private static readonly string[] BrowseCompatibility = { "All Statuses", "Working", "Not Tested", "Not Working", "Unknown" };
         private static readonly string[] BrowseInstallation = { "All Mods", "Installed", "Not Installed" };
-        private static readonly string[] BrowseAvailability = { "All", "Installable", "Manual Installation Required" };
-        private static readonly string[] BrowseSort = { "Name (A–Z)", "Name (Z–A)", "Recently Updated" };
-        private readonly int[] browseSelections = new int[5];
+        private static readonly string[] BrowseAvailability = { "All Availability", "Installable", "Manual Installation Required" };
+        private static readonly string[] BrowseSort = { "Name (A-Z)", "Name (Z-A)", "Recently Updated" };
+        private readonly int[] browseSelections = { 0, 0, 0, (int)CatalogFilters.Sort.RecentlyUpdated, 0 };
         private int browseMenu = -1;
         private string browseCategory;
         private string[] browseCategories = { "All Categories" };
 
-        private void SetBrowseCatalog(List<ReleaseChecks.Entry> entries)
+        private void SetFilteredBrowseCatalog(List<ReleaseChecks.Entry> entries)
         {
-            if (catalog != null && catalog.Exists(entry => entry.CatalogError == null) &&
-                !entries.Exists(entry => entry.CatalogError == null)) return;
-
             var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var categories = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
             catalog = new();
@@ -60,7 +57,9 @@ namespace TldModManager
             }
             if (Control(BrowseFilterRect(x, y, width, 5), "Reset Filters", Muted, size: 15, hoverColor: Green))
             {
+                catalogSearch = "";
                 Array.Clear(browseSelections, 0, browseSelections.Length);
+                browseSelections[3] = (int)CatalogFilters.Sort.RecentlyUpdated;
                 browseCategory = null;
                 catalogScroll = Vector2.zero;
                 browseMenu = -1;

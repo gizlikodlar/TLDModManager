@@ -18,6 +18,8 @@ namespace TldModManager
 
         internal sealed class CatalogStatistics
         {
+            internal bool Extended;
+            internal int ExtendedRequests;
             internal TimeSpan PolicyTime;
             internal TimeSpan DetailsTime;
             internal int Requests => (PolicyTime != default ? 1 : 0) + (DetailsTime != default ? 1 : 0);

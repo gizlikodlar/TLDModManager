@@ -10,6 +10,29 @@ namespace TldModManager
     public sealed partial class ManagerMod
     {
         private GUIStyle messageStyle;
+        private string interactionError;
+        private Vector2 interactionErrorScroll;
+
+        private void ReportInteractionError(string message, Exception error)
+        {
+            interactionError = message;
+            interactionErrorScroll = Vector2.zero;
+            LoggerInstance.Error(message + " " + error);
+        }
+
+        private void RunDesktopAction(string errorMessage, Action action)
+        {
+            try { action(); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or
+                System.Runtime.InteropServices.ExternalException)
+            {
+                ReportInteractionError(errorMessage, error);
+            }
+        }
+
+        private void OpenDocumentation(string url) =>
+            RunDesktopAction("Could not open the publisher page.", () => Application.OpenURL(url));
+
         private static bool CountsAsOperationFailure(Exception error) =>
             error is not OperationCanceledException && error is not DllPackage.GitHubRateLimitException &&
             (error is not HttpRequestException http ||
@@ -37,6 +60,7 @@ namespace TldModManager
             Mono.Cecil.AssemblyResolutionException => "The DLL references an assembly that could not be resolved.",
             JsonException => "The server returned invalid release data.",
             UnauthorizedAccessException => "Windows denied access to the package file.",
+            InvalidDataException => "The archive is damaged or uses unsupported compression. " + error.Message,
             IOException => error.Message,
             _ => "The package could not be verified. See the MelonLoader log for details."
         };

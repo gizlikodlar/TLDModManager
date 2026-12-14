@@ -37,8 +37,8 @@ namespace TldModManager
 
     public sealed partial class ManagerMod
     {
-        private enum GlobalPage { Closed, Settings, News }
-        private enum SettingsSection { UpdateChecks, GitHubQuota, ColorTheme }
+        private enum GlobalPage { Closed, Settings, News, Notifications }
+        private enum SettingsSection { UpdateChecks, GitHubQuota, ColorTheme, Notifications }
         private GlobalPage globalPage;
         private SettingsSection settingsSection;
         private Texture2D treeIcon, newsIcon, categoryChevron;
@@ -47,6 +47,7 @@ namespace TldModManager
         private LocalChangelog changelog;
         private UpdatePreferences settingsDraft;
         private string settingsError;
+        private bool resetToastOnApply;
         private bool previousNews;
         private Vector2 globalScroll;
         private GUIStyle wrappedNoteStyle;
@@ -76,11 +77,13 @@ namespace TldModManager
             repositoryField = 0;
             installedMenu = InstalledMenu.Closed;
             globalScroll = default;
+            if (page == GlobalPage.Notifications) { notificationScroll = default; return; }
             if (page == GlobalPage.Settings)
             {
                 settingsSection = SettingsSection.UpdateChecks;
                 settingsDraft = preferences;
                 settingsError = null;
+                resetToastOnApply = false;
                 editingCustomTheme = false;
                 themeHexDraft = null;
                 packedThemeDraft = null;
@@ -106,6 +109,7 @@ namespace TldModManager
 
         private void DrawGlobalPage()
         {
+            if (globalPage == GlobalPage.Notifications) { DrawNotifications(); return; }
             drawingSettings = globalPage == GlobalPage.Settings;
             try { DrawGlobalPageContents(); }
             finally { drawingSettings = false; }
@@ -145,22 +149,57 @@ namespace TldModManager
             SettingsSectionButton(new Rect(x, top, sidebarWidth, 40), "Update Checks", SettingsSection.UpdateChecks);
             SettingsSectionButton(new Rect(x, top + 48, sidebarWidth, 40), "GitHub API Quota", SettingsSection.GitHubQuota);
             SettingsSectionButton(new Rect(x, top + 96, sidebarWidth, 40), "Color Theme", SettingsSection.ColorTheme);
+            SettingsSectionButton(new Rect(x, top + 144, sidebarWidth, 40), "Notifications", SettingsSection.Notifications);
             Rounded(new Rect(x + sidebarWidth + gap / 2, top, 1, height), Border, radius: 0);
             var view = new Rect(x + sidebarWidth + gap, top, width - sidebarWidth - gap, height);
             if (settingsSection == SettingsSection.UpdateChecks) DrawUpdateSettings(view);
             else if (settingsSection == SettingsSection.GitHubQuota) DrawGitHubQuota(view);
+            else if (settingsSection == SettingsSection.Notifications)
+            {
+                Text(new Rect(view.x, view.y, view.width, 40), "Toast Notifications", 21, Ink, true);
+                Note(new Rect(view.x, view.y + 45, view.width, 54), "Show brief alerts in the main menu. All notifications stay available in the Notification Center.", Muted);
+                if (Control(new Rect(view.x, view.y + 108, 105, 40),
+                    Notifications.Toasts || resetToastOnApply ? "On" : "Off", Green, primary: true))
+                {
+                    if (resetToastOnApply) resetToastOnApply = false;
+                    else
+                    {
+                        Notifications.SetToasts(!Notifications.Toasts);
+                        SaveNotifications();
+                    }
+                }
+            }
             else DrawThemeSettings(view);
 
             Rule(x, footerTop, width);
             float y = footerTop + (footerHeight - buttonHeight) / 2;
+            if (settingsError == null && Control(new Rect(x, y, 172, buttonHeight), "Reset to Default", Ink,
+                size: 17))
+            {
+                settingsDraft = UpdatePreferences.Default with { CustomPaletteHex = settingsDraft.CustomPaletteHex };
+                themeHexDraft = null;
+                packedThemeDraft = null;
+                editingCustomTheme = false;
+                repositoryField = 0;
+                resetToastOnApply = !Notifications.Toasts;
+            }
             bool invalidTheme = settingsDraft.Palette == PaletteChoice.Custom && themeHexDraft != null && packedThemeDraft == null;
             var values = settingsDraft with { CustomPaletteHex = packedThemeDraft ?? settingsDraft.CustomPaletteHex };
             string errorMessage = invalidTheme ? "Enter a valid HEX code for every color." : settingsError;
             if (errorMessage != null) Note(new Rect(x, y, width - 280, buttonHeight), errorMessage, ErrorColor);
             if (Control(new Rect(x + width - 262, y, 118, buttonHeight), "Cancel", Ink)) { CloseGlobalPage(); return; }
             if (!Control(new Rect(x + width - 132, y, 132, buttonHeight), "Apply", Green,
-                !invalidTheme && (values != preferences || settingsError != null), primary: true)) return;
-            try { SavePreferences(values); CloseGlobalPage(); }
+                !invalidTheme && (values != preferences || resetToastOnApply || settingsError != null), primary: true)) return;
+            try
+            {
+                SavePreferences(values);
+                if (resetToastOnApply)
+                {
+                    Notifications.SetToasts(true);
+                    SaveNotifications();
+                }
+                CloseGlobalPage();
+            }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             { settingsError = "Could not save settings."; LoggerInstance.Warning(error.Message); }
         }

@@ -1,10 +1,14 @@
 {
     "Current":  {
-                    "Title":  "Safer Updates \u0026 Recovery",
+                    "Title":  "Catalogs, Notifications and Safer Mod Management",
                     "Items":  [
                                   {
-                                      "Body":  "Eligible mods use community catalog versions for discovery. GitHub still verifies publisher releases and package digests before an update is prepared.",
-                                      "Title":  "Catalog-first update checks"
+                                      "Title": "Source details and notifications",
+                                      "Body": "Manage Mod identifies catalog version and compatibility sources separately from GitHub downloads. Restart notices follow the pending queue. New notification toasts stay until dismissed or opened and return after restarting if left unopened."
+                                  },
+                                  {
+                                      "Body":  "Browse Mods opens on Community Mods, derived from tldmods.net and enriched with GitHub release metadata. Switch to gizlikodlar's collection for mods by gizlikodlar. Publisher compatibility results apply to the tested release. Open the manager from its Installed badge in the collection. MelonLoader version labels omit a zero fourth component.",
+                                      "Title":  "Community Mods and collection tabs"
                                   },
                                   {
                                       "Body":  "Release metadata is reused across game sessions. Open Global Settings, then GitHub API Quota, to see the latest reported limit, remaining requests, reset time and cooldown.",
@@ -19,8 +23,16 @@
                                       "Title":  "Safer Steam restart"
                                   },
                                   {
-                                      "Body":  "Eligible manually installed ZIPs can be imported after publisher verification. Catalog loading and package errors are clearer, and dialog buttons have better spacing.",
-                                      "Title":  "Package and interface improvements"
+                                      "Body":  "Package Verification explains missing publisher checksums and unconfirmed loader compatibility before approval. Manage Mod and Notifications show referenced and installed dependency versions. Local review shows the selected file and mod identity. ZIP extraction checks CRC-32 and rejects encrypted entries. A different tested MelonLoader build requires confirmation.",
+                                      "Title":  "Package verification and dependency notices"
+                                  },
+                                  {
+                                      "Title": "Dependency repair and protected backups",
+                                      "Body": "Review missing or disabled required dependencies from Manage Mod. Restore Uninstalled Mods lets you delete eligible archives after confirmation. Backups in use by pending work or recovery are protected."
+                                  },
+                                  {
+                                      "Title": "Midnight and main-menu checks",
+                                      "Body": "Midnight is the default for new installations. Existing themes and custom colors are retained. Automatic checks default to every main-menu entry, include disabled mods, and reuse valid cached metadata. Saved update preferences are retained."
                                   }
                               ]
                 },

@@ -33,6 +33,8 @@ namespace TldModManager
         }
         internal readonly record struct MetadataVisit(DateTimeOffset Attempt, DateTimeOffset Success, Exception Failure);
         internal static readonly AsyncLocal<MetadataStatistics> CurrentMetadataStatistics = new();
+        internal static readonly AsyncLocal<bool> CachedMetadataOnly = new();
+        internal sealed class ReleaseMetadataUnavailable : IOException { }
         private static DateTimeOffset MetadataRetryAfter;
         private sealed class GitHubQuota
         {
@@ -103,6 +105,7 @@ namespace TldModManager
                     if (cached.Body == null) throw MissingRelease();
                     return cached.Json;
                 }
+                if (CachedMetadataOnly.Value) throw new ReleaseMetadataUnavailable();
                 if (MetadataRetryAfter <= now) MetadataRetryAfter = ReadPersistedRateLimit();
                 if (MetadataRetryAfter > now)
                 {
@@ -148,7 +151,7 @@ namespace TldModManager
                 if (stats != null) stats.Visits[url] = new MetadataVisit(attempt, success, null);
                 return json;
             }
-            catch (Exception error) when (stats != null && !token.IsCancellationRequested &&
+            catch (Exception error) when (stats != null && !token.IsCancellationRequested && error is not ReleaseMetadataUnavailable &&
                 !(error is HttpRequestException missing && missing.StatusCode == System.Net.HttpStatusCode.NotFound &&
                     url.EndsWith("/releases/latest", StringComparison.Ordinal)))
             {
@@ -241,7 +244,10 @@ namespace TldModManager
             return (denied && (exhausted || (int)response.StatusCode == 429 || reset.HasValue)) ? now.AddMinutes(1) : null;
         }
 
-        internal readonly record struct Asset(string Version, string Digest, Uri Url, long Size, string Backup, bool CatalogCompatible = false, bool CatalogBlocked = false, bool Prerelease = false, bool MatchesInstalled = false, string ArchiveBackup = null, bool HasCompanionAssets = false);
+        internal readonly record struct Asset(string Version, string Digest, Uri Url, long Size, string Backup, bool CatalogCompatible = false, bool CatalogBlocked = false, bool Prerelease = false, bool MatchesInstalled = false, string ArchiveBackup = null, bool HasCompanionAssets = false, bool MissingPublishedChecksum = false, string TestedLoader = null)
+        {
+            internal bool HasPayload => Digest != null || (MissingPublishedChecksum && Url != null);
+        }
 
         internal static string Target(ModRow row, bool enabled) =>
             enabled ? Path.Combine(MelonEnvironment.ModsDirectory, row.File) : Path.Combine(Root, "Disabled", "Mods", row.File);
@@ -257,7 +263,7 @@ namespace TldModManager
             using var sha = SHA256.Create(); return Convert.ToHexString(sha.ComputeHash(stream));
         }
 
-        internal static async Task<List<Asset>> History(string repo, string fileName, CancellationToken token, string tagPrefix = "", bool prereleases = false, string exactTag = null, bool exactLatest = false, string catalogAliasVersion = null, string archiveVersion = null, Action<string> rejectedAsset = null, bool checkCompanionAssets = false, Action<Asset, string> rejectedCandidate = null)
+        internal static async Task<List<Asset>> History(string repo, string fileName, CancellationToken token, string tagPrefix = "", bool prereleases = false, string exactTag = null, bool exactLatest = false, string catalogAliasVersion = null, string archiveVersion = null, Action<string> rejectedAsset = null, bool checkCompanionAssets = false, Action<Asset, string> rejectedCandidate = null, bool reviewMissingChecksum = false)
         {
             var assets = new List<Asset>();
             bool rejectedStable = false;
@@ -314,7 +320,16 @@ namespace TldModManager
                     string failure = null;
                     if (size <= 0) failure = "Invalid package size.";
                     else if (size > Limit) failure = $"Package exceeds the supported file size limit ({size:N0} bytes; maximum {Limit:N0} bytes).";
-                    else if (string.IsNullOrWhiteSpace(hash)) failure = "SHA-256 checksum unavailable.";
+                    else if (string.IsNullOrWhiteSpace(hash))
+                    {
+                        if (reviewMissingChecksum && !repo.Equals("gizlikodlar/TLDModManager", StringComparison.OrdinalIgnoreCase))
+                        {
+                            assets.Add(new Asset(version, null, url, size, null, Prerelease: preview,
+                                HasCompanionAssets: hasCompanion, MissingPublishedChecksum: true));
+                            continue;
+                        }
+                        failure = "SHA-256 checksum unavailable.";
+                    }
                     else if (!hash.StartsWith("sha256:", StringComparison.Ordinal) || hash.Length != 71)
                         failure = "Invalid SHA-256 checksum format.";
                     else
@@ -404,7 +419,7 @@ namespace TldModManager
 
         internal static async Task<(string File, string Path)> ExtractSingleDll(string archive, CancellationToken token)
         {
-            using var zip = new System.IO.Compression.ZipArchive(File.OpenRead(archive));
+            using var zip = OpenVerifiedZip(archive);
             System.IO.Compression.ZipArchiveEntry dll = null;
             foreach (var entry in zip.Entries)
             {
@@ -419,25 +434,30 @@ namespace TldModManager
                 throw new IOException("The ZIP does not contain a supported DLL.");
             InstallTarget(dll.Name);
             string path = archive + ".dll.stage";
+            bool created = false;
             try
             {
                 using var input = dll.Open();
                 using var output = File.Open(path, FileMode.CreateNew);
+                created = true;
                 var buffer = new byte[8192];
                 long total = 0;
+                uint crc = uint.MaxValue;
                 int count;
                 while ((count = await input.ReadAsync(buffer, 0, buffer.Length, token)) != 0)
                 {
                     total += count;
                     if (total > dll.Length) throw new IOException("The ZIP expands beyond its declared size.");
+                    crc = UpdateZipCrc(crc, buffer, count);
                     await output.WriteAsync(buffer, 0, count, token);
                 }
                 if (total != dll.Length) throw new IOException("The DLL in the ZIP is incomplete.");
+                if (~crc != dll.Crc32) throw new IOException("The DLL in the ZIP failed its CRC-32 integrity check.");
                 return (dll.Name, path);
             }
             catch
             {
-                File.Delete(path);
+                if (created) File.Delete(path);
                 throw;
             }
         }
@@ -458,7 +478,43 @@ namespace TldModManager
             return new Asset(ReadModVersion(path), Digest(path), null, size, path);
         }
 
-        private static string ReadModVersion(string path)
+        internal static string DependencyAssemblyVersion(string path, string name)
+        {
+            using var assembly = AssemblyDefinition.ReadAssembly(path);
+            foreach (var reference in assembly.MainModule.AssemblyReferences)
+                if (string.Equals(reference.Name, name, StringComparison.OrdinalIgnoreCase))
+                    return reference.Version.ToString();
+            return null;
+        }
+
+        internal static void AddDeclaredModDetails(Exception error, string path)
+        {
+            try
+            {
+                if (new FileInfo(path).Length is < 1 or > Limit) return;
+                using var assembly = AssemblyDefinition.ReadAssembly(path);
+                foreach (var attribute in assembly.CustomAttributes)
+                {
+                    if (attribute.AttributeType.FullName != "MelonLoader.MelonInfoAttribute" ||
+                        attribute.AttributeType.Scope.Name != "MelonLoader" || attribute.ConstructorArguments.Count < 4)
+                        continue;
+                    Add("Declared mod name", attribute.ConstructorArguments[1].Value);
+                    Add("Declared mod version", attribute.ConstructorArguments[2].Value);
+                    Add("Declared developer", attribute.ConstructorArguments[3].Value);
+                    break;
+                }
+            }
+            catch (Exception metadataError) when (metadataError is IOException or UnauthorizedAccessException or
+                BadImageFormatException or AssemblyResolutionException or InvalidOperationException or ArgumentException) { }
+
+            void Add(string key, object value)
+            {
+                if (value is string text && !string.IsNullOrWhiteSpace(text) && text.Length <= 240 &&
+                    text.IndexOfAny(new[] { '\r', '\n', '\t' }) < 0) error.Data[key] = text;
+            }
+        }
+
+        internal static string ReadModVersion(string path)
         {
             using var assembly = AssemblyDefinition.ReadAssembly(path);
             foreach (var attribute in assembly.CustomAttributes)
@@ -515,7 +571,7 @@ namespace TldModManager
             return assets;
         }
 
-        internal static async Task<string> Stage(ModRow row, Asset asset, Action<long, long> progress, Action verifying, CancellationToken token, List<ModRow> inventory = null)
+        internal static async Task<string> Stage(ModRow row, Asset asset, Action<long, long> progress, Action verifying, CancellationToken token, List<ModRow> inventory = null, bool reviewMissingChecksum = false)
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
             timeout.CancelAfter(TimeSpan.FromSeconds(60));
@@ -554,7 +610,12 @@ namespace TldModManager
                 }
                 verifying();
                 token.ThrowIfCancellationRequested();
-                if (Digest(path) != asset.Digest) throw new IOException("SHA-256 checksum mismatch.");
+                if (asset.MissingPublishedChecksum && reviewMissingChecksum && row == null && asset.Backup == null && asset.Url != null)
+                {
+                    if (asset.Digest != null) throw new IOException("Invalid checksum review state.");
+                }
+                else if (asset.Digest == null || Digest(path) != asset.Digest)
+                    throw new IOException("SHA-256 checksum mismatch.");
                 if (row != null) VerifyCandidateIdentity(row, path, asset.Version, inventory, asset.Backup != null);
                 return path;
             }
@@ -569,6 +630,9 @@ namespace TldModManager
         internal static void VerifyIdentity(ModRow row, string path, string version, List<ModRow> recoveryInventory = null) =>
             VerifyCandidateIdentity(row, path, version, recoveryInventory, false);
 
+        internal static void VerifyTransfer(ModRow row, string path, string version, List<ModRow> inventory, bool localLegacy) =>
+            VerifyCandidateIdentity(row, path, version, inventory, localLegacy);
+
         private static bool SameCandidateVersion(string actual, string expected, bool localLegacy)
         {
             var version = ModVersion.Parse(expected);
@@ -582,16 +646,19 @@ namespace TldModManager
             using var assembly = AssemblyDefinition.ReadAssembly(path);
             using var baseline = AssemblyDefinition.ReadAssembly(row.Path);
             if (assembly.Name.Name != baseline.Name.Name || !MatchesMelonName(assembly, row.Name)) throw new IOException(WrongMod);
-            if (recoveryInventory != null)
-            {
-                var remaining = recoveryInventory.FindAll(item => item != row &&
-                    !string.Equals(item.Path, row.Path, StringComparison.OrdinalIgnoreCase));
-                InspectInstallCore(path, version, remaining, false, localLegacy);
-            }
             foreach (var attribute in assembly.CustomAttributes)
                 if (attribute.AttributeType.FullName == "MelonLoader.MelonInfoAttribute" && attribute.ConstructorArguments.Count >= 3 &&
                     attribute.ConstructorArguments[1].Value as string == row.Name &&
-                    SameCandidateVersion(attribute.ConstructorArguments[2].Value as string, version, localLegacy || path == row.Path)) return;
+                    SameCandidateVersion(attribute.ConstructorArguments[2].Value as string, version, localLegacy || path == row.Path))
+                {
+                    if (recoveryInventory != null)
+                    {
+                        var remaining = recoveryInventory.FindAll(item => item != row &&
+                            !string.Equals(item.Path, row.Path, StringComparison.OrdinalIgnoreCase));
+                        InspectInstallCore(path, version, remaining, false, localLegacy);
+                    }
+                    return;
+                }
             throw new IOException("The DLL identity or version does not match the requested package.");
         }
 
@@ -651,13 +718,18 @@ namespace TldModManager
             return required;
         }
 
-        internal static DependencyGraph ReadDependencies(List<ModRow> rows)
+        internal static DependencyGraph ReadDependencies(List<ModRow> rows) => ReadDependencies(rows, new());
+
+        internal static DependencyGraph ReadDependencies(List<ModRow> rows, List<ReleaseChecks.Entry> catalog)
         {
             var graph = new DependencyGraph();
             var names = new Dictionary<string, List<ModRow>>(StringComparer.OrdinalIgnoreCase);
             var requirements = new Dictionary<ModRow, HashSet<string>>();
             var runtime = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies()) runtime.Add(assembly.GetName().Name);
+            foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())
+                if (!assembly.IsDynamic && !string.IsNullOrEmpty(assembly.Location) &&
+                    !Inventory.IsPluginPath(assembly.Location))
+                    runtime.Add(assembly.GetName().Name);
             foreach (var row in rows)
             {
                 graph.Add(row);
@@ -666,6 +738,9 @@ namespace TldModManager
                 {
                     using var assembly = AssemblyDefinition.ReadAssembly(row.Path);
                     requirements[row] = Required(assembly);
+                    var optional = StringAttributes(assembly, "MelonOptionalDependenciesAttribute");
+                    foreach (string plugin in ReleaseChecks.CatalogPluginDependencies(catalog, row))
+                        if (!optional.Contains(plugin)) requirements[row].Add(plugin);
                     foreach (var name in new[] { assembly.Name.Name, row.Name, Path.GetFileNameWithoutExtension(row.File) })
                     {
                         if (string.IsNullOrWhiteSpace(name)) continue;
@@ -686,12 +761,19 @@ namespace TldModManager
                     {
                         if (matches.Count == 1)
                         {
-                            if (matches[0] != entry.Key) graph.Require(entry.Key, matches[0]);
+                            if (matches[0] != entry.Key)
+                            {
+                                graph.Require(entry.Key, matches[0]);
+                                if (Inventory.IsPluginPath(matches[0].Path) && matches[0].State == ModState.FailedToLoad)
+                                    graph.MarkMissing(entry.Key, name + " (plugin failed to load)");
+                            }
                         }
                         else graph.MarkMissing(entry.Key, name + " (ambiguous)");
                     }
                     else if (!runtime.Contains(name) && !HasRuntimeAssembly(name))
-                        graph.MarkMissing(entry.Key, name);
+                        graph.MarkMissing(entry.Key, catalog.Exists(candidate => candidate.Plugin &&
+                            string.Equals(Path.GetFileNameWithoutExtension(candidate.File), name, StringComparison.OrdinalIgnoreCase))
+                            ? name + " (required plugin; install in Plugins)" : name);
                 }
             return graph;
         }
@@ -762,6 +844,19 @@ namespace TldModManager
 
         internal readonly record struct PackageIdentity(string Name, string Author, string Version, string Assembly, string[] RequiredMods);
 
+        internal sealed class MissingModDependencies : IOException
+        {
+            internal string[] Names { get; }
+
+            internal MissingModDependencies(string[] names)
+                : base("Required mods are missing or disabled: " + string.Join(", ", names) +
+                    ". Use Repair Dependencies or follow the publisher's manual installation instructions.")
+            {
+                Names = names;
+                Data["Dependencies"] = false;
+            }
+        }
+
         internal static PackageIdentity InspectInstall(string path, string version, List<ModRow> inventory, bool planning = false) =>
             InspectInstallCore(path, version, inventory, planning, false);
 
@@ -801,8 +896,22 @@ namespace TldModManager
                     enabled.Add(existing.Name.Name);
 
                 }
-            foreach (string dependency in modDependencies)
-                if (!planning && !enabled.Contains(dependency)) throw new IOException("Required mod is missing or disabled: " + dependency);
+            if (!planning)
+            {
+                var missing = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (string dependency in modDependencies)
+                    if (!enabled.Contains(dependency)) missing.Add(dependency);
+                foreach (var reference in assembly.MainModule.AssemblyReferences)
+                    if (required.Contains(reference.Name) && !environment.Satisfies(reference, out string found) &&
+                        string.IsNullOrEmpty(found) && !HasRuntimeAssembly(reference.Name))
+                        missing.Add(reference.Name);
+                if (missing.Count != 0)
+                {
+                    var names = new List<string>(missing);
+                    names.Sort(StringComparer.OrdinalIgnoreCase);
+                    throw new MissingModDependencies(names.ToArray());
+                }
+            }
             foreach (var reference in assembly.MainModule.AssemblyReferences)
                 if (required.Contains(reference.Name) &&
                     !(planning && modDependencies.Contains(reference.Name)) &&
@@ -891,10 +1000,16 @@ namespace TldModManager
                 (arguments.Count != 5 || string.IsNullOrEmpty(arguments[3].Value as string)))
                 required = new Version(major, minor, build, 0);
             if (required == null) throw new IOException("The DLL declares an unsupported MelonLoader version restriction.");
-            bool exact = arguments[arguments.Count - 1].Value is true;
+            // MelonLoader names the optional boolean IsMinimum. Without it the requirement is exact.
+            bool exact = arguments[arguments.Count - 1].Value is not true;
             var installed = ReleaseChecks.Parse(ReleaseChecks.LoaderVersion);
-            if (installed < required || (exact && installed != required))
-                throw new IOException("The DLL declares a different MelonLoader requirement.");
+            if (installed == null || installed < required || (exact && installed != required))
+            {
+                var error = new IOException(
+                    $"The DLL requires MelonLoader {(exact ? "exactly " : "at least ")}{required}. Installed: {installed?.ToString() ?? "Unknown"}.");
+                error.Data["MelonLoader requirements"] = false;
+                throw error;
+            }
         }
 
         private static bool IsModEntry(TypeDefinition entry)
@@ -945,7 +1060,7 @@ namespace TldModManager
             return new { Kind = "Uninstall", Source = row.Path, Original = Digest(row.Path), row.Version, Package = package };
         }
 
-        internal static void Schedule(List<object> operations, bool restart)
+        internal static string Schedule(List<object> operations, bool restart)
         {
             Directory.CreateDirectory(Root);
             string id = Guid.NewGuid().ToString("N");
@@ -980,6 +1095,7 @@ namespace TldModManager
             foreach (var arg in new[] { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", helper, "-Plan", plan })
                 start.ArgumentList.Add(arg);
             using var process = Process.Start(start) ?? throw new IOException("Could not start the restart helper.");
+            return id;
         }
     }
 }
