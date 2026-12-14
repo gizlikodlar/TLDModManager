@@ -8,10 +8,10 @@ using MelonLoader;
 using UnityEngine;
 
 [assembly: MelonPriority(-100)]
-[assembly: AssemblyVersion("1.3.0.0")]
-[assembly: AssemblyFileVersion("1.3.0.0")]
-[assembly: AssemblyInformationalVersion("1.3.0")]
-[assembly: MelonInfo(typeof(TldModManager.ManagerMod), "TLD Mod Manager", "1.3.0", "gizlikodlar")]
+[assembly: AssemblyVersion("1.3.1.0")]
+[assembly: AssemblyFileVersion("1.3.1.0")]
+[assembly: AssemblyInformationalVersion("1.3.1")]
+[assembly: MelonInfo(typeof(TldModManager.ManagerMod), "TLD Mod Manager", "1.3.1", "gizlikodlar")]
 [assembly: MelonGame("Hinterland", "TheLongDark")]
 
 namespace TldModManager
@@ -331,7 +331,7 @@ namespace TldModManager
             }
             else if (releaseCheck.IsFaulted)
                 LoggerInstance.Warning(releaseCheck.Exception.GetBaseException().Message);
-            LoggerInstance.Msg($"Release metadata check complete: {releases.Count}/{rows.Count} checked, {AvailableUpdateCount()} updates.");
+            LoggerInstance.Msg($"Release metadata check complete: {CheckedReleaseCount}/{rows.Count} checked, {AvailableUpdateCount()} updates.");
             releaseCheck = null;
             releaseCancellation.Dispose();
             releaseCancellation = null;

@@ -15,6 +15,8 @@ namespace TldModManager
         {
             internal string SelectedFile { get; init; } = null;
             internal string CachedVersion { get; init; } = null;
+            internal string CatalogGameStatus { get; init; } = null;
+            internal bool RemoteArchive { get; init; } = false;
         }
         private readonly record struct RemovedPackage(string File, string Path, string Hash, string Name, string Version, DateTime Archived, DllPackage.ArchiveLayout Package = null, string AliasTag = null);
         private AddPage addPage;
@@ -413,7 +415,8 @@ namespace TldModManager
                     if (publisherLink != null)
                     {
                         DrawPublisherLink(new Rect(0, top - 28, 210, 24), publisherLink, browse: true);
-                        if (entry.RequiresMultipleFiles && ReleaseChecks.PublisherReleases(entry) is string releasesLink)
+                        if ((entry.RequiresMultipleFiles || KnownUnsupportedCatalogPackage(entry.File) != null) &&
+                            ReleaseChecks.PublisherReleases(entry) is string releasesLink)
                             DrawPublisherLink(new Rect(215, top - 28, 210, 24), releasesLink);
                     }
                     Rule(0, top - 2, w - 18);
@@ -526,11 +529,11 @@ namespace TldModManager
             var packages = draftPlan?.Items ?? new List<InstallDraft> { item };
             bool localFile = item.SelectedFile != null;
             bool review = packages.Exists(candidate =>
-                RequiresPackageReview(candidate.MissingPublishedChecksum, candidate.TestedLoader));
+                candidate.Identity.RuntimeWarnings != null || RequiresPackageReview(candidate.MissingPublishedChecksum, candidate.TestedLoader));
             var details = new List<DialogRow>
             {
                 new("Source", localFile ? "Local file" : item.Origin),
-                new("Target", "Mods/" + (item.Package == null ? item.File : item.Package.Folder + "/" + item.Package.Main)),
+                new("Target", item.Package == null ? "Mods/" + item.File : "Mods/" + item.Package.Folder + "/"),
                 new("Required mods", item.Identity.RequiredMods.Length == 0 ? "None declared" : string.Join(", ", item.Identity.RequiredMods), Divider: true)
             };
             if (!string.IsNullOrWhiteSpace(item.Identity.Author))
@@ -543,8 +546,16 @@ namespace TldModManager
                 details.Insert(0, new DialogRow("Version", "v" + item.Identity.Version, Green));
                 details.Insert(0, new DialogRow(item.Identity.Name, Heading: true));
             }
+            if (!review && !localFile && item.ReleaseAsset != null && !restoring)
+                details.Add(new DialogRow(item.RemoteArchive ? "Published ZIP checksum" : "Published DLL checksum", "Verified", Green));
+            if (item.CatalogGameStatus is "Working" or "Still Working")
+                details.Add(new DialogRow("Catalog game compatibility",
+                    CatalogCompatibility.Display(item.CatalogGameStatus, ReleaseChecks.GameVersion), Green));
             if (item.Package != null)
+            {
+                details.Add(new DialogRow("Main DLL", item.Package.Main));
                 details.Add(new DialogRow("Package files", item.Package.Files.Count.ToString()));
+            }
             if (draftPlan != null)
             {
                 details.Add(new DialogRow("Installation Plan", Heading: true));
@@ -562,13 +573,23 @@ namespace TldModManager
                 foreach (var candidate in packages)
                     AddPackageVerification(candidate.Identity.Name, candidate.Identity.Version, candidate.Origin,
                         candidate.Hash, candidate.MissingPublishedChecksum, candidate.TestedLoader, details, warnings,
-                        includeVerified: true, remote: candidate.ReleaseAsset != null || candidate.MissingPublishedChecksum);
-            warnings.Add(new DialogNotice("Game compatibility may be unconfirmed.", Pending));
+                        includeVerified: true, remote: candidate.ReleaseAsset != null || candidate.MissingPublishedChecksum, archive: candidate.RemoteArchive);
+            foreach (var candidate in packages) AddRuntimeReviewRows(candidate.Identity, details);
+            if (packages.Exists(candidate => candidate.CatalogGameStatus is not ("Working" or "Still Working")))
+                warnings.Add(new DialogNotice("Game compatibility is unconfirmed for one or more packages.", Pending));
             warnings.Add(new DialogNotice("Restart required to apply changes.", Pending));
             DrawDialog(review || localFile ? "Package Verification" : restoring ? "Review Restoration" : "Review Installation", details,
                 warnings.ToArray(),
                 ref addScroll, review ? "Install Anyway" : restoring ? "Confirm Restore" : "Confirm Installation", false,
                 () => ShowAdd(reviewReturn), QueueInstall);
+        }
+
+        private bool AddRuntimeReviewRows(DllPackage.PackageIdentity identity, List<DialogRow> details)
+        {
+            if (identity.RuntimeWarnings == null) return false;
+            foreach (string warning in identity.RuntimeWarnings)
+                details.Add(new DialogRow(identity.Name + " / " + warning, Tint: Pending));
+            return true;
         }
 
         internal static bool RequiresPackageReview(bool missingChecksum, string testedLoader) =>
@@ -577,14 +598,14 @@ namespace TldModManager
 
         private bool AddPackageVerification(string name, string version, string repository, string digest,
             bool missingChecksum, string testedLoader, List<DialogRow> details, List<DialogNotice> warnings,
-            bool includeVerified = false, bool remote = true)
+            bool includeVerified = false, bool remote = true, bool archive = false)
         {
             bool loaderUnconfirmed = RequiresPackageReview(false, testedLoader);
             if (!includeVerified && !RequiresPackageReview(missingChecksum, testedLoader)) return false;
             details.Add(new DialogRow(name, "v" + version, Heading: true));
             if (repository != "Local file") details.Add(new DialogRow("Repository", repository));
             if (remote)
-                details.Add(new DialogRow("Published checksum", missingChecksum ? "Unavailable" : "Verified",
+                details.Add(new DialogRow(archive ? "Published ZIP checksum" : "Published checksum", missingChecksum ? "Unavailable" : "Verified",
                     missingChecksum ? Pending : Green));
             details.Add(new DialogRow("DLL identity and release version", "Verified", Green));
             details.Add(new DialogRow("Staged DLL SHA-256 (local)", digest));

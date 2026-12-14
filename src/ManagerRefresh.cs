@@ -137,6 +137,7 @@ namespace TldModManager
                         changedReleaseRows.Add(previous);
                     }
                     previous.Dependencies = item.Dependencies;
+                    previous.RepositoryIdentity = item.RepositoryIdentity;
                     fresh[i] = previous;
                 }
                 else changedReleaseRows.Add(item);

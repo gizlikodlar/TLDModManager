@@ -180,7 +180,15 @@ namespace TldModManager
             entry.Blocked ? $"{entry.Name} is marked Not Working for The Long Dark {ReleaseChecks.GameVersion} in the community catalog." :
             entry.Repository == null ? "No GitHub release source is listed." :
             ModVersion.Parse(entry.Version) == null ? "No verifiable release version is listed." :
-            entry.RequiresMultipleFiles ? "Catalog metadata lists multiple download files, but no single verified package archive is available." : null;
+            KnownUnsupportedCatalogPackage(entry.File) ?? (entry.RequiresMultipleFiles ? "Catalog metadata lists multiple download files, but no single verified package archive is available." : null);
+
+        internal static string KnownUnsupportedCatalogPackage(string file)
+        {
+            string extension = Path.GetExtension(file)?.ToLowerInvariant();
+            return extension is ".modcomponent" or ".7z" or ".rar" or ".tar" or ".gz" or ".bz2" or ".xz"
+                ? $"Manual package structure: Standalone {extension} packages are not supported. Follow the publisher's installation instructions."
+                : null;
+        }
 
         private void PrepareCatalogInstall(ReleaseChecks.Entry entry)
         {
@@ -192,8 +200,8 @@ namespace TldModManager
                 await DependencyCatalogEntries(entries, token, extended), planned, token), options =>
                 {
                     catalogInstallChoices = options.Choices;
-                    catalogInstallNotice = options.Notice;
-                    if (catalogInstallChoices.Count == 1 && options.Notice == null)
+                    catalogBlockedRelease = options.Blocked;
+                    if (catalogInstallChoices.Count == 1 && options.Blocked == null)
                         SelectCatalogInstall(catalogInstallChoices[0].Plan);
                 }, options => DiscardCatalogChoices(options.Choices),
                 error =>
@@ -204,7 +212,8 @@ namespace TldModManager
 
         private readonly record struct CatalogInstallChoice(InstallPlan Plan, string Label, string Compatibility);
         private List<CatalogInstallChoice> catalogInstallChoices;
-        private string catalogInstallNotice;
+        private readonly record struct BlockedCatalogRelease(string Version, Exception Cause);
+        private BlockedCatalogRelease? catalogBlockedRelease;
 
         private void DiscardCatalogChoices(List<CatalogInstallChoice> choices, InstallPlan keep = null)
         {
@@ -220,7 +229,7 @@ namespace TldModManager
             AcceptInstallPlan(plan);
         }
 
-        private async Task<(List<CatalogInstallChoice> Choices, string Notice)> FindCatalogInstallPlans(
+        private async Task<(List<CatalogInstallChoice> Choices, BlockedCatalogRelease? Blocked)> FindCatalogInstallPlans(
             ReleaseChecks.Entry entry, List<ModRow> inventory, List<ReleaseChecks.Entry> entries,
             List<ModRow> planned, CancellationToken token)
         {
@@ -319,8 +328,7 @@ namespace TldModManager
                 }
                 if (choices.Count == 0)
                     throw rejected ?? catalogRejection ?? new CatalogAssetUnavailable("No verified stable release was found.");
-                return (choices, rejected != null ? "A release passed validation and is available for installation. Blocked " +
-                    (blockedVersion == null ? "release: " : $"release v{blockedVersion}: ") + FriendlyError(rejected) : null);
+                return (choices, rejected == null ? null : new BlockedCatalogRelease(blockedVersion, rejected));
             }
             catch
             {
@@ -414,8 +422,7 @@ namespace TldModManager
                     candidate: entry.Equals(root) ? rootAsset : null);
                 staged.Add(draft);
                 EnsureCatalogAllowsInstall(entries, draft.Identity.Name, draft.File, draft.Identity.Version, entry.Repository);
-                if (requiredIdentity != null && !SameName(draft.Identity.Name, requiredIdentity) &&
-                    !SameName(draft.Identity.Assembly, requiredIdentity))
+                if (requiredIdentity != null && !MatchesRequiredPackage(entry, requiredIdentity, draft))
                     throw new CatalogIdentityMismatch();
                 try
                 {
@@ -433,6 +440,15 @@ namespace TldModManager
                 {
                     var failure = new IOException(draft.Identity.Name + " requires a dependency: " + error.Message, error);
                     failure.Data["Dependencies"] = false;
+                    if (entry.Equals(root))
+                    {
+                        failure.Data["Repository identity"] = true;
+                        if (!draft.MissingPublishedChecksum) failure.Data["SHA-256 integrity"] = true;
+                        failure.Data["Target game"] = true;
+                        failure.Data["DLL version"] = true;
+                        failure.Data["Package structure"] = true;
+                        failure.Data["MelonLoader requirements"] = true;
+                    }
                     throw failure;
                 }
                 if (plan.Items.Exists(item => SameName(item.File, draft.File) || SameName(item.Identity.Assembly, draft.Identity.Assembly)))
@@ -475,12 +491,34 @@ namespace TldModManager
                     throw new ManualDependencyInstall(candidate, name, minimum,
                         "This required plugin must be installed manually in Plugins.");
                 try { await Visit(candidate, name); }
+                catch (CatalogIdentityMismatch error)
+                {
+                    throw new ManualDependencyInstall(candidate, name, minimum,
+                        "The release DLL does not match the required dependency identity.", error);
+                }
                 catch (CatalogAssetUnavailable error)
                 {
                     throw new ManualDependencyInstall(candidate, name, minimum,
                         "Automatic installation could not verify a suitable release package. " + error.Message, error);
                 }
             }
+        }
+
+        private static bool MatchesRequiredPackage(ReleaseChecks.Entry entry, string required, InstallDraft draft)
+        {
+            if (SameName(draft.Identity.Name, required) || SameName(draft.Identity.Assembly, required))
+                return true;
+
+            // Community dependencies can use the catalog display name (e.g. with spaces).
+            // An actual CLR assembly reference must still match its exact assembly identity
+            // during final plan validation.
+            if (entry.Custom || !SameName(entry.Name, required) ||
+                !MatchesCatalogAuthor(entry.Author, draft.Identity.Author) ||
+                !SameName(draft.File, draft.Identity.Assembly + ".dll"))
+                return false;
+
+            string normalized = NormalizeCatalogName(required);
+            return normalized.Length != 0 && normalized == NormalizeCatalogName(draft.Identity.Assembly);
         }
 
         internal static ReleaseChecks.Entry ResolveDependencyCatalogEntry(List<ReleaseChecks.Entry> entries, string name)
@@ -601,6 +639,16 @@ namespace TldModManager
                 if (name.Trim().Length == 0 || !authors.Contains(name.Trim())) return false;
             return true;
         }
+        internal static bool MatchesPublishedCatalogAlias(ReleaseChecks.Entry entry, string file,
+            DllPackage.Asset asset, DllPackage.PackageIdentity identity) =>
+            !entry.Custom && !entry.Beta && entry.SingleDll && !entry.RequiresMultipleFiles &&
+            !asset.Prerelease && !asset.HasCompanionAssets && !asset.MissingPublishedChecksum && asset.Digest != null &&
+            ModVersion.Parse(entry.Version) is ModVersion version && version == ModVersion.Parse(asset.Version) &&
+            SameName(entry.File, file) && SameName(file, identity.Assembly + ".dll") &&
+            MatchesCatalogAuthor(entry.Author, identity.Author) &&
+            entry.IdentityAliases != null && Array.Exists(entry.IdentityAliases, alias =>
+                SameName(alias, identity.Name) || SameName(alias, identity.Assembly));
+
         private async Task<InstallDraft> StageCatalogPackage(ReleaseChecks.Entry entry, List<ModRow> inventory, CancellationToken token, bool planning = false,
             DllPackage.Asset? candidate = null)
         {
@@ -643,7 +691,8 @@ namespace TldModManager
                 }
             }
             if (verified.Count != 1) throw new CatalogAssetUnavailable(
-                rejectedAsset ?? $"No unique SHA-256 verified release asset was found for version {entry.Version}.");
+                verified.Count > 1 ? $"Multiple release assets match version {entry.Version}. Choose the correct package on GitHub." :
+                rejectedAsset ?? $"No matching DLL or ZIP release asset was found for version {entry.Version}.");
             var selected = verified[0];
             InstallDraft draft = default;
             try
@@ -656,12 +705,14 @@ namespace TldModManager
                 bool matches = entry.Custom
                     ? SameName(entry.Name, draft.Identity.Name) || SameName(entry.Name, draft.Identity.Assembly)
                     : name == NormalizeCatalogName(draft.Identity.Name) || name == NormalizeCatalogName(draft.Identity.Assembly);
+                if (!matches) matches = MatchesPublishedCatalogAlias(entry, selected.File, selected.Asset, draft.Identity);
                 if (!matches || entry.Custom && !string.IsNullOrEmpty(entry.Author) && !MatchesCatalogAuthor(entry.Author, draft.Identity.Author))
                     throw new CatalogIdentityMismatch();
                 if (selected.Asset.HasCompanionAssets)
                     throw new IOException("Manual package structure: the release includes separate game assets.");
                 return draft with { ReleaseAsset = selected.File, TagPrefix = prefix, Prereleases = selected.Asset.Prerelease,
                     TestedLoader = ModVersion.Parse(entry.Version) == ModVersion.Parse(draft.Identity.Version) ? entry.Loader ?? "" : "",
+                    CatalogGameStatus = ModVersion.Parse(entry.Version) == ModVersion.Parse(draft.Identity.Version) ? entry.Status : null,
                     AliasTag = !candidate.HasValue && DllPackage.IsLatestAlias(entry.Tag) ? entry.Tag : null };
             }
             catch (Exception error)
@@ -675,6 +726,12 @@ namespace TldModManager
                     error.Data["DLL version"] = true;
                     error.Data["MelonLoader requirements"] = true;
                     error.Data["Repository identity"] = error is not CatalogIdentityMismatch;
+                    if (error is CatalogIdentityMismatch)
+                    {
+                        error.Data["Declared mod name"] = draft.Identity.Name;
+                        error.Data["Declared assembly"] = draft.Identity.Assembly;
+                        error.Data["Declared developer"] = draft.Identity.Author;
+                    }
                 }
                 DiscardInstall(draft);
                 throw;
@@ -691,7 +748,7 @@ namespace TldModManager
                 var draft = new InstallDraft(extracted.File, extracted.Path, null, default, origin, Package: extracted.Layout);
                 try
                 {
-                    var identity = DllPackage.InspectInstall(extracted.Path, asset.Version, inventory, planning);
+                    var identity = DllPackage.InspectInstallForReview(extracted.Path, asset.Version, inventory, planning);
                     if (extracted.Layout != null)
                     {
                         extracted.Layout.Version = identity.Version;
@@ -699,11 +756,11 @@ namespace TldModManager
                     }
                     RejectUnverifiedManager(asset, identity);
                     return draft with { Identity = identity, Hash = DllPackage.Digest(extracted.Path),
-                        MissingPublishedChecksum = asset.MissingPublishedChecksum };
+                        MissingPublishedChecksum = asset.MissingPublishedChecksum, RemoteArchive = asset.Url != null };
                 }
                 catch (Exception error)
                 {
-                    if (asset.Url == null) DllPackage.AddDeclaredModDetails(error, extracted.Path);
+                    DllPackage.AddDeclaredModDetails(error, extracted.Path);
                     error.Data["Package structure"] = true;
                     DiscardInstall(draft);
                     throw;
@@ -856,7 +913,7 @@ namespace TldModManager
             string path = await DllPackage.Stage(null, asset, (_, _) => { }, () => { }, token, reviewMissingChecksum: true);
             try
             {
-                var identity = DllPackage.InspectInstall(path, asset.Version, inventory, planning);
+                var identity = DllPackage.InspectInstallForReview(path, asset.Version, inventory, planning);
                 RejectUnverifiedManager(asset, identity);
                 return new InstallDraft(file, path, asset.Digest ?? DllPackage.Digest(path), identity, origin,
                     MissingPublishedChecksum: asset.MissingPublishedChecksum);
@@ -864,6 +921,7 @@ namespace TldModManager
             catch (Exception error)
             {
                 if (asset.Url != null && !asset.MissingPublishedChecksum) error.Data["SHA-256 integrity"] = true;
+                if (asset.Url != null) DllPackage.AddDeclaredModDetails(error, path);
                 DropDraft(path);
                 throw;
             }
@@ -871,9 +929,11 @@ namespace TldModManager
 
         private static void RejectUnverifiedManager(DllPackage.Asset asset, DllPackage.PackageIdentity identity)
         {
-            if (asset.MissingPublishedChecksum && (SameName(identity.Name, "TLD Mod Manager") ||
-                SameName(identity.Assembly, "TldModManager")))
+            if (!SameName(identity.Name, "TLD Mod Manager") && !SameName(identity.Assembly, "TldModManager")) return;
+            if (asset.MissingPublishedChecksum)
                 throw new IOException("Mod Manager requires a published SHA-256 checksum.");
+            if (identity.RuntimeWarnings != null)
+                throw new IOException("Mod Manager requires compatible runtime assemblies.");
         }
 
         private bool QueuedDependencyEnable(ModRow row)
@@ -946,9 +1006,18 @@ namespace TldModManager
             foreach (var item in plan.Items)
                 candidates.Add(new ModRow(item.Identity.Name, item.Identity.Version, item.File, ModState.Enabled, item.Path));
             foreach (var item in plan.Items)
-                DllPackage.InspectInstall(item.Path, item.Identity.Version, candidates.FindAll(row => row.Path != item.Path));
+                RecheckReviewedInstall(item, candidates.FindAll(row => row.Path != item.Path));
             foreach (var row in plan.Enable)
                 DllPackage.InspectInstall(row.Path, row.Version, candidates.FindAll(candidate => candidate.Path != row.Path));
+        }
+
+        private static DllPackage.PackageIdentity RecheckReviewedInstall(InstallDraft item, List<ModRow> inventory)
+        {
+            var identity = DllPackage.InspectInstallForReview(item.Path, item.Identity.Version, inventory, false);
+            if (identity.RuntimeWarnings != null && Array.Exists(identity.RuntimeWarnings, warning =>
+                item.Identity.RuntimeWarnings == null || !Array.Exists(item.Identity.RuntimeWarnings, prior => prior == warning)))
+                throw new IOException("Runtime compatibility changed. Cancel and review the package again.");
+            return identity;
         }
 
         private void CollectInstallOperations(List<object> operations, Dictionary<ModRow, bool> activation)
@@ -985,7 +1054,7 @@ namespace TldModManager
                 try
                 {
                     EnsureCatalogAllowsInstall(item);
-                    var identity = DllPackage.InspectInstall(item.Path, item.Identity.Version, rows);
+                    var identity = RecheckReviewedInstall(item, rows);
                     if (Array.Exists(identity.RequiredMods, dependency => rows.Exists(row =>
                         (removals.Contains(row) || (activation.TryGetValue(row, out bool target) && !target)) &&
                         row.Path != null && DllPackage.HasAssemblyName(row.Path, dependency))))

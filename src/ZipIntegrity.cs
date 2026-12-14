@@ -47,7 +47,7 @@ namespace TldModManager
 
         private static void ValidateZipHeaders(FileStream stream)
         {
-            if (stream.Length < 22 || stream.Length > Limit)
+            if (stream.Length < 22 || stream.Length > ZipLimit)
                 throw new IOException("ZIP size is outside the supported range.");
 
             // The end record and its optional comment fit in the final 65,557 bytes.

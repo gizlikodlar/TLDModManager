@@ -68,7 +68,9 @@ namespace TldModManager
             if (source.CatalogVersion != null && ModVersion.Parse(source.CatalogVersion) > installed)
                 update = ReleaseTone(ReleaseStatus.Available);
             else if (source.CatalogVersion != null && latestVersion == null)
-                update = ("Catalog checked", Muted);
+                update = ModVersion.Parse(source.CatalogVersion) == installed
+                    ? ("Up to date (Catalog)", SuccessColor)
+                    : ("Catalog checked", Muted);
             Text(new Rect(6, y, width * .58f, 28), update.Item1, 20, update.Item2);
             bool enabled = IsEnabled(row);
             Text(new Rect(width * .60f, y, width * .40f - 24, 28), enabled ? "Enabled" : "Disabled",
@@ -79,6 +81,7 @@ namespace TldModManager
             else if (staged.ContainsKey(row)) Value("Operation", PendingLabel(transferKinds[row]), Pending);
             else if (IsPendingPreview(row) || QueuedDependencyEnable(row) || QueuedRemovalDisable(row))
                 Value("Operation", PendingLabel(!QueuedRemovalDisable(row) && (PlannedEnabled(row) || QueuedDependencyEnable(row)) ? "Enable" : "Disable"), Pending);
+            Value("Developer (installed DLL)", row.RepositoryIdentity?.Author);
             Value("Installed version", row.Version);
             if (source.CatalogVersion != null) Value("Catalog version", source.CatalogVersion);
             if (latest != null && (latest != row.Version || source.CatalogVersion != null))
@@ -113,16 +116,26 @@ namespace TldModManager
             Section("Sources");
             Value("Available Sources", availableSources.Count == 0 ? "Local" : string.Join(", ", availableSources));
             Value("Version Source", source.VersionSource ?? (latest != null ? "GitHub Releases" : null));
+            if (sourceErrors.TryGetValue(row, out string checkReason)) Value("Update check", checkReason);
+            if (source.CatalogDiscovery is ReleaseChecks.Entry discovery)
+            {
+                Value("Catalog Repository", discovery.Repository);
+                Value("Installed DLL provenance", "Publisher hash unverified");
+                DrawPublisherLink(new Rect(6, y, 210, 32), "https://github.com/" + discovery.Repository + "/releases");
+                y += 36;
+            }
             if (source.Assets?.Exists(asset => asset.Url != null) == true)
                 Value("Download Source", "GitHub Releases");
-            else if (source.CatalogVersion != null)
+            else if (source.CatalogVersion != null && !source.CatalogDiscovery.HasValue)
                 Value("Download Source", "GitHub Releases / verified on request");
             else if (System.Uri.TryCreate(catalog.Website, System.UriKind.Absolute, out var website))
                 Value("Publisher Page", website.Host);
 
             bool SameSourceIdentity(ReleaseChecks.Entry entry) => sourceRepository != null &&
                 string.Equals(entry.Repository, sourceRepository, System.StringComparison.OrdinalIgnoreCase) &&
-                string.Equals(entry.File, row.File, System.StringComparison.OrdinalIgnoreCase) &&
+                (string.Equals(entry.File, row.File, System.StringComparison.OrdinalIgnoreCase) ||
+                    (settings.Asset?.EndsWith(".zip", System.StringComparison.OrdinalIgnoreCase) == true &&
+                     string.Equals(entry.File, settings.Asset, System.StringComparison.OrdinalIgnoreCase))) &&
                 string.Equals(entry.Name, row.Name, System.StringComparison.OrdinalIgnoreCase);
 
             var manualPackage = ManualPackage(row);

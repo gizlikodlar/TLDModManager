@@ -25,8 +25,12 @@ namespace TldModManager
             internal object ObservedFile { get; init; } = null;
             internal string CatalogVersion { get; init; } = null;
             internal string VersionSource { get; init; } = null;
+            internal Entry? CatalogDiscovery { get; init; } = null;
         }
-        internal readonly record struct Entry(string Repository, string File, string Name, string Version, string Game, string Loader, bool Eligible, bool Blocked, string Author, string[] Dependencies, bool SingleDll, string Status, string Tag = null, bool RequiresMultipleFiles = false, bool LatestAsset = false, string CatalogError = null, DateTime? Updated = null, string[] Categories = null, bool HasCatalogError = false, bool Beta = false, string Description = null, bool Custom = false, string GitHubStable = null, string GitHubAsset = null, bool Plugin = false, string Website = null);
+        internal readonly record struct Entry(string Repository, string File, string Name, string Version, string Game, string Loader, bool Eligible, bool Blocked, string Author, string[] Dependencies, bool SingleDll, string Status, string Tag = null, bool RequiresMultipleFiles = false, bool LatestAsset = false, string CatalogError = null, DateTime? Updated = null, string[] Categories = null, bool HasCatalogError = false, bool Beta = false, string Description = null, bool Custom = false, string GitHubStable = null, string GitHubAsset = null, bool Plugin = false, string Website = null)
+        {
+            internal string[] IdentityAliases { get; init; } = null;
+        }
         internal readonly record struct Report(Result[] Releases, List<Entry> Catalog, DllPackage.MetadataStatistics Metadata, CatalogStatistics CatalogHttp);
         internal readonly record struct SourceOptions(string Repository, string Asset, string TagPrefix, bool Prereleases, string AliasTag = null);
         private static readonly object RegistryLock = new();
@@ -47,7 +51,7 @@ namespace TldModManager
             CheckAsync(rows, true, false, token, extended: true, targeted: true,
                 allowAutomatic: automatic, includeDisabledAutomatic: includeDisabled, interval: interval);
 
-        private readonly record struct ScheduledRow(ModRow Row, string Repository, string Method, long Revision);
+        private readonly record struct ScheduledRow(ModRow Row, string Repository, string Method, long Revision, DiscoveredSource? Discovery = null);
 
         private static async Task<Report> CheckAsync(List<ModRow> rows, bool includeDisabled, bool automatic, CancellationToken token, bool extended,
             bool targeted = false, bool allowAutomatic = true, bool includeDisabledAutomatic = true,
@@ -63,10 +67,13 @@ namespace TldModManager
             foreach (var row in rows)
             {
                 token.ThrowIfCancellationRequested();
-                if (row.State == ModState.PendingRestart || (!includeDisabled && row.State == ModState.Disabled) ||
-                    ModVersion.Parse(row.Version) == null || (!DllPackage.Supports(row) && DllPackage.OwnedArchive(row) == null)) continue;
+                if (row.State == ModState.PendingRestart) continue;
                 long revision = SourceRevision(row);
-                if (IsManagerRow(row))
+                if (!includeDisabled && row.State == ModState.Disabled)
+                    known.Add(new(row, null, DisabledCheck, revision));
+                else if (ModVersion.Parse(row.Version) == null)
+                    known.Add(new(row, null, InstalledVersionUnsupported, revision));
+                else if (IsManagerRow(row))
                     known.Add(new(row, "gizlikodlar/TLDModManager", "Official Mod Manager repository", revision));
                 else if (IsDisconnected(row)) known.Add(new(row, null, "Local Mod", revision));
                 else
@@ -106,19 +113,18 @@ namespace TldModManager
                             jobs.Add(Check(known[started++]));
                         if (started < known.Count) jobs.Add(Check(known[started++]));
                     }
-                    var catalogEntries = await entries.ConfigureAwait(false);
-                    var discoveryEntries = catalogEntries;
-                    if (targeted)
-                    {
-                        discoveryEntries = new List<Entry>(catalogEntries);
-                        discoveryEntries.AddRange(await custom.ConfigureAwait(false));
-                    }
+                    var discoveryCatalog = await catalog.ConfigureAwait(false);
+                    await custom.ConfigureAwait(false);
+                    var index = IndexDiscoveryEntries(discoveryCatalog.Statistics.Stale ? new() : discoveryCatalog.Entries,
+                        ManagerMod.ReadCachedCollection());
                     var remaining = known.GetRange(started, known.Count - started);
                     foreach (var row in unresolved)
                     {
-                        string repository = FindRepository(row.Row, discoveryEntries);
-                        remaining.Add(repository == null ? row :
-                            row with { Repository = repository, Method = "ModLists + installed SHA-256" });
+                        token.ThrowIfCancellationRequested();
+                        var discovery = DiscoverCatalogSource(row.Row, index);
+                        if (discovery.Error == NoDiscoverySource && discoveryCatalog.Statistics.Stale)
+                            discovery = discovery with { Error = DiscoveryCatalogUnavailable };
+                        remaining.Add(row with { Discovery = discovery });
                     }
                     known = remaining;
                     started = 0;
@@ -145,20 +151,6 @@ namespace TldModManager
                     await DllPackage.FlushSavedMetadata().ConfigureAwait(false);
                 }
             }
-        }
-
-        private static string FindRepository(ModRow row, List<Entry> entries)
-        {
-            string repository = null;
-            string name = row.Name?.Trim().TrimEnd('!');
-            foreach (var entry in entries)
-            {
-                if (!entry.SingleDll || !string.Equals(entry.File, row.File, StringComparison.OrdinalIgnoreCase) ||
-                    !string.Equals(entry.Name?.Trim().TrimEnd('!'), name, StringComparison.OrdinalIgnoreCase)) continue;
-                if (repository != null && !string.Equals(repository, entry.Repository, StringComparison.OrdinalIgnoreCase)) return null;
-                repository = entry.Repository;
-            }
-            return repository;
         }
 
         private static void SaveCheckHistory(UpdateCheckHistory history, DllPackage.MetadataStatistics stats)
@@ -308,6 +300,14 @@ namespace TldModManager
                     dependencyNames.ToArray(), single, catalogStatus, tag, multiple, latestAsset,
                     Updated: CatalogFilters.ParseUpdated(Text(item, "Updated")), Categories: categories.ToArray(),
                     HasCatalogError: !string.IsNullOrWhiteSpace(Text(item, "Error")), Beta: beta, Plugin: Text(item, "Type") == "plugin", Website: PublisherWebsite(Text(item, "ModUrl")));
+                if (item.TryGetProperty("Aliases", out var aliases) && aliases.ValueKind == JsonValueKind.Array)
+                {
+                    var names = new List<string>();
+                    foreach (var alias in aliases.EnumerateArray())
+                        if (alias.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(alias.GetString()))
+                            names.Add(alias.GetString().Trim());
+                    entry = entry with { IdentityAliases = names.ToArray() };
+                }
                 string displayName = Text(item, "DisplayName");
                 if (!string.IsNullOrWhiteSpace(displayName) && !string.Equals(displayName, name, StringComparison.OrdinalIgnoreCase))
                     entries.Add(entry with { Name = displayName });
@@ -458,6 +458,45 @@ namespace TldModManager
         {
             var row = scheduled.Row;
             var observed = row.FileStamp;
+            if (scheduled.Discovery is DiscoveredSource discovery)
+            {
+                // A warm release entry can promote a catalog match to the existing verified connection.
+                // Discovery never schedules GitHub requests or downloads release payloads.
+                var found = discovery.Entry;
+                if (discovery.Error == null && DllPackage.Supports(row) && found.SingleDll &&
+                    !found.RequiresMultipleFiles &&
+                    string.Equals(found.File, row.File, StringComparison.OrdinalIgnoreCase))
+                {
+                    bool previous = DllPackage.CachedMetadataOnly.Value;
+                    DllPackage.CachedMetadataOnly.Value = true;
+                    try
+                    {
+                        string alias = DllPackage.IsLatestAlias(found.Tag) ? found.Tag : null;
+                        var assets = await DllPackage.History(found.Repository, found.File, token,
+                            exactTag: alias, catalogAliasVersion: found.Version).ConfigureAwait(false);
+                        if (assets.Exists(asset => ModVersion.Parse(asset.Version) == ModVersion.Parse(row.Version)))
+                        {
+                            var verified = await Verify(row, found.Repository, "Catalog + installed SHA-256", catalog,
+                                token, revision: scheduled.Revision, inferCatalogAlias: true).ConfigureAwait(false);
+                            if (verified.Repository != null && verified.Assets.Count > 0)
+                                return verified with { ObservedFile = observed, CatalogVersion = discovery.Version,
+                                    VersionSource = discovery.VersionSource };
+                        }
+                    }
+                    catch (Exception error) when (error is IOException or UnauthorizedAccessException or HttpRequestException or
+                        JsonException or OperationCanceledException or InvalidOperationException or KeyNotFoundException)
+                    { token.ThrowIfCancellationRequested(); }
+                    finally { DllPackage.CachedMetadataOnly.Value = previous; }
+                }
+                return new Result(row, found.Repository, "Catalog identity match", new(), discovery.Error)
+                    { Revision = scheduled.Revision, ObservedFile = observed, CatalogVersion = discovery.Version,
+                        VersionSource = discovery.VersionSource, CatalogDiscovery = found.Repository == null ? null : found };
+            }
+            if (scheduled.Method is DisabledCheck or InstalledVersionUnsupported ||
+                scheduled.Repository != null && !DllPackage.Supports(row) && DllPackage.OwnedArchive(row) == null)
+                return new Result(row, scheduled.Repository, scheduled.Method, new(),
+                    scheduled.Method is DisabledCheck or InstalledVersionUnsupported ? scheduled.Method : DiscoveryPackageUnsupported)
+                    { Revision = scheduled.Revision, ObservedFile = observed };
             Result result;
             if (scheduled.Repository != null && !IsManagerRow(row) && GetBinding(row) != null &&
                 ExtendedCatalogVersion(row, Options(row, scheduled.Repository), await extended.ConfigureAwait(false)) is string stable)
@@ -543,11 +582,12 @@ namespace TldModManager
         internal static string CatalogVersionFor(ModRow row, SourceOptions options, CatalogReport catalog)
         {
             if (catalog.Statistics.Stale || options.Repository == null || options.Prereleases ||
-                !string.IsNullOrEmpty(options.TagPrefix) || options.AliasTag != null)
+                !string.IsNullOrEmpty(options.TagPrefix))
                 return null;
 
             if (options.Asset?.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) == true)
             {
+                if (options.AliasTag != null) return null;
                 var entry = ImportCatalogEntry(row, catalog.Entries);
                 if (!string.Equals(entry.Repository, options.Repository, StringComparison.OrdinalIgnoreCase)) return null;
                 var owned = DllPackage.OwnedArchive(row);
@@ -564,7 +604,8 @@ namespace TldModManager
                     !string.Equals(entry.Name?.Trim(), row.Name?.Trim(), StringComparison.OrdinalIgnoreCase))
                     continue;
                 var parsed = ModVersion.Parse(entry.Version);
-                if ((!entry.SingleDll && !entry.LatestAsset && !DllPackage.IsLatestAlias(entry.Tag)) ||
+                if ((options.AliasTag != null && !string.Equals(options.AliasTag, entry.Tag, StringComparison.Ordinal)) ||
+                    (!entry.SingleDll && !entry.LatestAsset && !DllPackage.IsLatestAlias(entry.Tag)) ||
                     entry.RequiresMultipleFiles || entry.HasCatalogError || entry.CatalogError != null || entry.Beta ||
                     parsed == null || parsed.IsPrerelease ||
                     (entry.Tag != null && !DllPackage.IsLatestAlias(entry.Tag) && ModVersion.Parse(entry.Tag) != parsed) ||
@@ -623,9 +664,28 @@ namespace TldModManager
         internal readonly record struct ConnectionReview(Result Result, SourceOptions Options, string InstalledHash, DllPackage.Asset Candidate);
 
         private static async Task<Result> Verify(ModRow row, string repo, string method, Task<List<Entry>> catalog,
-            CancellationToken token, SourceOptions? proposed = null, Action<ConnectionReview> review = null, long? revision = null)
+            CancellationToken token, SourceOptions? proposed = null, Action<ConnectionReview> review = null, long? revision = null,
+            bool inferCatalogAlias = false)
         {
             var options = proposed ?? Options(row, repo);
+            string aliasVersion = null;
+            if ((proposed.HasValue || inferCatalogAlias || options.AliasTag != null) && !IsManagerRow(row) &&
+                !options.Prereleases && string.IsNullOrEmpty(options.TagPrefix))
+            {
+                var catalogEntries = await catalog.ConfigureAwait(false);
+                var candidates = catalogEntries.FindAll(entry => string.Equals(entry.Name?.Trim().TrimEnd('!'),
+                    row.Name?.Trim().TrimEnd('!'), StringComparison.OrdinalIgnoreCase));
+                var match = DiscoverCatalogSource(row, IndexDiscoveryEntries(candidates, new()));
+                var publisher = match.Entry;
+                if (match.Error == null && DllPackage.IsLatestAlias(publisher.Tag) &&
+                    string.Equals(publisher.Repository, repo, StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(publisher.File, options.Asset, StringComparison.OrdinalIgnoreCase) &&
+                    (options.AliasTag == null || options.AliasTag == publisher.Tag))
+                {
+                    options = options with { AliasTag = publisher.Tag };
+                    aliasVersion = publisher.Version;
+                }
+            }
             var package = DllPackage.OwnedArchive(row);
             string current = proposed.HasValue ? DllPackage.Digest(row.Path) : DllPackage.DiscoveryDigest(row.Path);
             string verifiedHash = current;
@@ -636,9 +696,10 @@ namespace TldModManager
                     return new Result(row, null, "The installed package could not be matched to its release.", new List<DllPackage.Asset>());
                 verifiedHash = package.ArchiveHash;
             }
+            string rejectedAsset = null;
             var assets = await DllPackage.History(repo, options.Asset, token, options.TagPrefix, options.Prereleases,
-                exactTag: options.AliasTag, catalogAliasVersion: row.Version, archiveVersion: package?.Version,
-                reviewMissingChecksum: !IsManagerRow(row) && !proposed.HasValue).ConfigureAwait(false);
+                exactTag: options.AliasTag, catalogAliasVersion: aliasVersion ?? row.Version, archiveVersion: package?.Version,
+                rejectedAsset: reason => rejectedAsset ??= reason, reviewMissingChecksum: !IsManagerRow(row) && !proposed.HasValue).ConfigureAwait(false);
             var installed = ModVersion.Parse(row.Version);
             bool exact = assets.Exists(asset => ModVersion.Parse(asset.Version) == installed && asset.Digest == verifiedHash);
             bool sameVersion = assets.Exists(asset => ModVersion.Parse(asset.Version) == installed);
@@ -672,7 +733,7 @@ namespace TldModManager
                 if (candidate.Digest == null)
                 {
                     string reason = assets.Count == 0
-                        ? "No verifiable assets match. Check the DLL name, tag prefix, and Include pre-releases."
+                        ? rejectedAsset ?? "No verifiable assets match. Check the asset name, tag prefix, and Include pre-releases."
                         : sameVersion
                             ? "SHA-256 mismatch. Select the matching asset or reinstall the official DLL for this version."
                             : $"No verified release for installed version {row.Version}. Check the selected asset and tag prefix.";
@@ -870,12 +931,13 @@ namespace TldModManager
             List<Entry> entries, Action<ConnectionReview> review, CancellationToken token)
         {
             RefreshRegistry();
-            if (!DllPackage.Supports(row)) throw new IOException("This installation cannot be managed as a single Mods DLL.");
+            var owned = DllPackage.OwnedArchive(row);
+            if (!DllPackage.Supports(row) && owned == null) throw new IOException("This installation does not have a verifiable managed package.");
             var (repo, tag) = ParseReleaseAddress(input);
             if (repo == null) throw new IOException("Enter a GitHub repository or release URL.");
             var options = new SourceOptions(repo, asset.Trim(), prefix.Trim(), prereleases, DllPackage.IsLatestAlias(tag) ? tag : null);
-            if (!options.Asset.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) || options.Asset != Path.GetFileName(options.Asset) ||
-                options.Asset.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0) throw new IOException("Enter the exact DLL asset name.");
+            if (!options.Asset.EndsWith(owned == null ? ".dll" : ".zip", StringComparison.OrdinalIgnoreCase) || options.Asset != Path.GetFileName(options.Asset) ||
+                options.Asset.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0) throw new IOException(owned == null ? "Enter the exact DLL asset name." : "Enter the exact ZIP release asset name.");
             var result = await Verify(row, repo, "Manual GitHub connection + installed SHA-256", Task.FromResult(entries),
                 token, options, review, SourceRevision(row)).ConfigureAwait(false);
             if (result.Repository == null) throw new IOException(result.Method);
@@ -1087,7 +1149,7 @@ namespace TldModManager
             {
                 string folder = Path.Combine(DllPackage.Root, "InstallSources");
                 if (!Directory.Exists(folder) || string.IsNullOrEmpty(row.Path)) return default;
-                string receipt = Path.Combine(folder, DllPackage.Digest(row.Path) + ".txt");
+                string receipt = Path.Combine(folder, DllPackage.DiscoveryDigest(row.Path) + ".txt");
                 if (!File.Exists(receipt)) return default;
                 string[] lines = File.ReadAllLines(receipt);
                 if (lines.Length == 0) return default;

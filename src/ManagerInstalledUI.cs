@@ -86,7 +86,8 @@ namespace TldModManager
             InstalledStatusFilter.Enabled => row.State is ModState.Enabled or ModState.UpdateAvailable,
             InstalledStatusFilter.Disabled => row.State == ModState.Disabled,
             InstalledStatusFilter.Failed => row.State == ModState.FailedToLoad || rowMessages.ContainsKey(row) ||
-                sourceErrors.ContainsKey(row) || (transfers.TryGetValue(row, out var transfer) && transfer.Phase == TransferPhase.Failed),
+                (sourceErrors.TryGetValue(row, out var error) && !ReleaseChecks.IsDiscoveryStatus(error)) ||
+                (transfers.TryGetValue(row, out var transfer) && transfer.Phase == TransferPhase.Failed),
             _ => true
         };
 
@@ -299,6 +300,13 @@ namespace TldModManager
                     ReleaseChecks.ChecksOff => "Checks off",
                     ReleaseChecks.DisabledCheck => "Disabled mod not checked",
                     ReleaseChecks.CheckDeferred => "Check deferred",
+                    ReleaseChecks.NoDiscoverySource => "No verified source",
+                    ReleaseChecks.DiscoveryMismatch => "Catalog identity not matched",
+                    ReleaseChecks.DiscoveryConflict => "Conflicting catalog sources",
+                    ReleaseChecks.DiscoveryVersionUnavailable => "Catalog version unavailable",
+                    ReleaseChecks.DiscoveryCatalogUnavailable => "Catalog unavailable",
+                    ReleaseChecks.DiscoveryPackageUnsupported => "Package verification unavailable",
+                    ReleaseChecks.InstalledVersionUnsupported => "Version cannot be compared",
                     _ when reason.StartsWith(ReleaseChecks.QuotaDeferredPrefix, StringComparison.Ordinal) => "GitHub rate limit",
                     _ => "Check unavailable"
                 };
@@ -375,8 +383,8 @@ namespace TldModManager
             int installedCount = rows.Count - newInstalls.Count;
             int updates = AvailableUpdateCount();
             string summary = CheckingForUpdates ? $"{installedCount} installed | Checking for updates..." :
-                releases.Count == 0 ? $"{installedCount} installed | Updates unknown" :
-                updates == 0 && releases.Count < rows.Count ? $"{installedCount} installed | {releases.Count} checked" :
+                CheckedReleaseCount == 0 ? $"{installedCount} installed | 0 checked" :
+                updates == 0 ? $"{installedCount} installed | {CheckedReleaseCount} checked" :
                 $"{installedCount} installed | {updates} {(updates == 1 ? "update" : "updates")} available";
             Icon(stackIcon, new Rect(Inset, top + 26, 22, 22), Green);
             Text(new Rect(Inset + 33, top + 16, panel.width - 380, 40), summary, 19, Muted);

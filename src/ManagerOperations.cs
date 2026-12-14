@@ -148,7 +148,8 @@ namespace TldModManager
                 {
                     review |= AddPackageVerification(item.Identity.Name, item.Identity.Version, item.Origin, item.Hash,
                         item.MissingPublishedChecksum, item.TestedLoader, details, warnings,
-                        includeVerified: true, remote: item.ReleaseAsset != null);
+                        includeVerified: true, remote: item.ReleaseAsset != null, archive: item.RemoteArchive);
+                    review |= AddRuntimeReviewRows(item.Identity, details);
                 }
                 foreach (var row in package.Dependencies.Enable)
                     details.Add(new DialogRow(row.Name, "Enable", Green));
@@ -251,6 +252,15 @@ namespace TldModManager
         }
 
         private readonly Dictionary<ModRow, string> sourceErrors = new();
+        private int CheckedReleaseCount => releases.Count - CountUncheckedReleases();
+
+        private int CountUncheckedReleases()
+        {
+            int count = 0;
+            foreach (var row in sourceErrors.Keys)
+                if (releases.ContainsKey(row)) count++;
+            return count;
+        }
         private void RecordSource(ReleaseChecks.Result result)
         {
             var row = result.Row;
@@ -258,8 +268,16 @@ namespace TldModManager
             if (result.Error != null)
             {
                 sourceErrors[row] = result.Error;
-                LoggerInstance.Warning($"{row.Name}: {result.Error}");
-                if (result.Assets.Count == 0 || sources.ContainsKey(row)) return;
+                if (!ReleaseChecks.IsDiscoveryStatus(result.Error))
+                    LoggerInstance.Warning($"{row.Name}: {result.Error}");
+                if (sources.TryGetValue(row, out var old) && old.CatalogDiscovery.HasValue &&
+                    result.Error is ReleaseChecks.NoDiscoverySource or ReleaseChecks.DiscoveryConflict or ReleaseChecks.DiscoveryMismatch)
+                {
+                    sources.Remove(row);
+                    releases.Remove(row);
+                    installedSourcesChanged = true;
+                }
+                if (!result.CatalogDiscovery.HasValue && (result.Assets.Count == 0 || sources.ContainsKey(row))) return;
             }
             else sourceErrors.Remove(row);
             if (result.Repository == null)
@@ -273,7 +291,7 @@ namespace TldModManager
             if (!sources.TryGetValue(row, out var priorSource) ||
                 !string.Equals(priorSource.Repository, result.Repository, StringComparison.OrdinalIgnoreCase))
                 installedSourcesChanged = true;
-            if (result.CatalogVersion != null && priorSource.Repository == result.Repository &&
+            if (!result.CatalogDiscovery.HasValue && result.CatalogVersion != null && priorSource.Repository == result.Repository &&
                 priorSource.Revision == result.Revision && priorSource.ObservedFile == result.ObservedFile &&
                 priorSource.Assets != null)
                 result = result with { Assets = priorSource.Assets, InstalledDigest = priorSource.InstalledDigest };
@@ -315,6 +333,9 @@ namespace TldModManager
 
         private ReleaseChecks.Entry ManualPackage(ModRow row)
         {
+            if (sources.TryGetValue(row, out var discovery) && discovery.CatalogDiscovery is ReleaseChecks.Entry entryHint &&
+                (entryHint.RequiresMultipleFiles || entryHint.File.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)) &&
+                DllPackage.OwnedArchive(row) == null) return entryHint;
             if (!sources.TryGetValue(row, out var source) || source.Assets == null ||
                 !source.Assets.Exists(asset => asset.MatchesInstalled))
                 return default;
@@ -371,6 +392,9 @@ namespace TldModManager
                 selected: true, primary: true, dialogButton: true))
             {
                 var settings = linked ? displayedOptions : ReleaseChecks.RememberedOptions(row);
+                if (settings.Repository == null && sources.TryGetValue(row, out var source) &&
+                    source.CatalogDiscovery is ReleaseChecks.Entry discovered)
+                    settings = new ReleaseChecks.SourceOptions(discovered.Repository, discovered.File, "", false);
                 connectionInput = settings.Repository == null ? "" : "https://github.com/" + settings.Repository;
                 if (settings.AliasTag != null) connectionInput += "/releases/tag/" + Uri.EscapeDataString(settings.AliasTag);
                 assetInput = settings.Asset;
@@ -674,7 +698,7 @@ namespace TldModManager
         }
         private void LoadCatalogReleaseHistory(ModRow row)
         {
-            if (!sources.TryGetValue(row, out var source) || source.CatalogVersion == null || source.Assets.Count != 0) return;
+            if (!sources.TryGetValue(row, out var source) || source.CatalogDiscovery.HasValue || source.CatalogVersion == null || source.Assets.Count != 0) return;
             var revision = ReleaseChecks.SourceRevision(row);
             var catalog = new List<ReleaseChecks.Entry>(compatibilityEntries);
             _ = Task.Run(async () =>
@@ -775,7 +799,7 @@ namespace TldModManager
 
         private DllPackage.Asset UpdateCandidate(ModRow row, string version)
         {
-            if (version == null || !sources.TryGetValue(row, out var source)) return default;
+            if (version == null || !sources.TryGetValue(row, out var source) || source.CatalogDiscovery.HasValue) return default;
             var desired = ModVersion.Parse(version);
             if (source.CatalogVersion != null && ModVersion.Parse(source.CatalogVersion) == desired &&
                 desired > ModVersion.Parse(row.Version))

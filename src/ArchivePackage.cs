@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -39,6 +40,15 @@ namespace TldModManager
                 foreach (var entry in zip.Entries)
                 {
                     token.ThrowIfCancellationRequested();
+                    expanded += entry.Length;
+                    if (expanded > ExpandedZipLimit)
+                        throw new IOException("The archive exceeds the 2 GiB expanded size limit.");
+                }
+                RequireStagingSpace(archive, expanded);
+                var buffer = new byte[64 * 1024];
+                foreach (var entry in zip.Entries)
+                {
+                    token.ThrowIfCancellationRequested();
                     string name = entry.FullName;
                     bool directory = name.EndsWith("/", StringComparison.Ordinal);
                     if ((entry.ExternalAttributes >> 16 & 0xF000) == 0xA000 ||
@@ -53,8 +63,8 @@ namespace TldModManager
                             throw new IOException("Invalid duplicate archive directory.");
                         continue;
                     }
-                    if (!seen.Add(name) || entry.Length <= 0 || entry.Length > Limit || (expanded += entry.Length) > Limit * 2L)
-                        throw new IOException("The archive contains a duplicate, empty, or oversized file.");
+                    if (!seen.Add(name) || entry.Length <= 0)
+                        throw new IOException("The archive contains a duplicate or empty file.");
                     string packageFolder = parts.Length == 1 ? "" : parts[0];
                     folder ??= packageFolder;
                     if (folder != packageFolder)
@@ -63,6 +73,7 @@ namespace TldModManager
                     string extension = Path.GetExtension(relative).ToLowerInvariant();
                     if (extension == ".dll")
                     {
+                        if (entry.Length > Limit) throw new IOException("An archive DLL exceeds the 64 MiB size limit.");
                         if (main != null || relative.Contains('/'))
                             throw UnsupportedPackage("The archive must contain one mod DLL next to its manifest.");
                         main = relative;
@@ -70,14 +81,16 @@ namespace TldModManager
                         else if (!string.Equals(main, replacing.Main, StringComparison.OrdinalIgnoreCase))
                             throw new IOException(WrongMod);
                     }
-                    else if (extension is not (".json" or ".txt" or ".md" or ".png" or ".jpg" or ".jpeg" or ".bundle" or ".unity3d" or ".modcomponent"))
+                    else if (extension is not (".json" or ".txt" or ".md" or ".png" or ".jpg" or ".jpeg" or ".bundle" or ".unity3d" or ".modcomponent" or ".raw"))
                         throw UnsupportedPackage("Unsupported archive file: " + relative);
+                    if (relative == "manifest.json" && entry.Length > 1024 * 1024)
+                        throw new IOException("The archive manifest exceeds the 1 MiB size limit.");
                     string staged = archive + "." + files.Count + ".stage";
+                    using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
                     using (var input = entry.Open())
                     using (var output = File.Open(staged, FileMode.CreateNew))
                     {
                         files.Add(new ArchiveFile(relative, staged, null));
-                        var buffer = new byte[8192];
                         long total = 0;
                         uint crc = uint.MaxValue;
                         int count;
@@ -85,17 +98,21 @@ namespace TldModManager
                         {
                             total += count;
                             if (total > entry.Length) throw new IOException("The archive expands beyond its declared size.");
+                            hash.AppendData(buffer, 0, count);
                             crc = UpdateZipCrc(crc, buffer, count);
                             await output.WriteAsync(buffer, 0, count, token);
                         }
                         if (total != entry.Length) throw new IOException("An archive entry is incomplete.");
                         if (~crc != entry.Crc32) throw new IOException("An archive entry failed its CRC-32 integrity check.");
                     }
-                    files[^1] = new ArchiveFile(relative, staged, Digest(staged));
+                    files[^1] = new ArchiveFile(relative, staged, Convert.ToHexString(hash.GetHashAndReset()));
+                    if (extension == ".raw" && !IsRawUnityBundle(staged))
+                        throw UnsupportedPackage("Unrecognized raw resource format: " + relative);
                     if (relative == main) mainPath = staged;
                     if (relative == "manifest.json")
                     {
-                        using var json = JsonDocument.Parse(File.ReadAllText(staged));
+                        using var manifestStream = File.OpenRead(staged);
+                        using var json = JsonDocument.Parse(manifestStream);
                         manifest = json.RootElement.ValueKind == JsonValueKind.Object;
                     }
                 }
@@ -115,6 +132,20 @@ namespace TldModManager
                 foreach (var file in files) File.Delete(file.Staged);
                 throw;
             }
+        }
+
+        private static bool IsRawUnityBundle(string path)
+        {
+            // Some packages ship UnityFS data masked with XOR 0xAA. Keep the original bytes.
+            using var stream = File.OpenRead(path);
+            using var reader = new BinaryReader(stream);
+            byte[] header = reader.ReadBytes(12);
+            if (header.Length != 12) return false;
+            ReadOnlySpan<byte> signature = stackalloc byte[] { 85, 110, 105, 116, 121, 70, 83, 0 };
+            byte mask = header[0] == signature[0] ? (byte)0 : (byte)0xAA;
+            for (int i = 0; i < header.Length; i++) header[i] ^= mask;
+            return header.AsSpan(0, signature.Length).SequenceEqual(signature) &&
+                System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(header.AsSpan(signature.Length)) is >= 6 and <= 8;
         }
 
         private static bool SafeArchiveSegment(string part)
@@ -224,7 +255,7 @@ namespace TldModManager
             if (!File.Exists(path) || !path.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
                 throw new IOException("Choose an existing ZIP file.");
             long size = new FileInfo(path).Length;
-            if (size < 1 || size > Limit) throw new IOException("ZIP size is outside the supported range.");
+            if (size < 1 || size > ZipLimit) throw new IOException("ZIP size is outside the supported range.");
             return new Asset(null, Digest(path), null, size, path);
         }
 

@@ -5,7 +5,7 @@ namespace TldModManager
 {
     public sealed partial class ManagerMod
     {
-        private readonly record struct DialogRow(string Label, string Value = null, Color? Tint = null, bool Heading = false, bool Divider = false);
+        private readonly record struct DialogRow(string Label, string Value = null, Color? Tint = null, bool Heading = false, bool Divider = false, string Button = null, System.Action Action = null);
         private readonly record struct DialogNotice(string Text, Color Color, bool Shield = false);
 
 
@@ -49,7 +49,7 @@ namespace TldModManager
         {
             DiscardCatalogChoices(catalogInstallChoices);
             catalogInstallChoices = null;
-            catalogInstallNotice = null;
+            catalogBlockedRelease = null;
             catalogChoiceScroll = Vector2.zero;
         }
 
@@ -57,21 +57,37 @@ namespace TldModManager
         {
             var choices = catalogInstallChoices;
             var rows = new List<DialogRow>();
-            if (catalogInstallNotice != null) rows.Add(new(catalogInstallNotice));
+            if (catalogBlockedRelease is BlockedCatalogRelease blocked)
+            {
+                string label = blocked.Version == null ? "Latest Version" : $"v{blocked.Version} - Latest Version";
+                rows.Add(new(label, "Blocked", ErrorColor, Heading: true));
+                string message = FriendlyError(blocked.Cause);
+                for (var cause = blocked.Cause; cause != null; cause = cause.InnerException)
+                {
+                    if (cause is not DllPackage.AssemblyRequirementFailure assembly) continue;
+                    bool loader = assembly.Name == "MelonLoader";
+                    string required = loader ? DisplayMelonLoaderVersion(assembly.RequiredVersion) : assembly.RequiredVersion;
+                    string installed = loader ? DisplayMelonLoaderVersion(assembly.AvailableVersion) : assembly.AvailableVersion;
+                    rows.Add(new("Required", assembly.Name + " " + required));
+                    rows.Add(new("Installed", assembly.Name + " " + installed));
+                    if (LoaderUpgradeAdvice.For(assembly) is string advice)
+                        rows.Add(new(advice, Tint: Pending));
+                    break;
+                }
+                rows.Add(new("Technical details", Heading: true));
+                rows.Add(new(message));
+                rows.Add(new("", Button: blocked.Version == null ? "Install" : $"Install v{blocked.Version}", Divider: true));
+            }
             foreach (var choice in choices)
             {
                 string version = choice.Plan.Items[^1].Identity.Version;
-                rows.Add(new($"v{version} - {choice.Label}", "Verified", Green));
-                rows.Add(new("Game compatibility", choice.Compatibility));
+                rows.Add(new($"v{version} - {choice.Label}", "Verified", Green, Heading: true));
+                bool unconfirmed = choice.Label != "Catalog Version";
+                rows.Add(new("Game compatibility", choice.Compatibility, unconfirmed ? Pending : null));
+                rows.Add(new("", Button: $"Review v{version}", Action: () => SelectCatalogInstall(choice.Plan), Divider: true));
             }
-            var first = choices[0];
             DrawDialog("Choose an installation version", rows, System.Array.Empty<DialogNotice>(),
-                ref catalogChoiceScroll, $"Install v{first.Plan.Items[^1].Identity.Version}", false,
-                CloseCatalogChoices, () => SelectCatalogInstall(first.Plan),
-                extraActions: choices.Count == 2 ? new (string, System.Action)[]
-                {
-                    ($"Install v{choices[1].Plan.Items[^1].Identity.Version}", () => SelectCatalogInstall(choices[1].Plan))
-                } : null);
+                ref catalogChoiceScroll, null, false, CloseCatalogChoices, null);
         }
 
         private void DrawErrorDialog(string title, string mod, string message, ref Vector2 scroll, System.Action close,
@@ -79,7 +95,7 @@ namespace TldModManager
             System.Exception cause = null, System.Action retryTransfer = null)
         {
             var rows = new List<DialogRow> { new(mod, Heading: true) };
-            foreach (string label in new[] { "Selected file", "Declared mod version", "Declared developer" })
+            foreach (string label in new[] { "Selected file", "Declared mod name", "Declared assembly", "Declared mod version", "Declared developer" })
                 if (cause?.Data[label] is string value) rows.Add(new(label, value));
             var warnings = new List<DialogNotice>();
             var actions = new List<(string, System.Action)>();
@@ -135,7 +151,8 @@ namespace TldModManager
             if (manual)
             {
                 title = "Manual installation required";
-                rows.Add(new(unsupportedStructure || selectedAsset?.HasCompanionAssets == true ?
+                rows.Add(new(message.StartsWith("Manual package structure: Standalone ", System.StringComparison.Ordinal) ?
+                    message.Substring("Manual package structure: ".Length) : unsupportedStructure || selectedAsset?.HasCompanionAssets == true ?
                     "This mod contains a multi-file package structure that is not currently supported by TLD Mod Manager. Please download and install this mod manually by following the author's installation instructions." :
                     "This package exceeds the supported download size. Follow the author's manual installation instructions."));
             }
@@ -157,17 +174,25 @@ namespace TldModManager
                 }
                 string availableVersion = availableAssembly.Length > 1 ? availableAssembly[1].Trim().Replace("Version=", "") : availableAssembly[0];
                 rows.Add(new DialogRow("Available assembly version", loader ? DisplayMelonLoaderVersion(availableVersion) : availableVersion));
-                if (loader && title == "Installation blocked")
-                    warnings.Add(new DialogNotice("Update MelonLoader before installing this mod.", Pending));
+
             }
-            else rows.Add(new DialogRow("Operation could not be completed", Tint: ErrorColor));
+            else rows.Add(new DialogRow(cause?.Data["Release version"] is false ? "Catalog version and GitHub tag do not match" :
+                "Operation could not be completed", Tint: ErrorColor));
+            DllPackage.AssemblyRequirementFailure assemblyFailure = null;
+            for (var problem = cause; problem != null; problem = problem.InnerException)
+                if (problem is DllPackage.AssemblyRequirementFailure failure) { assemblyFailure = failure; break; }
+            if (LoaderUpgradeAdvice.For(assemblyFailure) is string advice)
+                rows.Add(new DialogRow(advice, Tint: Pending, Divider: true));
             rows.Add(new("Validation Results", Heading: true));
             Validation("Repository identity", "does not match the catalog mod identity");
             Validation("SHA-256 integrity", "SHA-256 checksum mismatch", "Invalid SHA-256 checksum format", "SHA-256 checksum unavailable");
             Validation("Target game", "Target game mismatch");
+            if (cause?.Data["Release version"] is false) Validation("Release version");
             Validation("DLL version", "DLL version mismatch");
             Validation("Package structure", "Manual package structure:");
             Validation("MelonLoader requirements", "Assembly requirement: MelonLoader", "incompatible MelonLoader");
+            if (assemblyFailure != null && assemblyFailure.Name != "MelonLoader")
+                Validation("Runtime assembly requirements", "Assembly requirement:");
             Validation("Dependencies");
             rows.Add(new DialogRow("Technical details", Heading: true));
             string displayMessage = message;
@@ -235,6 +260,7 @@ namespace TldModManager
 
         private float DialogRowHeight(DialogRow row, float width)
         {
+            if (row.Button != null) return 48;
             var style = new GUIStyle(LabelStyle(row.Heading ? 21 : 17, row.Heading, TextAnchor.UpperLeft)) { wordWrap = true };
             float left = row.Value == null ? width : width * .48f;
             float result = style.CalcHeight(new GUIContent(row.Label), left);
@@ -284,6 +310,19 @@ namespace TldModManager
                 foreach (var row in rows)
                 {
                     float height = DialogRowHeight(row, contentWidth);
+                    if (row.Button != null)
+                    {
+                        const float buttonWidth = 222;
+                        if (Control(new Rect(contentWidth - buttonWidth, y + 3, buttonWidth, 36), row.Button,
+                            Green, enabled: row.Action != null, primary: true, dialogButton: true))
+                        {
+                            row.Action?.Invoke();
+                            return;
+                        }
+                        if (row.Divider) Rule(0, y + height - 1, contentWidth);
+                        y += height;
+                        continue;
+                    }
                     float left = row.Value == null ? contentWidth : contentWidth * .48f;
                     bool error = row.Value == null && row.Tint == ErrorColor;
                     float labelInset = error ? 24 : 0;

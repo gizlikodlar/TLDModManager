@@ -1,3 +1,12 @@
+# TLD Mod Manager v1.3.1
+
+- Improve repository discovery for recognized installed mods and support catalog-backed release aliases. Tracking evidence remains separate from verified publisher bindings.
+- Show the package, publisher, selected asset, checksum and assembly requirements more clearly. Eligible packages without a published checksum require approval. A published mismatch still blocks the operation.
+- For supported runtime assemblies, warn about version differences when the required APIs are available. Missing APIs and unmet mandatory loader requirements remain blocking.
+- Improve catalog identity validation for recognized aliases and co-authors and retain verified source details after installing.
+- Stream supported ZIP packages up to 512 MiB, with a 2 GiB expanded limit and a 64 MiB DLL limit. Keep CRC-32, SHA-256, encryption and safe-path checks. Recognize supported UnityFS raw resources inside a supported package layout.
+- Multi-DLL or split-layout archives such as the original Long Largo v1.2.0 ZIP still require manual installation.
+
 # TLD Mod Manager v1.3.0
 
 - Browse Community Mods and gizlikodlar's collection in separate tabs. Catalog-first update checks reuse verified metadata and persistent caches. Manage Mod shows version and compatibility sources separately from GitHub downloads.

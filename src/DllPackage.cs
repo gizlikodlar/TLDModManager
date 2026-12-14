@@ -15,6 +15,18 @@ namespace TldModManager
     internal static partial class DllPackage
     {
         private const int Limit = 64 * 1024 * 1024;
+        private const long ZipLimit = 512L * 1024 * 1024;
+        private const long ExpandedZipLimit = 2L * 1024 * 1024 * 1024;
+
+        private static bool IsZipPath(string path) =>
+            path?.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) == true;
+
+        private static void RequireStagingSpace(string path, long bytes)
+        {
+            var drive = new DriveInfo(Path.GetPathRoot(Path.GetFullPath(path)));
+            if (drive.AvailableFreeSpace < bytes)
+                throw new IOException($"Not enough disk space to stage the package ({bytes:N0} bytes required).");
+        }
         internal static string Root => Path.Combine(MelonEnvironment.UserDataDirectory, "TldModManager");
         private static readonly HttpClient Http = new(new HttpClientHandler { AllowAutoRedirect = false })
             { Timeout = TimeSpan.FromSeconds(30) };
@@ -116,7 +128,17 @@ namespace TldModManager
                 attempt = now;
                 long started = Stopwatch.GetTimestamp();
                 HttpResponseMessage response;
-                try { response = await Http.GetAsync(url, token).ConfigureAwait(false); }
+                try
+                {
+                    response = await Http.GetAsync(url, token).ConfigureAwait(false);
+                    if (IsRedirect(response) && !RateLimitReset(response, DateTimeOffset.UtcNow).HasValue)
+                    {
+                        using var first = response;
+                        var target = ValidateMetadataRedirect(new Uri(url), first.Headers.Location);
+                        if (stats != null) stats.Requests++;
+                        response = await Http.GetAsync(target, token).ConfigureAwait(false);
+                    }
+                }
                 finally
                 {
                     if (stats != null)
@@ -318,8 +340,9 @@ namespace TldModManager
                     long size = asset.GetProperty("size").GetInt64();
                     var url = new Uri($"https://github.com/{repo}/releases/download/{Uri.EscapeDataString(tag)}/{Uri.EscapeDataString(actualName)}");
                     string failure = null;
+                    long sizeLimit = IsZipPath(actualName) ? ZipLimit : Limit;
                     if (size <= 0) failure = "Invalid package size.";
-                    else if (size > Limit) failure = $"Package exceeds the supported file size limit ({size:N0} bytes; maximum {Limit:N0} bytes).";
+                    else if (size > sizeLimit) failure = $"Package exceeds the supported file size limit ({size:N0} bytes; maximum {sizeLimit:N0} bytes).";
                     else if (string.IsNullOrWhiteSpace(hash))
                     {
                         if (reviewMissingChecksum && !repo.Equals("gizlikodlar/TLDModManager", StringComparison.OrdinalIgnoreCase))
@@ -359,7 +382,8 @@ namespace TldModManager
             {
                 if (release.GetProperty("draft").GetBoolean() ||
                     (!prereleases && release.GetProperty("prerelease").GetBoolean()) ||
-                    ReleaseVersion(release.GetProperty("tag_name").GetString(), prefix) == null) continue;
+                    (ReleaseVersion(release.GetProperty("tag_name").GetString(), prefix) == null &&
+                     !(string.IsNullOrEmpty(prefix) && IsLatestAlias(release.GetProperty("tag_name").GetString())))) continue;
                 foreach (var item in release.GetProperty("assets").EnumerateArray())
                 {
                     var name = item.GetProperty("name").GetString();
@@ -413,8 +437,10 @@ namespace TldModManager
                     return tag.Substring(0, i);
             string author = string.IsNullOrWhiteSpace(entry.Author) ? "" : $" by {entry.Author}";
             string asset = string.IsNullOrWhiteSpace(entry.File) ? "" : $" Asset: {entry.File}.";
-            throw new IOException($"Release version mismatch for {entry.Name}{author} ({entry.Repository}). " +
+            var error = new IOException($"Release version mismatch for {entry.Name}{author} ({entry.Repository}). " +
                 $"The community catalog lists '{entry.Version}', but the GitHub tag is '{tag}'.{asset}");
+            error.Data["Release version"] = false;
+            throw error;
         }
 
         internal static async Task<(string File, string Path)> ExtractSingleDll(string archive, CancellationToken token)
@@ -574,39 +600,46 @@ namespace TldModManager
         internal static async Task<string> Stage(ModRow row, Asset asset, Action<long, long> progress, Action verifying, CancellationToken token, List<ModRow> inventory = null, bool reviewMissingChecksum = false)
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
-            timeout.CancelAfter(TimeSpan.FromSeconds(60));
+            bool archive = row == null && IsZipPath(asset.Backup ?? asset.Url?.AbsolutePath);
+            long sizeLimit = archive ? ZipLimit : Limit;
+            if (asset.Size < 1 || asset.Size > sizeLimit)
+                throw new IOException($"Package size is outside the supported range (maximum {sizeLimit:N0} bytes).");
+            timeout.CancelAfter(TimeSpan.FromMinutes(archive ? 10 : 1));
             token = timeout.Token;
             var folder = Path.Combine(Root, "Staging");
             Directory.CreateDirectory(folder);
             string path = Path.Combine(folder, Guid.NewGuid().ToString("N") + ".stage");
             try
             {
-                if (asset.Backup != null) File.Copy(asset.Backup, path);
+                token.ThrowIfCancellationRequested();
+                RequireStagingSpace(path, asset.Size);
+                if (asset.Backup != null)
+                {
+                    using var input = File.OpenRead(asset.Backup);
+                    if (input.Length != asset.Size) throw new IOException("Local package size changed.");
+                    using var output = File.Open(path, FileMode.CreateNew);
+                    await CopyPackage(input, output, asset.Size, null, token).ConfigureAwait(false);
+                }
                 else
                 {
                     progress(0, asset.Size);
                     Uri url = asset.Url;
                     using var initial = await Http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
-                    using var redirect = (int)initial.StatusCode is 301 or 302 or 303 or 307 or 308
-                        ? await Http.GetAsync(ValidateRedirect(initial.Headers.Location), HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false)
+                    Uri destination = IsRedirect(initial) ? initial.Headers.Location : null;
+                    using var moved = IsGitHubRename(url, destination)
+                        ? await Http.GetAsync(destination, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false)
                         : null;
-                    var response = redirect ?? initial;
+                    var source = moved ?? initial;
+                    using var cdn = IsRedirect(source)
+                        ? await Http.GetAsync(ValidateRedirect(source.Headers.Location), HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false)
+                        : null;
+                    var response = cdn ?? source;
                     response.EnsureSuccessStatusCode();
                     if (response.Content.Headers.ContentLength is long length && length != asset.Size)
                         throw new IOException("Release file length does not match the published size.");
                     using var input = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
-                    using var output = File.Create(path);
-                    var buffer = new byte[8192];
-                    long received = 0;
-                    int count;
-                    while ((count = await input.ReadAsync(buffer, 0, buffer.Length, token).ConfigureAwait(false)) > 0)
-                    {
-                        received += count;
-                        if (received > asset.Size) throw new IOException("Release file exceeds its published size.");
-                        await output.WriteAsync(buffer, 0, count, token).ConfigureAwait(false);
-                        progress(received, asset.Size);
-                    }
-                    if (received != asset.Size) throw new IOException("Release download ended early.");
+                    using var output = File.Open(path, FileMode.CreateNew);
+                    await CopyPackage(input, output, asset.Size, progress, token).ConfigureAwait(false);
                 }
                 verifying();
                 token.ThrowIfCancellationRequested();
@@ -614,7 +647,7 @@ namespace TldModManager
                 {
                     if (asset.Digest != null) throw new IOException("Invalid checksum review state.");
                 }
-                else if (asset.Digest == null || Digest(path) != asset.Digest)
+                else if (asset.Digest == null || await PackageDigest(path, token).ConfigureAwait(false) != asset.Digest)
                     throw new IOException("SHA-256 checksum mismatch.");
                 if (row != null) VerifyCandidateIdentity(row, path, asset.Version, inventory, asset.Backup != null);
                 return path;
@@ -624,6 +657,29 @@ namespace TldModManager
                 File.Delete(path);
                 throw;
             }
+        }
+
+        private static async Task CopyPackage(Stream input, Stream output, long size, Action<long, long> progress,
+            CancellationToken token)
+        {
+            var buffer = new byte[64 * 1024];
+            long received = 0;
+            int count;
+            while ((count = await input.ReadAsync(buffer, 0, buffer.Length, token).ConfigureAwait(false)) > 0)
+            {
+                received += count;
+                if (received > size) throw new IOException("Package exceeds its expected size.");
+                await output.WriteAsync(buffer, 0, count, token).ConfigureAwait(false);
+                progress?.Invoke(received, size);
+            }
+            if (received != size) throw new IOException("Package transfer ended early.");
+        }
+
+        private static async Task<string> PackageDigest(string path, CancellationToken token)
+        {
+            using var stream = File.OpenRead(path);
+            using var hash = SHA256.Create();
+            return Convert.ToHexString(await hash.ComputeHashAsync(stream, token).ConfigureAwait(false));
         }
 
         internal const string WrongMod = "The selected DLL belongs to a different mod. No files have been modified. Use Add Mod to install a different mod.";
@@ -816,6 +872,36 @@ namespace TldModManager
             return true;
         }
 
+        private static bool IsRedirect(HttpResponseMessage response) =>
+            (int)response.StatusCode is 301 or 302 or 303 or 307 or 308;
+
+        private static bool IsTrustedRedirectHost(Uri destination, string host) =>
+            destination != null && destination.IsAbsoluteUri && destination.Scheme == "https" &&
+            destination.IsDefaultPort && destination.UserInfo.Length == 0 && destination.IdnHost == host &&
+            destination.Fragment.Length == 0;
+
+        internal static Uri ValidateMetadataRedirect(Uri original, Uri destination)
+        {
+            if (IsTrustedRedirectHost(destination, "api.github.com") &&
+                destination.Query == original.Query &&
+                System.Text.RegularExpressions.Regex.Match(original.AbsolutePath,
+                    "^/repos/[^/]+/[^/]+(/releases(?:/.*)?)$") is { Success: true } source &&
+                System.Text.RegularExpressions.Regex.Match(destination.AbsolutePath,
+                    "^/(?:repositories/[0-9]+|repos/[^/]+/[^/]+)(/releases(?:/.*)?)$") is { Success: true } target &&
+                source.Groups[1].Value == target.Groups[1].Value)
+                return destination;
+            throw new IOException("Unexpected GitHub release metadata redirect.");
+        }
+
+        internal static bool IsGitHubRename(Uri original, Uri destination) =>
+            IsTrustedRedirectHost(destination, "github.com") &&
+            destination.Query == original.Query &&
+            System.Text.RegularExpressions.Regex.Match(original.AbsolutePath,
+                "^/[^/]+/[^/]+(/releases/download/[^/]+/[^/]+)$") is { Success: true } source &&
+            System.Text.RegularExpressions.Regex.Match(destination.AbsolutePath,
+                "^/[^/]+/[^/]+(/releases/download/[^/]+/[^/]+)$") is { Success: true } target &&
+            source.Groups[1].Value == target.Groups[1].Value;
+
         private static Uri ValidateRedirect(Uri uri)
         {
             if (uri == null || !uri.IsAbsoluteUri || uri.Scheme != "https" || !uri.IsDefaultPort ||
@@ -842,7 +928,7 @@ namespace TldModManager
             return new { Source = source, Destination = destination, Original = Digest(installed), row.Version, Staged = path, Hash = hash };
         }
 
-        internal readonly record struct PackageIdentity(string Name, string Author, string Version, string Assembly, string[] RequiredMods);
+        internal readonly record struct PackageIdentity(string Name, string Author, string Version, string Assembly, string[] RequiredMods, string[] RuntimeWarnings = null);
 
         internal sealed class MissingModDependencies : IOException
         {
@@ -860,8 +946,11 @@ namespace TldModManager
         internal static PackageIdentity InspectInstall(string path, string version, List<ModRow> inventory, bool planning = false) =>
             InspectInstallCore(path, version, inventory, planning, false);
 
+        internal static PackageIdentity InspectInstallForReview(string path, string version, List<ModRow> inventory, bool planning) =>
+            InspectInstallCore(path, version, inventory, planning, false, reviewRuntime: true);
+
         private static PackageIdentity InspectInstallCore(string path, string version, List<ModRow> inventory,
-            bool planning, bool localLegacy)
+            bool planning, bool localLegacy, bool reviewRuntime = false)
         {
             using var assembly = AssemblyDefinition.ReadAssembly(path);
             var environment = new AssemblyEnvironment(inventory);
@@ -869,11 +958,19 @@ namespace TldModManager
             var modDependencies = StringAttributes(assembly, "MelonAdditionalDependenciesAttribute");
             var incompatible = StringAttributes(assembly, "MelonIncompatibleAssembliesAttribute");
             var required = Required(assembly);
+            var runtimeWarnings = new Dictionary<string, string>();
+            if (reviewRuntime)
+                foreach (var reference in assembly.MainModule.AssemblyReferences)
+                    if (required.Contains(reference.Name) && !environment.Satisfies(reference, out _) &&
+                        RuntimeAssemblyReview.Check(assembly, reference) is string warning)
+                        runtimeWarnings[reference.FullName] = warning;
             if (planning)
                 foreach (var reference in assembly.MainModule.AssemblyReferences)
-                    if (required.Contains(reference.Name) && !environment.Satisfies(reference, out string available))
+                    if (required.Contains(reference.Name) && !runtimeWarnings.ContainsKey(reference.FullName) &&
+                        !environment.Satisfies(reference, out string available))
                     {
-                        if (string.Equals(reference.Name, "MelonLoader", StringComparison.OrdinalIgnoreCase))
+                        if (string.Equals(reference.Name, "MelonLoader", StringComparison.OrdinalIgnoreCase) ||
+                            HasRuntimeAssembly(reference.Name))
                             throw AssemblyRequirement(reference, available);
                         modDependencies.Add(reference.Name);
                     }
@@ -913,7 +1010,7 @@ namespace TldModManager
                 }
             }
             foreach (var reference in assembly.MainModule.AssemblyReferences)
-                if (required.Contains(reference.Name) &&
+                if (required.Contains(reference.Name) && !runtimeWarnings.ContainsKey(reference.FullName) &&
                     !(planning && modDependencies.Contains(reference.Name)) &&
                     !environment.Satisfies(reference, out string found))
                     throw AssemblyRequirement(reference, found);
@@ -973,7 +1070,7 @@ namespace TldModManager
             foreach (var row in inventory)
                 if (row.State != ModState.PendingRestart && row.Name.Equals(identity.Name, StringComparison.OrdinalIgnoreCase))
                     throw new IOException("A mod with this identity is already installed. Use Manual Update.");
-            return identity;
+            return identity with { RuntimeWarnings = runtimeWarnings.Count == 0 ? null : new List<string>(runtimeWarnings.Values).ToArray() };
 
             IOException IdentityError(string message, bool dllVersionFailed)
             {
@@ -988,8 +1085,26 @@ namespace TldModManager
             }
         }
 
+        internal sealed class AssemblyRequirementFailure : IOException
+        {
+            internal readonly string Name, RequiredVersion, AvailableVersion;
+            internal readonly AssemblyNameReference RequiredIdentity;
+
+            internal AssemblyRequirementFailure(AssemblyNameReference required, string available)
+                : base($"Assembly requirement: {required.FullName}. Available: {available ?? "not found"}.")
+            {
+                RequiredIdentity = required;
+                Name = required.Name;
+                RequiredVersion = required.Version.ToString();
+                const string marker = ", Version=";
+                int start = available?.IndexOf(marker, StringComparison.Ordinal) ?? -1;
+                AvailableVersion = start < 0 ? available ?? "Not installed" :
+                    available.Substring(start + marker.Length).Split(',')[0];
+            }
+        }
+
         private static IOException AssemblyRequirement(AssemblyNameReference required, string available) =>
-            new IOException($"Assembly requirement: {required.FullName}. Available: {available ?? "not found"}.");
+            new AssemblyRequirementFailure(required, available);
 
         private static void VerifyLoaderRequirement(IList<CustomAttributeArgument> arguments)
         {

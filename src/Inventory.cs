@@ -19,6 +19,7 @@ namespace TldModManager
         internal object FileStamp;
         internal Guid? LoadedModule;
         internal Inventory.DependencyMetadata Dependencies;
+        internal Inventory.RepositoryIdentity RepositoryIdentity;
 
         internal ModRow(string name, string version, string file, ModState state, string path)
         {
@@ -32,7 +33,16 @@ namespace TldModManager
     internal static class Inventory
     {
         private static readonly object MetadataLock = new();
-        private readonly record struct DiskIdentity(string Name, string Version, Guid Module);
+        internal sealed class RepositoryIdentity
+        {
+            internal readonly string Assembly, Author;
+            internal RepositoryIdentity(string assembly, string author)
+            {
+                Assembly = assembly;
+                Author = author;
+            }
+        }
+        private readonly record struct DiskIdentity(string Name, string Version, Guid Module, RepositoryIdentity Publisher);
         internal sealed class DependencyMetadata
         {
             internal readonly string Name;
@@ -93,6 +103,7 @@ namespace TldModManager
                         row.Dependencies = inspection.Dependencies;
                         var disk = inspection.Identities;
                         var replacement = Array.Find(disk, candidate => candidate.Name == row.Name);
+                        row.RepositoryIdentity = replacement.Publisher;
                         if (replacement.Name != null && (replacement.Version != row.Version || replacement.Module != row.LoadedModule))
                         {
                             rows[i] = DiskRow(row.Path, ModState.Enabled, stamp, replacement, inspection.Dependencies);
@@ -169,7 +180,7 @@ namespace TldModManager
 
         private static ModRow DiskRow(string path, ModState state, DllPackage.FileStamp? stamp, DiskIdentity identity, DependencyMetadata dependencies) =>
             new(identity.Name, identity.Version, Path.GetFileName(path), state, path)
-                { FileStamp = stamp, LoadedModule = identity.Module, Dependencies = dependencies };
+                { FileStamp = stamp, LoadedModule = identity.Module, Dependencies = dependencies, RepositoryIdentity = identity.Publisher };
 
         internal static DependencyMetadata ReadDependencyMetadata(string path) =>
             ReadMetadata(path, DllPackage.ReadFileStamp(path)).Dependencies;
@@ -189,8 +200,11 @@ namespace TldModManager
                     attribute.ConstructorArguments.Count < 3) continue;
                 string name = attribute.ConstructorArguments[1].Value as string ?? Path.GetFileNameWithoutExtension(path);
                 string version = attribute.ConstructorArguments[2].Value as string ?? "Unknown";
-                result.Add(new DiskIdentity(name, version, assembly.MainModule.Mvid));
+                string author = attribute.ConstructorArguments.Count > 3 ? attribute.ConstructorArguments[3].Value as string : null;
+                result.Add(new DiskIdentity(name, version, assembly.MainModule.Mvid, new RepositoryIdentity(assembly.Name.Name, author)));
             }
+            if (result.Count > 1)
+                for (int i = 0; i < result.Count; i++) result[i] = result[i] with { Publisher = null };
             DependencyMetadata dependencies = null;
             try { dependencies = DllPackage.ReadDependencyMetadata(assembly); }
             catch (Exception error) when (error is IOException or ArgumentException or AssemblyResolutionException or InvalidOperationException)
