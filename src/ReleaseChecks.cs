@@ -32,7 +32,7 @@ namespace TldModManager
             internal string[] IdentityAliases { get; init; } = null;
         }
         internal readonly record struct Report(Result[] Releases, List<Entry> Catalog, DllPackage.MetadataStatistics Metadata, CatalogStatistics CatalogHttp);
-        internal readonly record struct SourceOptions(string Repository, string Asset, string TagPrefix, bool Prereleases, string AliasTag = null);
+        internal readonly record struct SourceOptions(string Repository, string Asset, string TagPrefix, bool Prereleases, string AliasTag = null, bool Component = false);
         private static readonly object RegistryLock = new();
 
         internal static Task<Report> ReadAsync(List<ModRow> rows, CancellationToken token, bool extended = false) =>
@@ -472,8 +472,10 @@ namespace TldModManager
                     try
                     {
                         string alias = DllPackage.IsLatestAlias(found.Tag) ? found.Tag : null;
-                        var assets = await DllPackage.History(found.Repository, found.File, token,
-                            exactTag: alias, catalogAliasVersion: found.Version).ConfigureAwait(false);
+                        var assets = DllPackage.CanUseCatalogComponentRelease(found)
+                            ? new List<DllPackage.Asset> { await DllPackage.CatalogComponentRelease(found, token).ConfigureAwait(false) }
+                            : await DllPackage.History(found.Repository, found.File, token,
+                                exactTag: alias, catalogAliasVersion: found.Version).ConfigureAwait(false);
                         if (assets.Exists(asset => ModVersion.Parse(asset.Version) == ModVersion.Parse(row.Version)))
                         {
                             var verified = await Verify(row, found.Repository, "Catalog + installed SHA-256", catalog,
@@ -529,14 +531,17 @@ namespace TldModManager
 
         internal static string ExtendedCatalogVersion(ModRow row, SourceOptions options, List<Entry> entries)
         {
-            if (options.Repository == null || options.Prereleases || options.AliasTag != null ||
+            if (options.Component || options.Repository == null || options.Prereleases || options.AliasTag != null ||
                 !string.IsNullOrEmpty(options.TagPrefix)) return null;
             string candidate = null;
             foreach (var entry in entries)
             {
+                if (!string.Equals(entry.Repository, options.Repository, StringComparison.OrdinalIgnoreCase) ||
+                    !string.Equals(entry.Name, row.Name, StringComparison.OrdinalIgnoreCase)) continue;
+                if (DllPackage.HasSeparateCatalogVersion(entry) &&
+                    (string.Equals(entry.File, options.Asset, StringComparison.OrdinalIgnoreCase) ||
+                     string.Equals(entry.GitHubAsset, options.Asset, StringComparison.OrdinalIgnoreCase))) return null;
                 if (entry.GitHubStable == null || entry.Blocked || entry.RequiresMultipleFiles || entry.HasCatalogError ||
-                    !string.Equals(entry.Repository, options.Repository, StringComparison.OrdinalIgnoreCase) ||
-                    !string.Equals(entry.Name, row.Name, StringComparison.OrdinalIgnoreCase) ||
                     !string.Equals(entry.GitHubAsset, options.Asset, StringComparison.OrdinalIgnoreCase) ||
                     !string.Equals(entry.GitHubAsset, row.File, StringComparison.OrdinalIgnoreCase)) continue;
                 if (candidate != null && ModVersion.Parse(candidate) != ModVersion.Parse(entry.GitHubStable)) return null;
@@ -547,7 +552,7 @@ namespace TldModManager
 
         internal static string CustomCatalogVersion(ModRow row, SourceOptions options, List<Entry> entries)
         {
-            if (options.Repository == null || options.Prereleases || options.AliasTag != null ||
+            if (options.Component || options.Repository == null || options.Prereleases || options.AliasTag != null ||
                 !string.IsNullOrEmpty(options.TagPrefix) ||
                 !string.Equals(options.Asset, row.File, StringComparison.OrdinalIgnoreCase)) return null;
             string version = null;
@@ -581,9 +586,12 @@ namespace TldModManager
         }
         internal static string CatalogVersionFor(ModRow row, SourceOptions options, CatalogReport catalog)
         {
-            if (catalog.Statistics.Stale || options.Repository == null || options.Prereleases ||
+            if (options.Component || catalog.Statistics.Stale || options.Repository == null || options.Prereleases ||
                 !string.IsNullOrEmpty(options.TagPrefix))
                 return null;
+
+            if (CatalogComponentFor(row, options, catalog.Entries) is Entry component)
+                return component.Version;
 
             if (options.Asset?.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) == true)
             {
@@ -614,6 +622,30 @@ namespace TldModManager
                 version = entry.Version;
             }
             return version;
+        }
+
+        private static Entry? CatalogComponentFor(ModRow row, SourceOptions options, List<Entry> entries)
+        {
+            if (options.Prereleases || !string.IsNullOrEmpty(options.TagPrefix) ||
+                DllPackage.IsLatestAlias(options.AliasTag) || row.RepositoryIdentity == null ||
+                !string.Equals(options.Asset, row.RepositoryIdentity.Assembly + ".dll", StringComparison.OrdinalIgnoreCase))
+                return null;
+
+            Entry? match = null;
+            foreach (var entry in entries)
+            {
+                if (!string.Equals(entry.Repository, options.Repository, StringComparison.OrdinalIgnoreCase) ||
+                    !string.Equals(entry.File, options.Asset, StringComparison.OrdinalIgnoreCase) ||
+                    string.IsNullOrWhiteSpace(entry.Name) ||
+                    ManagerMod.NormalizeCatalogName(entry.Name) != ManagerMod.NormalizeCatalogName(row.Name))
+                    continue;
+                if (!DllPackage.CanUseCatalogComponentRelease(entry) ||
+                    !ManagerMod.MatchesCatalogAuthor(entry.Author, row.RepositoryIdentity.Author) ||
+                    match is Entry previous && (previous.Tag != entry.Tag || ModVersion.Parse(previous.Version) != ModVersion.Parse(entry.Version)))
+                    return null;
+                match = entry;
+            }
+            return match;
         }
 
         internal static Task<Result> VerifyOnDemand(ModRow row, string repository, List<Entry> catalog,
@@ -669,10 +701,12 @@ namespace TldModManager
         {
             var options = proposed ?? Options(row, repo);
             string aliasVersion = null;
+            Entry? component = null;
             if ((proposed.HasValue || inferCatalogAlias || options.AliasTag != null) && !IsManagerRow(row) &&
                 !options.Prereleases && string.IsNullOrEmpty(options.TagPrefix))
             {
                 var catalogEntries = await catalog.ConfigureAwait(false);
+                component = CatalogComponentFor(row, options, catalogEntries);
                 var candidates = catalogEntries.FindAll(entry => string.Equals(entry.Name?.Trim().TrimEnd('!'),
                     row.Name?.Trim().TrimEnd('!'), StringComparison.OrdinalIgnoreCase));
                 var match = DiscoverCatalogSource(row, IndexDiscoveryEntries(candidates, new()));
@@ -686,6 +720,11 @@ namespace TldModManager
                     aliasVersion = publisher.Version;
                 }
             }
+            else if (!IsManagerRow(row) && catalog.IsCompletedSuccessfully)
+                component = CatalogComponentFor(row, options, catalog.Result);
+            if (component is Entry componentEntry) options = options with { AliasTag = componentEntry.Tag };
+            else if (DllPackage.IsStableReleaseTag(options.AliasTag))
+                return new Result(row, repo, method, new(), "The catalog no longer gives an unambiguous version for this release asset.");
             var package = DllPackage.OwnedArchive(row);
             string current = proposed.HasValue ? DllPackage.Digest(row.Path) : DllPackage.DiscoveryDigest(row.Path);
             string verifiedHash = current;
@@ -697,14 +736,36 @@ namespace TldModManager
                 verifiedHash = package.ArchiveHash;
             }
             string rejectedAsset = null;
-            var assets = await DllPackage.History(repo, options.Asset, token, options.TagPrefix, options.Prereleases,
-                exactTag: options.AliasTag, catalogAliasVersion: aliasVersion ?? row.Version, archiveVersion: package?.Version,
-                rejectedAsset: reason => rejectedAsset ??= reason, reviewMissingChecksum: !IsManagerRow(row) && !proposed.HasValue).ConfigureAwait(false);
+            var assets = component is Entry selected
+                ? new List<DllPackage.Asset> { await DllPackage.CatalogComponentRelease(selected, token).ConfigureAwait(false) }
+                : await DllPackage.History(repo, options.Asset, token, options.TagPrefix, options.Prereleases,
+                    exactTag: options.AliasTag, catalogAliasVersion: aliasVersion ?? row.Version, archiveVersion: package?.Version,
+                    rejectedAsset: reason => rejectedAsset ??= reason, reviewMissingChecksum: !IsManagerRow(row) && !proposed.HasValue).ConfigureAwait(false);
+            if (!IsManagerRow(row) && package == null && component == null &&
+                (options.Component || proposed.HasValue || (GetBinding(row) != null &&
+                 (assets.Exists(asset => asset.SharedRepository || (asset.Digest == verifiedHash &&
+                      ModVersion.Parse(asset.Version) != ModVersion.Parse(row.Version))) ||
+                  !string.Equals(options.Asset, row.File, StringComparison.OrdinalIgnoreCase)))))
+            {
+                options = options with { Component = true };
+                assets = await ResolveComponentVersions(row, verifiedHash, assets, token).ConfigureAwait(false);
+                if (!options.Prereleases) assets.RemoveAll(asset => asset.Prerelease);
+            }
+            if (!IsManagerRow(row))
+                for (int i = 0; i < assets.Count; i++)
+                {
+                    var asset = assets[i];
+                    if (asset.Digest == verifiedHash &&
+                        IsReviewedVersion(row, current, repo, options.Asset, asset.Version))
+                        assets[i] = asset with { Version = row.Version };
+                }
             var installed = ModVersion.Parse(row.Version);
             bool exact = assets.Exists(asset => ModVersion.Parse(asset.Version) == installed && asset.Digest == verifiedHash);
             bool sameVersion = assets.Exists(asset => ModVersion.Parse(asset.Version) == installed);
             bool manager = IsManagerRow(row);
             if (!exact) assets.RemoveAll(asset => asset.MissingPublishedChecksum);
+            if (exact && options.Component)
+                assets.RemoveAll(asset => asset.Digest != verifiedHash && ModVersion.Parse(asset.Version) == installed);
             if (manager) assets = SelectManagerReleaseChannel(assets, installed, verifiedHash);
             assets = SelectUniqueVersions(assets);
             // Fetch known Releases data while an expired catalog is being refreshed.
@@ -779,6 +840,36 @@ namespace TldModManager
             return result;
         }
 
+        private static readonly System.Collections.Concurrent.ConcurrentDictionary<(string Installed, string Asset), string>
+            ComponentVersions = new();
+
+        internal static async Task<List<DllPackage.Asset>> ResolveComponentVersions(ModRow row, string installedHash,
+            List<DllPackage.Asset> assets, CancellationToken token)
+        {
+            var result = new List<DllPackage.Asset>();
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            assets.Sort((left, right) => Comparer<ModVersion>.Default.Compare(ModVersion.Parse(right.Version), ModVersion.Parse(left.Version)));
+            bool inspected = false;
+            foreach (var asset in assets)
+            {
+                if (asset.Digest == null || !seen.Add(asset.Digest)) continue;
+                string version;
+                var key = (installedHash, asset.Digest);
+                if (asset.Digest == installedHash) version = row.Version;
+                else if (!ComponentVersions.TryGetValue(key, out version))
+                {
+                    if (inspected || DllPackage.CachedMetadataOnly.Value) continue;
+                    inspected = true;
+                    version = await DllPackage.ReadVerifiedComponentVersion(row, asset, token).ConfigureAwait(false);
+                    if (ComponentVersions.Count < 512) ComponentVersions.TryAdd(key, version);
+                }
+                inspected = true;
+                if (!string.IsNullOrEmpty(version))
+                    result.Add(asset with { Version = version,
+                        Prerelease = asset.Prerelease || ModVersion.Parse(version)?.IsPrerelease == true });
+            }
+            return result;
+        }
         internal static bool CanReviewConnection(bool singleDll, bool sameVersion, ModVersion installed) =>
             singleDll && !sameVersion && installed != null;
 
@@ -944,6 +1035,32 @@ namespace TldModManager
             return result;
         }
 
+        internal static void RememberReviewedVersion(string file, string name, string digest, string repository,
+            string asset, string expected, string actual)
+        {
+            if (digest == null || string.IsNullOrEmpty(repository) || string.IsNullOrEmpty(asset)) return;
+            lock (RegistryLock)
+            {
+                RefreshRegistry();
+                var values = new Dictionary<string, string>(ReadRegistry())
+                {
+                    [file + "|" + name + "|reviewed-version|" + digest] = string.Join("|", repository, asset, expected, actual)
+                };
+                WriteRegistry(values);
+            }
+        }
+
+        internal static bool IsReviewedVersion(ModRow row, string digest, string repository, string asset, string expected)
+        {
+            if (digest == null || repository == null || asset == null || expected == null) return false;
+            lock (RegistryLock)
+            {
+                return ReadRegistry().TryGetValue(Key(row) + "|reviewed-version|" + digest, out var approval) &&
+                    string.Equals(approval, string.Join("|", repository, asset, expected, row.Version),
+                        StringComparison.OrdinalIgnoreCase);
+            }
+        }
+
         private static string LoadKey(ModRow row, string repo, string digest) =>
             Key(row) + "|loaded|" + repo + "|" + GameVersion + "|" + LoaderVersion + "|" + digest;
 
@@ -959,7 +1076,8 @@ namespace TldModManager
                 string evidence = loadedDigest == null ? null : LoadKey(row, repo, loadedDigest);
                 if (!manual && bindings.TryGetValue(key, out var disconnected) && disconnected == "") return false;
                 if (!manual && bindings.TryGetValue(key, out string previous) && previous == repo &&
-                    bindings.ContainsKey(key + "|asset") && (evidence == null || bindings.ContainsKey(evidence))) return true;
+                    bindings.ContainsKey(key + "|asset") &&
+                    (!options.Component || bindings.ContainsKey(key + "|component")) && (evidence == null || bindings.ContainsKey(evidence))) return true;
                 if (!manual && registryStamp != GetRegistryStamp())
                 {
                     RefreshRegistry();
@@ -970,6 +1088,8 @@ namespace TldModManager
                 else if (manual) updated.Remove(key + "|approval");
                 updated[key] = repo;
                 updated[key + "|asset"] = options.Asset;
+                if (options.Component) updated[key + "|component"] = "true";
+                else updated.Remove(key + "|component");
                 updated[key + "|prefix"] = options.TagPrefix;
                 updated[key + "|prereleases"] = options.Prereleases ? "true" : "false";
                 if (options.AliasTag == null) updated.Remove(key + "|alias");
@@ -1036,7 +1156,7 @@ namespace TldModManager
                     var receipt = InstallReceipt(row);
                     if (receipt.Repository == connected) return receipt;
                 }
-                return new SourceOptions(connected, asset ?? row.File, prefix ?? "", prereleases == "true", alias);
+                return new SourceOptions(connected, asset ?? row.File, prefix ?? "", prereleases == "true", alias, data.ContainsKey(key + "|component"));
             }
         }
 
@@ -1156,7 +1276,7 @@ namespace TldModManager
                 string repository = Repository("https://github.com/" + lines[0].Trim());
                 return new SourceOptions(repository, lines.Length > 1 ? lines[1] : row.File,
                     lines.Length > 2 ? lines[2] : "", lines.Length > 3 && lines[3] == "True",
-                    lines.Length > 4 && DllPackage.IsLatestAlias(lines[4]) ? lines[4] : null);
+                    lines.Length > 4 && (DllPackage.IsLatestAlias(lines[4]) || DllPackage.IsStableReleaseTag(lines[4])) ? lines[4] : null);
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return default; }
         }

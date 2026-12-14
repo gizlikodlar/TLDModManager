@@ -69,11 +69,12 @@ namespace TldModManager
                 match = entry;
 
                 var catalogVersion = ModVersion.Parse(entry.Version);
+                bool component = DllPackage.CanUseCatalogComponentRelease(entry);
                 if (catalogVersion == null || catalogVersion.IsPrerelease ||
-                    (entry.Tag != null && !DllPackage.IsLatestAlias(entry.Tag) && ModVersion.Parse(entry.Tag) != catalogVersion))
+                    (entry.Tag != null && !DllPackage.IsLatestAlias(entry.Tag) && ModVersion.Parse(entry.Tag) != catalogVersion && !component))
                     continue;
                 var stable = ModVersion.Parse(entry.GitHubStable);
-                bool extended = stable != null && !stable.IsPrerelease &&
+                bool extended = !component && stable != null && !stable.IsPrerelease &&
                     string.Equals(entry.File, entry.GitHubAsset, StringComparison.OrdinalIgnoreCase);
                 string discoveredVersion = extended ? entry.GitHubStable : entry.Version;
                 string discoveredSource = extended ? "Community Mods / GitHub stable metadata" :

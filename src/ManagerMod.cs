@@ -8,10 +8,10 @@ using MelonLoader;
 using UnityEngine;
 
 [assembly: MelonPriority(-100)]
-[assembly: AssemblyVersion("1.3.1.0")]
-[assembly: AssemblyFileVersion("1.3.1.0")]
-[assembly: AssemblyInformationalVersion("1.3.1")]
-[assembly: MelonInfo(typeof(TldModManager.ManagerMod), "TLD Mod Manager", "1.3.1", "gizlikodlar")]
+[assembly: AssemblyVersion("1.3.2.0")]
+[assembly: AssemblyFileVersion("1.3.2.0")]
+[assembly: AssemblyInformationalVersion("1.3.2")]
+[assembly: MelonInfo(typeof(TldModManager.ManagerMod), "TLD Mod Manager", "1.3.2", "gizlikodlar")]
 [assembly: MelonGame("Hinterland", "TheLongDark")]
 
 namespace TldModManager
@@ -25,6 +25,21 @@ namespace TldModManager
         private int releaseResultIndex;
         private bool menuSeen;
         private bool CheckingForUpdates => releaseCheck != null || pendingCheckReason != null;
+        private bool LauncherBusy =>
+            releaseCheck != null || inventoryRefresh != null || dependencyScan != null || journalScan != null ||
+            loadingSources.Count != 0 || (addBusy && !choosingInstallFile) || activeTransfer != null ||
+            (queuedTransfers.Count != 0 && transferDependencyReview == null) || connections != 0 ||
+            checkingReinstall.Count != 0 || importingPackage != null || restartStartFrame.HasValue ||
+            System.Threading.Volatile.Read(ref launcherWork) != 0;
+
+
+        private int launcherWork;
+
+        private void TrackLauncherWork(Task task)
+        {
+            System.Threading.Interlocked.Increment(ref launcherWork);
+            task.ConfigureAwait(false).GetAwaiter().OnCompleted(() => System.Threading.Interlocked.Decrement(ref launcherWork));
+        }
         private bool hasVerifiedUpdateSnapshot;
         private bool visible;
         private Il2CppSystem.Func<bool> quitGuard;
@@ -137,6 +152,7 @@ namespace TldModManager
             quitBlocked = false;
             quitError = null;
             restartRequested = false;
+            restartStartFrame = null;
         }
 
         private void RequestGameExit()
@@ -162,7 +178,12 @@ namespace TldModManager
             DrawDialog(quitError == null ? "Mod operations in progress" : "Game exit blocked",
                 rows, Array.Empty<DialogNotice>(), ref quitScroll,
                 ready ? (restartRequested ? "Restart Game" : "Quit Game") : "", false, CancelQuit,
-                () => { quitBlocked = false; RequestGameExit(); }, cancelLabel: "Return to game");
+                () =>
+                {
+                    quitBlocked = false;
+                    if (restartRequested) restartStartFrame = Time.frameCount + 2;
+                    else RequestGameExit();
+                }, cancelLabel: "Return to game");
         }
         private static ManagerMod escapeOwner;
         private bool escapeHookAttempted;
@@ -244,6 +265,11 @@ namespace TldModManager
             }
             UpdateAutomaticRefresh(readyForRefresh);
             CompleteOperations();
+            if (restartStartFrame is int frame && Time.frameCount >= frame)
+            {
+                restartStartFrame = null;
+                RequestGameExit();
+            }
             if (readyForRefresh) CompleteReleaseCheck();
             if (!visible) return;
             RegisterQuitGuard();
@@ -536,7 +562,7 @@ namespace TldModManager
                 float z = LauncherScale;
                 Rounded(launcher, open || hover ? ChipColor : Surface, radius: 19 * z);
                 var (updates, pending, failures) = LauncherNotifications();
-                bool checking = CheckingForUpdates;
+                bool checking = LauncherBusy;
                 float iconWidth = 22 * z, titleGap = 16 * z, badgeGap = 10 * z;
                 float titleWidth = LabelStyle(29, true, TextAnchor.MiddleLeft).CalcSize(new GUIContent("Mods")).x;
                 float center = launcher.center.y;

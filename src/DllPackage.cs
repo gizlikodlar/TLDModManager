@@ -269,6 +269,8 @@ namespace TldModManager
         internal readonly record struct Asset(string Version, string Digest, Uri Url, long Size, string Backup, bool CatalogCompatible = false, bool CatalogBlocked = false, bool Prerelease = false, bool MatchesInstalled = false, string ArchiveBackup = null, bool HasCompanionAssets = false, bool MissingPublishedChecksum = false, string TestedLoader = null)
         {
             internal bool HasPayload => Digest != null || (MissingPublishedChecksum && Url != null);
+            internal bool GitHubPrerelease { get; init; } = false;
+            internal bool SharedRepository { get; init; } = false;
         }
 
         internal static string Target(ModRow row, bool enabled) =>
@@ -288,6 +290,7 @@ namespace TldModManager
         internal static async Task<List<Asset>> History(string repo, string fileName, CancellationToken token, string tagPrefix = "", bool prereleases = false, string exactTag = null, bool exactLatest = false, string catalogAliasVersion = null, string archiveVersion = null, Action<string> rejectedAsset = null, bool checkCompanionAssets = false, Action<Asset, string> rejectedCandidate = null, bool reviewMissingChecksum = false)
         {
             var assets = new List<Asset>();
+            var dllNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             bool rejectedStable = false;
             string endpoint = exactTag != null ? "/tags/" + Uri.EscapeDataString(exactTag) :
                 exactLatest ? "/latest" : "?per_page=50";
@@ -306,13 +309,22 @@ namespace TldModManager
                 }
             }
             else AddAssets(document);
+            if (dllNames.Count > 1)
+                for (int i = 0; i < assets.Count; i++) assets[i] = assets[i] with { SharedRepository = true };
             return assets;
 
             void AddAssets(JsonElement release)
             {
-                bool preview = release.GetProperty("prerelease").GetBoolean();
+                bool githubPreview = release.GetProperty("prerelease").GetBoolean();
+                bool preview = githubPreview;
                 if (release.GetProperty("draft").GetBoolean() || (!prereleases && preview)) return;
                 string tag = release.GetProperty("tag_name").GetString();
+                var releaseAssets = release.GetProperty("assets");
+                foreach (var item in releaseAssets.EnumerateArray())
+                {
+                    string name = item.GetProperty("name").GetString();
+                    if (name?.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) == true) dllNames.Add(name);
+                }
                 if (exactTag != null && !string.Equals(tag, exactTag, StringComparison.Ordinal)) return;
                 string version = ReleaseVersion(tag, tagPrefix);
                 if (version == null && exactTag != null && IsLatestAlias(exactTag))
@@ -320,7 +332,6 @@ namespace TldModManager
                 if (version == null) return;
                 preview |= ModVersion.Parse(version)?.IsPrerelease == true;
                 if (preview && !prereleases) return;
-                var releaseAssets = release.GetProperty("assets");
                 bool hasCompanion = false;
                 if (checkCompanionAssets && fileName.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
                     foreach (var item in releaseAssets.EnumerateArray())
@@ -348,7 +359,7 @@ namespace TldModManager
                         if (reviewMissingChecksum && !repo.Equals("gizlikodlar/TLDModManager", StringComparison.OrdinalIgnoreCase))
                         {
                             assets.Add(new Asset(version, null, url, size, null, Prerelease: preview,
-                                HasCompanionAssets: hasCompanion, MissingPublishedChecksum: true));
+                                HasCompanionAssets: hasCompanion, MissingPublishedChecksum: true) { GitHubPrerelease = githubPreview });
                             continue;
                         }
                         failure = "SHA-256 checksum unavailable.";
@@ -368,7 +379,7 @@ namespace TldModManager
                         continue;
                     }
                     assets.Add(new Asset(version, hash.Substring(7).ToUpperInvariant(), url, size, null,
-                        Prerelease: preview, HasCompanionAssets: hasCompanion));
+                        Prerelease: preview, HasCompanionAssets: hasCompanion) { GitHubPrerelease = githubPreview });
                 }
             }
         }
@@ -393,6 +404,71 @@ namespace TldModManager
             return new List<string>(names);
         }
 
+        internal static async Task<Dictionary<string, string>> ConnectionAssets(ModRow row, string repository,
+            string prefix, bool prereleases, CancellationToken token)
+        {
+            var document = await GetReleaseMetadata(
+                $"https://api.github.com/repos/{repository.ToLowerInvariant()}/releases?per_page=50", token).ConfigureAwait(false);
+            string extension = OwnedArchive(row) == null ? ".dll" : ".zip";
+            var candidates = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+            foreach (var release in document.EnumerateArray())
+            {
+                if (release.GetProperty("draft").GetBoolean() ||
+                    (!prereleases && release.GetProperty("prerelease").GetBoolean())) continue;
+                string tag = release.GetProperty("tag_name").GetString();
+                string releasePrefix = prefix;
+                if (prefix.Length == 0 && ReleaseVersion(tag, prefix) == null)
+                {
+                    for (int i = 1; i < tag.Length; i++)
+                    {
+                        if (char.IsLetterOrDigit(tag[i - 1]) || ReleaseVersion(tag, tag.Substring(0, i)) == null) continue;
+                        releasePrefix = tag.Substring(0, i);
+                        break;
+                    }
+                }
+                string version = ReleaseVersion(tag, releasePrefix);
+                if (version == null || (!prereleases && ModVersion.Parse(version)?.IsPrerelease == true)) continue;
+                foreach (var asset in release.GetProperty("assets").EnumerateArray())
+                {
+                    string name = asset.GetProperty("name").GetString();
+                    if (name?.EndsWith(extension, StringComparison.OrdinalIgnoreCase) != true ||
+                        name != Path.GetFileName(name) || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
+                        asset.GetProperty("size").GetInt64() is <= 0 ||
+                        asset.GetProperty("size").GetInt64() > (extension == ".zip" ? ZipLimit : Limit) ||
+                        !asset.TryGetProperty("digest", out var digest) || digest.ValueKind != JsonValueKind.String ||
+                        !ValidPublishedDigest(digest.GetString())) continue;
+                    if (!candidates.TryGetValue(name, out var prefixes)) candidates[name] = prefixes = new();
+                    prefixes.Add(releasePrefix);
+                }
+            }
+            var choices = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var candidate in candidates)
+                choices[candidate.Key] = candidate.Value.Contains(prefix) ? prefix :
+                    candidate.Value.Count == 1 ? new List<string>(candidate.Value)[0] : null;
+            return choices;
+        }
+
+        private static bool ValidPublishedDigest(string digest)
+        {
+            if (digest?.Length != 71 || !digest.StartsWith("sha256:", StringComparison.Ordinal)) return false;
+            foreach (char character in digest.AsSpan(7))
+                if (!Uri.IsHexDigit(character)) return false;
+            return true;
+        }
+
+        internal static async Task<string> ReadVerifiedComponentVersion(ModRow row, Asset asset, CancellationToken token)
+        {
+            string path = await Stage(null, asset, (_, _) => { }, () => { }, token).ConfigureAwait(false);
+            try
+            {
+                string version = ReadModVersion(path);
+                if (ModVersion.Parse(version) == null) throw new IOException("The release DLL version is not supported.");
+                VerifyCandidateIdentity(row, path, version, null, false);
+                VerifyPublisher(row.Path, path);
+                return version;
+            }
+            finally { File.Delete(path); }
+        }
         internal readonly record struct ReleaseSuggestion(string Prefix, bool Prerelease, List<string> Assets, string Asset);
 
         internal static async Task<ReleaseSuggestion> SuggestRelease(ModRow row, string repository, string tag, CancellationToken token)
@@ -426,6 +502,55 @@ namespace TldModManager
 
         internal static bool IsLatestAlias(string tag) =>
             string.Equals(tag, "latest", StringComparison.OrdinalIgnoreCase);
+
+        internal static bool IsStableReleaseTag(string tag) =>
+            ModVersion.Parse(tag) is ModVersion version && !version.IsPrerelease;
+
+        internal static bool HasCatalogPreviewTag(ReleaseChecks.Entry entry) =>
+            ModVersion.Parse(entry.Tag)?.IsPrerelease == true;
+
+        internal static async Task<Asset> CatalogPreviewRelease(ReleaseChecks.Entry entry, CancellationToken token)
+        {
+            var expected = ModVersion.Parse(entry.Version);
+            var tagVersion = ModVersion.Parse(entry.Tag);
+            string core = HasCatalogPreviewTag(entry) ? entry.Tag.Split('-')[0] : null;
+            if (entry.Custom || expected == null || tagVersion == null || !tagVersion.IsPrerelease ||
+                (expected.IsPrerelease ? expected != tagVersion : expected != ModVersion.Parse(core)) ||
+                entry.RequiresMultipleFiles || entry.HasCatalogError || entry.CatalogError != null ||
+                string.IsNullOrWhiteSpace(entry.Author) || string.IsNullOrWhiteSpace(entry.File) ||
+                entry.File != Path.GetFileName(entry.File) ||
+                !(entry.File.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) || IsZipPath(entry.File)) ||
+                ReleaseChecks.Repository("https://github.com/" + entry.Repository) == null)
+                throw new IOException("No verified catalog pre-release mapping for the requested mod version.");
+            var assets = await History(entry.Repository, entry.File, token, prereleases: true, exactTag: entry.Tag,
+                checkCompanionAssets: true).ConfigureAwait(false);
+            if (assets.Count != 1 || !assets[0].GitHubPrerelease || assets[0].Digest == null || assets[0].HasCompanionAssets)
+                throw new IOException("The exact catalog pre-release is unavailable or cannot be verified.");
+            return assets[0] with { Version = entry.Version };
+        }
+
+        internal static bool HasSeparateCatalogVersion(ReleaseChecks.Entry entry) =>
+            IsStableReleaseTag(entry.Tag) && IsStableReleaseTag(entry.Version) &&
+            ModVersion.Parse(entry.Tag) != ModVersion.Parse(entry.Version);
+
+        internal static bool CanUseCatalogComponentRelease(ReleaseChecks.Entry entry) =>
+            HasSeparateCatalogVersion(entry) && !entry.Custom && !entry.Beta && entry.SingleDll &&
+            !entry.RequiresMultipleFiles && !entry.HasCatalogError && entry.CatalogError == null &&
+            !string.IsNullOrWhiteSpace(entry.Author) && entry.File?.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) == true &&
+            entry.File == Path.GetFileName(entry.File) &&
+            ReleaseChecks.Repository("https://github.com/" + entry.Repository) != null;
+
+        internal static async Task<Asset> CatalogComponentRelease(ReleaseChecks.Entry entry, CancellationToken token)
+        {
+            if (!CanUseCatalogComponentRelease(entry)) throw new IOException("No verified component release mapping.");
+            var assets = await History(entry.Repository, entry.File, token, exactTag: entry.Tag,
+                checkCompanionAssets: true).ConfigureAwait(false);
+            if (assets.Count != 1 || assets[0].Prerelease || assets[0].Digest == null || assets[0].HasCompanionAssets)
+                throw new IOException("The exact catalog release asset is unavailable or cannot be verified.");
+            // The URL continues to identify the publisher's tag and asset. Only the expected
+            // MelonInfo version comes from the catalog's explicit mapping for this component.
+            return assets[0] with { Version = entry.Version };
+        }
 
         internal static string ReleasePrefix(ReleaseChecks.Entry entry, ModVersion version)
         {
@@ -686,8 +811,9 @@ namespace TldModManager
         internal static void VerifyIdentity(ModRow row, string path, string version, List<ModRow> recoveryInventory = null) =>
             VerifyCandidateIdentity(row, path, version, recoveryInventory, false);
 
-        internal static void VerifyTransfer(ModRow row, string path, string version, List<ModRow> inventory, bool localLegacy) =>
-            VerifyCandidateIdentity(row, path, version, inventory, localLegacy);
+        internal static void VerifyTransfer(ModRow row, string path, string version, List<ModRow> inventory, bool localLegacy,
+            ReleaseChecks.Entry? verifiedCatalog = null) =>
+            VerifyCandidateIdentity(row, path, version, inventory, localLegacy, verifiedCatalog);
 
         private static bool SameCandidateVersion(string actual, string expected, bool localLegacy)
         {
@@ -697,7 +823,7 @@ namespace TldModManager
         }
 
         private static void VerifyCandidateIdentity(ModRow row, string path, string version,
-            List<ModRow> recoveryInventory, bool localLegacy)
+            List<ModRow> recoveryInventory, bool localLegacy, ReleaseChecks.Entry? verifiedCatalog = null)
         {
             using var assembly = AssemblyDefinition.ReadAssembly(path);
             using var baseline = AssemblyDefinition.ReadAssembly(row.Path);
@@ -711,7 +837,7 @@ namespace TldModManager
                     {
                         var remaining = recoveryInventory.FindAll(item => item != row &&
                             !string.Equals(item.Path, row.Path, StringComparison.OrdinalIgnoreCase));
-                        InspectInstallCore(path, version, remaining, false, localLegacy);
+                        InspectInstallCore(path, version, remaining, false, localLegacy, verifiedCatalog: verifiedCatalog);
                     }
                     return;
                 }
@@ -928,7 +1054,9 @@ namespace TldModManager
             return new { Source = source, Destination = destination, Original = Digest(installed), row.Version, Staged = path, Hash = hash };
         }
 
-        internal readonly record struct PackageIdentity(string Name, string Author, string Version, string Assembly, string[] RequiredMods, string[] RuntimeWarnings = null);
+        internal enum TargetGameStatus { Match, NotDeclared, Mismatch }
+
+        internal readonly record struct PackageIdentity(string Name, string Author, string Version, string Assembly, string[] RequiredMods, string[] RuntimeWarnings = null, TargetGameStatus TargetGame = TargetGameStatus.Match);
 
         internal sealed class MissingModDependencies : IOException
         {
@@ -943,14 +1071,30 @@ namespace TldModManager
             }
         }
 
+        private static bool HasCatalogTargetEvidence(ReleaseChecks.Entry? verifiedCatalog, PackageIdentity identity,
+            AssemblyDefinition assembly, AssemblyEnvironment environment)
+        {
+            if (verifiedCatalog is not ReleaseChecks.Entry entry || entry.Custom || entry.Plugin ||
+                !string.Equals(entry.Name?.Trim(), identity.Name?.Trim(), StringComparison.OrdinalIgnoreCase) ||
+                !ManagerMod.MatchesCatalogAuthor(entry.Author, identity.Author)) return false;
+
+            foreach (var reference in assembly.MainModule.AssemblyReferences)
+                if (reference.Name == "Assembly-CSharp" && environment.Satisfies(reference, out _))
+                    foreach (var type in assembly.MainModule.GetTypeReferences())
+                        if (type.Scope is AssemblyNameReference scope && scope.FullName == reference.FullName)
+                            return true;
+            return false;
+        }
+
         internal static PackageIdentity InspectInstall(string path, string version, List<ModRow> inventory, bool planning = false) =>
             InspectInstallCore(path, version, inventory, planning, false);
 
-        internal static PackageIdentity InspectInstallForReview(string path, string version, List<ModRow> inventory, bool planning) =>
-            InspectInstallCore(path, version, inventory, planning, false, reviewRuntime: true);
+        internal static PackageIdentity InspectInstallForReview(string path, string version, List<ModRow> inventory, bool planning,
+            ReleaseChecks.Entry? verifiedCatalog = null, bool reviewVersionMismatch = false) =>
+            InspectInstallCore(path, version, inventory, planning, false, reviewRuntime: true, verifiedCatalog: verifiedCatalog, reviewVersionMismatch: reviewVersionMismatch);
 
         private static PackageIdentity InspectInstallCore(string path, string version, List<ModRow> inventory,
-            bool planning, bool localLegacy, bool reviewRuntime = false)
+            bool planning, bool localLegacy, bool reviewRuntime = false, ReleaseChecks.Entry? verifiedCatalog = null, bool reviewVersionMismatch = false)
         {
             using var assembly = AssemblyDefinition.ReadAssembly(path);
             var environment = new AssemblyEnvironment(inventory);
@@ -1034,6 +1178,9 @@ namespace TldModManager
                         detectedGames.Add($"{arguments[0].Value} / {arguments[1].Value}");
                         gameMatched |= arguments[0].Value as string == "Hinterland" && arguments[1].Value as string == "TheLongDark";
                         break;
+                    case "MelonGameAttribute":
+                        detectedGames.Add("Invalid MelonGame declaration");
+                        break;
                     case "MelonGameVersionAttribute" when arguments.Count == 1:
                         if (!(arguments[0].Value is string gameVersion) || ReleaseChecks.Parse(gameVersion) == null ||
                             ReleaseChecks.Parse(gameVersion) != ReleaseChecks.Parse(ReleaseChecks.GameVersion))
@@ -1061,16 +1208,22 @@ namespace TldModManager
                         throw new IOException("The DLL declares a runtime restriction this installer cannot verify.");
                 }
             }
-            if (!gameMatched)
-                throw IdentityError("Target game mismatch.", dllVersionFailed: false);
+            var targetGame = gameMatched ? TargetGameStatus.Match :
+                detectedGames.Count == 0 ? TargetGameStatus.NotDeclared : TargetGameStatus.Mismatch;
+            if (targetGame == TargetGameStatus.Mismatch)
+                throw IdentityError("Target game mismatch. The DLL declares a different game.", dllVersionFailed: false);
+            if (targetGame == TargetGameStatus.NotDeclared &&
+                !HasCatalogTargetEvidence(verifiedCatalog, identity, assembly, environment))
+                throw IdentityError("The DLL does not declare a target game and the verified source and assembly references do not establish The Long Dark as its target.", dllVersionFailed: false);
             if (string.IsNullOrWhiteSpace(identity.Name))
                 throw new IOException("The DLL does not declare a mod name in MelonInfo.");
-            if (version == null ? ModVersion.Parse(identity.Version) == null : !SameCandidateVersion(identity.Version, version, localLegacy))
-                throw IdentityError("DLL version mismatch.", dllVersionFailed: true);
+            if ((version == null ? ModVersion.Parse(identity.Version) == null : !SameCandidateVersion(identity.Version, version, localLegacy)) &&
+                !(reviewVersionMismatch && ModVersion.Parse(identity.Version) != null))
+                throw IdentityError($"DLL version mismatch. The package declares {identity.Version ?? "an unknown version"}; expected {version ?? "a supported version"}.", dllVersionFailed: true);
             foreach (var row in inventory)
                 if (row.State != ModState.PendingRestart && row.Name.Equals(identity.Name, StringComparison.OrdinalIgnoreCase))
                     throw new IOException("A mod with this identity is already installed. Use Manual Update.");
-            return identity with { RuntimeWarnings = runtimeWarnings.Count == 0 ? null : new List<string>(runtimeWarnings.Values).ToArray() };
+            return identity with { TargetGame = targetGame, RuntimeWarnings = runtimeWarnings.Count == 0 ? null : new List<string>(runtimeWarnings.Values).ToArray() };
 
             IOException IdentityError(string message, bool dllVersionFailed)
             {
@@ -1079,7 +1232,7 @@ namespace TldModManager
                 error.Data["Detected target game"] = detectedGames.Count == 0 ? "No MelonGame declaration" : string.Join(", ", detectedGames);
                 error.Data["Expected DLL version"] = version ?? "A supported version";
                 error.Data["Detected DLL version"] = identity.Version ?? "Unknown";
-                error.Data["Target game"] = gameMatched;
+                error.Data["Target game"] = targetGame;
                 if (dllVersionFailed) error.Data["DLL version"] = false;
                 return error;
             }

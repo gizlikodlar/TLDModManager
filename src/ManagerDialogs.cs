@@ -228,6 +228,17 @@ namespace TldModManager
 
             void Validation(string label, params string[] failures)
             {
+                if (cause?.Data[label] is DllPackage.TargetGameStatus target)
+                {
+                    rows.Add(new(label, target switch
+                    {
+                        DllPackage.TargetGameStatus.Match => "Match",
+                        DllPackage.TargetGameStatus.Mismatch => "Mismatch",
+                        _ => "Not declared"
+                    }, target == DllPackage.TargetGameStatus.Match ? Green :
+                        target == DllPackage.TargetGameStatus.Mismatch ? ErrorColor : Pending));
+                    return;
+                }
                 bool? passed = cause?.Data[label] is bool result ? result :
                     System.Array.Exists(failures, text => message.Contains(text, System.StringComparison.OrdinalIgnoreCase)) ? false : null;
                 rows.Add(new(label, passed == true ? "Passed" : passed == false ? "Failed" : "Not checked",

@@ -18,6 +18,7 @@ namespace TldModManager
         private readonly Dictionary<ModRow, DllPackage.Asset> attempts = new();
         private Task activeTransfer;
         private bool restartRequested;
+        private int? restartStartFrame;
         private VersionItem[] historyVersions;
         private int historyRequest;
         private ModRow connectionRow;
@@ -27,18 +28,22 @@ namespace TldModManager
         private string assetInput = "", prefixInput = "";
         private bool prereleaseInput, editing, picking;
         private ReleaseChecks.SourceOptions displayedOptions;
-        private List<string> assetChoices;
+        private Dictionary<string, string> assetChoices;
+        private bool assetSelected;
+        private Vector2 assetScroll;
         private (ModRow Row, DllPackage.Asset Asset, string Kind)? transferReview;
         private sealed class PreparedTransfer
         {
             internal readonly ModRow Row;
             internal readonly DllPackage.Asset Asset;
             internal readonly string Path, Digest;
+            internal readonly string ReviewedExpectedVersion, Repository, ReleaseAsset;
             internal readonly DllPackage.ArchiveLayout Archive;
             internal readonly InstallPlan Dependencies;
 
             internal PreparedTransfer(ModRow row, DllPackage.Asset asset, string path, string digest,
-                DllPackage.ArchiveLayout archive, InstallPlan dependencies)
+                DllPackage.ArchiveLayout archive, InstallPlan dependencies, string reviewedExpectedVersion = null,
+                string repository = null, string releaseAsset = null)
             {
                 Row = row;
                 Asset = asset;
@@ -46,6 +51,9 @@ namespace TldModManager
                 Digest = digest;
                 Archive = archive;
                 Dependencies = dependencies;
+                ReviewedExpectedVersion = reviewedExpectedVersion;
+                Repository = repository;
+                ReleaseAsset = releaseAsset;
             }
         }
         private PreparedTransfer transferDependencyReview;
@@ -137,6 +145,7 @@ namespace TldModManager
                 review |= AddPackageVerification(package.Row.Name, package.Asset.Version, fromFile ? "Local file" : repository ?? "Local backup",
                     package.Digest, package.Asset.MissingPublishedChecksum, TransferTestedLoader(package.Row, package.Asset), details, warnings,
                     includeVerified: true, remote: package.Asset.Url != null);
+                review |= AddVersionReviewRows(package.Row.Name, package.ReviewedExpectedVersion, package.Asset.Version, details, warnings);
                 if (fromFile) details.Add(new DialogRow("Source", "Local file"));
                 if (!fromFile && publisherTest.Repository != null)
                 {
@@ -150,6 +159,7 @@ namespace TldModManager
                         item.MissingPublishedChecksum, item.TestedLoader, details, warnings,
                         includeVerified: true, remote: item.ReleaseAsset != null, archive: item.RemoteArchive);
                     review |= AddRuntimeReviewRows(item.Identity, details);
+                    review |= AddVersionReviewRows(item.Identity.Name, item.ReviewedExpectedVersion, item.Identity.Version, details, warnings);
                 }
                 foreach (var row in package.Dependencies.Enable)
                     details.Add(new DialogRow(row.Name, "Enable", Green));
@@ -173,6 +183,13 @@ namespace TldModManager
                             foreach (var item in package.Dependencies.Items)
                                 if (DllPackage.Digest(item.Path) != item.Hash)
                                     throw new IOException("A prepared dependency changed. Cancel and prepare the operation again.");
+                        }
+                        foreach (var package in packages)
+                        {
+                            if (package.ReviewedExpectedVersion != null)
+                                ReleaseChecks.RememberReviewedVersion(package.Row.File, package.Row.Name, package.Digest,
+                                    package.Repository, package.ReleaseAsset, package.ReviewedExpectedVersion, package.Asset.Version);
+                            if (package.Dependencies != null) RememberReviewedVersions(package.Dependencies.Items);
                         }
                     }
                     catch (Exception error) when (error is IOException or UnauthorizedAccessException)
@@ -300,7 +317,9 @@ namespace TldModManager
             {
                 if (result.Method == "Community Catalog")
                     LoggerInstance.Msg($"{row.Name}: Community Catalog compared installed {row.Version} with GitHub stable {result.CatalogVersion}.");
-                bool catalogAvailable = ModVersion.Parse(result.CatalogVersion) > ModVersion.Parse(row.Version);
+                bool catalogAvailable = ModVersion.Parse(result.CatalogVersion) > ModVersion.Parse(row.Version) &&
+                    !ReleaseChecks.IsReviewedVersion(row, DllPackage.DiscoveryDigest(row.Path), result.Repository,
+                        ReleaseChecks.Options(row, result.Repository).Asset, result.CatalogVersion);
                 var catalogVersions = catalogAvailable ? new[]
                 {
                     new VersionItem(result.CatalogVersion, result.Method, false, true),
@@ -385,11 +404,13 @@ namespace TldModManager
         private float DrawConnection(ModRow row, float x, float y, float width)
         {
             bool linked = displayedOptions.Repository != null;
-            var edit = new Rect(x, y, linked ? width - 149 : width, 36);
+            var edit = new Rect(x, y, linked ? width - 291 : width, 36);
+            bool changeAsset = linked && Control(new Rect(x + width - 279, y, 130, 36), "Change Asset", Green,
+                connections == 0 && !Busy(row), primary: true, dialogButton: true);
             var disconnect = new Rect(x + width - 137, y, 137, 36);
 
             if (Control(edit, linked ? "Edit Repository" : "Connect Repository", Green, connections == 0,
-                selected: true, primary: true, dialogButton: true))
+                selected: true, primary: true, dialogButton: true) || changeAsset)
             {
                 var settings = linked ? displayedOptions : ReleaseChecks.RememberedOptions(row);
                 if (settings.Repository == null && sources.TryGetValue(row, out var source) &&
@@ -400,8 +421,10 @@ namespace TldModManager
                 assetInput = settings.Asset;
                 prefixInput = settings.TagPrefix;
                 prereleaseInput = settings.Prereleases;
-                editing = !editing; repositoryField = 0; assetChoices = null; suggestAt = 0; connectionSucceeded = false;
+                editing = changeAsset || !editing; repositoryField = 0; assetChoices = null; suggestAt = 0; connectionSucceeded = false;
+                assetSelected = linked && !changeAsset;
                 connectionMessage = "";
+                if (changeAsset) SelectAsset(forceSelection: true, allPrefixes: true);
             }
             if (linked)
             {
@@ -428,37 +451,63 @@ namespace TldModManager
             connectionInput = RepositoryField(1, new Rect(x + 150, y, width - 150, 33), connectionInput, 200);
             y += 37;
             Text(new Rect(x, y, 150, 33), "Release Asset", 18, Muted);
+            string previousAsset = assetInput;
             assetInput = RepositoryField(2, new Rect(x + 150, y, width - 266, 33), assetInput, 150);
+            if (assetInput != previousAsset) assetSelected = !string.IsNullOrWhiteSpace(assetInput);
             var browse = new Rect(x + width - 108, y, 108, 33);
 
-            if (Control(browse, findingAssets ? "Searching..." : assetChoices == null ? "Find DLLs" : "Next DLL", Green,
-                connections == 0, selected: true, primary: true)) SelectAsset();
+            if (Control(browse, findingAssets ? "Searching..." : "Find Assets", Green,
+                connections == 0, selected: true, primary: true)) SelectAsset(forceSelection: true);
             y += 37;
             Text(new Rect(x, y, 150, 33), "Tag prefix", 18, Muted);
             prefixInput = RepositoryField(3, new Rect(x + 150, y, width - 150, 33), prefixInput, 80);
             y += 37;
             prereleaseInput = GUI.Toggle(new Rect(x, y, width / 2, 36), prereleaseInput, "Include pre-releases");
             if (connectionInput != previousUrl || prefixInput != previousPrefix || prereleaseInput != previousPrereleases)
+            {
                 assetChoices = null;
+                if (connectionInput != previousUrl) assetSelected = false;
+            }
             if (connectionInput != previousUrl)
                 suggestAt = ReleaseChecks.ParseReleaseAddress(connectionInput).Tag == null ? 0 : Time.unscaledTime + .65f;
             if (suggestAt > 0 && Time.unscaledTime >= suggestAt && connections == 0 && Event.current.type == EventType.Repaint)
                 SelectAsset();
             var save = new Rect(x + width / 2, y, width / 2, 36);
             if (Control(save, connections > 0 && !findingAssets ? "Verifying..." : "Verify & Save", Green,
-                connections == 0 && releaseCheck == null && suggestAt == 0, primary: true))
-                Connect(row, connectionInput, assetInput, prefixInput, prereleaseInput);
+                connections == 0 && releaseCheck == null && suggestAt == 0 && assetChoices == null, primary: true))
+            {
+                if (assetSelected) Connect(row, connectionInput, assetInput, prefixInput, prereleaseInput);
+                else SelectAsset(saveAfterMatch: true);
+            }
             DrawMessage(new Rect(x, y + 37, width, 42), connectionMessage, connectionSucceeded ? Green : ErrorColor);
-            return 225;
+            if (assetChoices == null) return 225;
+            y += 76;
+            Text(new Rect(x, y, width, 28), "Asset Selection", 18, Muted);
+            var choices = assetChoices;
+            float height = Math.Min(113, choices.Count * 37);
+            assetScroll = GUI.BeginScrollView(new Rect(x, y + 28, width, height), assetScroll,
+                new Rect(0, 0, width - 18, choices.Count * 37));
+            int index = 0;
+            foreach (var choice in choices)
+            {
+                if (Control(new Rect(0, index++ * 37, width - 20, 33), choice.Key, Green, connections == 0,
+                    selected: true, primary: true))
+                {
+                    assetInput = choice.Key;
+                    if (choice.Value != null) prefixInput = choice.Value;
+                    assetSelected = true;
+                    assetChoices = null;
+                    connectionMessage = choice.Value == null
+                        ? "This asset has multiple tag prefixes. Enter the intended prefix before verifying."
+                        : "Asset selected. Select Verify & Save to check the DLL and save the connection.";
+                }
+            }
+            GUI.EndScrollView();
+            return 253 + height;
         }
 
-        private void SelectAsset()
+        private void SelectAsset(bool forceSelection = false, bool saveAfterMatch = false, bool allPrefixes = false)
         {
-            if (assetChoices?.Count > 0)
-            {
-                assetInput = assetChoices[(assetChoices.IndexOf(assetInput) + 1) % assetChoices.Count];
-                return;
-            }
             suggestAt = 0;
             var (repo, tag) = ReleaseChecks.ParseReleaseAddress(connectionInput);
             if (repo == null) { connectionMessage = "Enter a GitHub repository or release URL first."; return; }
@@ -467,6 +516,7 @@ namespace TldModManager
             var row = connectionRow;
             var token = shutdown.Token;
             string input = connectionInput;
+            string currentAsset = assetInput;
             findingAssets = true;
             connectionSucceeded = false;
             connectionMessage = "";
@@ -475,26 +525,42 @@ namespace TldModManager
             {
                 try
                 {
-                    var suggestion = tag == null ? default :
-                        await DllPackage.SuggestRelease(row, repo, tag, token);
-                    var choices = tag == null ? await DllPackage.AssetNames(repo, prefix, prereleases, token) : suggestion.Assets;
+                    var suggestion = tag == null ? default : await DllPackage.SuggestRelease(row, repo, tag, token);
+                    var choices = tag == null ? await DllPackage.ConnectionAssets(row, repo, allPrefixes ? "" : prefix, prereleases, token) :
+                        new Dictionary<string, string>(StringComparer.Ordinal);
+                    if (tag != null)
+                        foreach (string file in suggestion.Assets) choices[file] = suggestion.Prefix;
+                    string match = suggestion.Asset ?? ExactConnectionAsset(choices, row.File);
                     operationEvents.Enqueue(() =>
                     {
                         connections--;
                         findingAssets = false;
-                        if (row != connectionRow || !editing || input != connectionInput) return;
+                        if (row != connectionRow || !editing || input != connectionInput ||
+                            prefix != prefixInput.Trim() || prereleases != prereleaseInput || currentAsset != assetInput) return;
                         if (tag != null)
                         {
                             connectionInput = DllPackage.IsLatestAlias(tag) ? input : "https://github.com/" + repo;
                             prefixInput = suggestion.Prefix;
                             prereleaseInput = suggestion.Prerelease;
-                            assetInput = suggestion.Asset ?? "";
                         }
-                        assetChoices = choices.Count == 0 ? null : choices;
-                        connectionSucceeded = choices.Count > 0;
-                        connectionMessage = choices.Count == 0 ? "No DLL assets match this release or filter." :
-                            "Review the asset and release settings, then select Verify & Save.";
-                        if (tag == null && choices.Count == 1 && !choices.Contains(assetInput)) assetInput = choices[0];
+                        if (choices.Count == 0)
+                        {
+                            connectionMessage = "No verifiable release assets match this repository or filter.";
+                            return;
+                        }
+                        if (match != null && (!forceSelection || choices.Count == 1) &&
+                            choices.TryGetValue(match, out var matchedPrefix) && matchedPrefix != null)
+                        {
+                            assetInput = match;
+                            prefixInput = matchedPrefix;
+                            assetSelected = true;
+                            connectionMessage = "Release asset found. Select Verify & Save to connect.";
+                            if (saveAfterMatch) Connect(row, connectionInput, assetInput, prefixInput, prereleaseInput);
+                            return;
+                        }
+                        assetChoices = choices;
+                        assetScroll = Vector2.zero;
+                        connectionMessage = "Select the release asset for this mod.";
                     });
                 }
                 catch (Exception error)
@@ -507,6 +573,19 @@ namespace TldModManager
                     });
                 }
             });
+        }
+
+        internal static string ExactConnectionAsset(Dictionary<string, string> choices, string installedFile)
+        {
+            string exact = null;
+            foreach (var choice in choices.Keys)
+            {
+                if (choices.Count == 1) return choice;
+                if (!string.Equals(choice, installedFile, StringComparison.OrdinalIgnoreCase)) continue;
+                if (exact != null) return null;
+                exact = choice;
+            }
+            return exact;
         }
 
         private ModRow disconnectReview;
@@ -701,7 +780,7 @@ namespace TldModManager
             if (!sources.TryGetValue(row, out var source) || source.CatalogDiscovery.HasValue || source.CatalogVersion == null || source.Assets.Count != 0) return;
             var revision = ReleaseChecks.SourceRevision(row);
             var catalog = new List<ReleaseChecks.Entry>(compatibilityEntries);
-            _ = Task.Run(async () =>
+            TrackLauncherWork(Task.Run(async () =>
             {
                 var verified = await ReleaseChecks.VerifyOnDemand(row, source.Repository, catalog, revision, shutdown.Token);
                 operationEvents.Enqueue(() =>
@@ -723,7 +802,7 @@ namespace TldModManager
                     });
                     LoadHistory(row);
                 });
-            }, shutdown.Token);
+            }, shutdown.Token));
         }
 
         private void LoadHistory(ModRow row)
@@ -732,7 +811,7 @@ namespace TldModManager
             int request = ++historyRequest;
             sources.TryGetValue(row, out var source);
             var remote = source.Assets ?? new List<DllPackage.Asset>();
-            _ = Task.Run(() =>
+            TrackLauncherWork(Task.Run(() =>
             {
                 try
                 {
@@ -773,7 +852,7 @@ namespace TldModManager
                     });
                 }
                 catch (Exception error) { operationEvents.Enqueue(() => LoggerInstance.Warning("Version history: " + error.Message)); }
-            });
+            }));
         }
 
         private string Latest(ModRow row) => releases.TryGetValue(row, out var info) && info.Status == ReleaseStatus.Available
@@ -1042,6 +1121,7 @@ namespace TldModManager
                 ? catalogSource.Repository : null;
             long revision = ReleaseChecks.SourceRevision(row);
             var currentCatalog = new List<ReleaseChecks.Entry>(compatibilityEntries);
+            string boundRepository = ReleaseChecks.Options(row).Repository;
             activeTransfer = Task.Run(async () =>
             {
                 string path = null;
@@ -1075,12 +1155,27 @@ namespace TldModManager
                     if (verifiedInstalledDigest != null && DllPackage.Digest(row.Path) != verifiedInstalledDigest)
                         throw new IOException("The installed DLL changed after its release check. Refresh releases and review the update again.");
                     var installedPackage = DllPackage.OwnedArchive(row);
+                    string repository = catalogRepository ?? boundRepository;
+                    string releaseAsset = asset.Url == null ? null : Uri.UnescapeDataString(asset.Url.Segments[^1]);
+                    bool canReviewVersion = !IsManager(row) && verifiedInstalledDigest != null &&
+                        asset.Url != null && asset.Digest != null && !asset.MissingPublishedChecksum &&
+                        !asset.HasCompanionAssets && !asset.CatalogBlocked &&
+                        asset.Url.AbsolutePath.StartsWith("/" + repository + "/releases/download/", StringComparison.OrdinalIgnoreCase);
+                    ReleaseChecks.Entry? targetEvidence = null;
+                    if (canReviewVersion)
+                        foreach (var entry in currentCatalog)
+                            if (SameName(entry.Repository, repository) && SameName(entry.Name, row.Name) &&
+                                CatalogTargetEvidence(entry, releaseAsset, asset) is ReleaseChecks.Entry evidence)
+                            {
+                                targetEvidence = evidence;
+                                break;
+                            }
                     if (asset.ArchiveBackup != null)
                     {
                         newPackage = DllPackage.StageArchivedLayout(asset.ArchiveBackup, DllPackage.ReadArchivedLayout(asset.ArchiveBackup));
                         path = newPackage.Files.Find(file => file.Relative == newPackage.Main).Staged;
                     }
-                    else path = await DllPackage.Stage(installedPackage == null && !asset.MissingPublishedChecksum ? row : null, asset, (received, total) => operationEvents.Enqueue(() =>
+                    else path = await DllPackage.Stage(installedPackage == null && !asset.MissingPublishedChecksum && !canReviewVersion ? row : null, asset, (received, total) => operationEvents.Enqueue(() =>
                     {
                         transfers[row] = new TransferView(TransferPhase.Downloading, received, total, null, priorFailure);
                     }), () => operationEvents.Enqueue(() =>
@@ -1100,7 +1195,7 @@ namespace TldModManager
                                 newPackage = extracted.Layout;
                                 newPackage.ArchiveHash = asset.Url == null ? null : asset.Digest;
                             }
-                            newPackage.Version = DllPackage.ValidateArchiveReplacement(row, path, asset.Version, null);
+                            newPackage.Version = DllPackage.ValidateArchiveReplacement(row, path, canReviewVersion ? null : asset.Version, null);
                             digest = DllPackage.Digest(path);
                         }
                         catch
@@ -1116,26 +1211,38 @@ namespace TldModManager
                             throw;
                         }
                     }
-                    string version = newPackage?.Version ?? asset.Version;
-                    try { DllPackage.VerifyTransfer(row, path, version, inventory, asset.Backup != null); }
+                    string version = newPackage?.Version ?? (canReviewVersion ? DllPackage.ReadModVersion(path) : asset.Version);
+                    string expectedVersion = canReviewVersion ? VersionDifference(asset.Version, version) : null;
+                    if (canReviewVersion && ModVersion.Parse(version) == null)
+                        throw new IOException("The package declares an invalid DLL version.");
+                    if (expectedVersion != null)
+                    {
+                        DllPackage.VerifyPublisher(row.Path, path);
+                        EnsureCatalogAllowsInstall(currentCatalog, row.Name, releaseAsset, version, repository);
+                    }
+                    try { DllPackage.VerifyTransfer(row, path, version, inventory, asset.Backup != null, targetEvidence); }
                     catch (DllPackage.MissingModDependencies missing) when (kind is "Update" or "Reinstall")
                     {
                         var catalogs = await DependencyCatalogEntries(currentCatalog, token, extended).ConfigureAwait(false);
                         requirements = await PlanCatalogInstall(default, inventory, catalogs, new(), token,
                             repairRequirements: missing.Names, repairConsumer: path).ConfigureAwait(false);
                         var projected = DependencyPlanInventory(requirements, inventory);
-                        DllPackage.VerifyTransfer(row, path, version, projected, asset.Backup != null);
+                        DllPackage.VerifyTransfer(row, path, version, projected, asset.Backup != null, targetEvidence);
                     }
                     operationEvents.Enqueue(() =>
                     {
                         activeTransfer = null;
-                        var prepared = new PreparedTransfer(row, asset, path, digest, newPackage, requirements);
+                        var reviewedAsset = expectedVersion == null ? asset with { Version = version } :
+                            asset with { Version = version, TestedLoader = "", CatalogCompatible = false };
+                        var prepared = new PreparedTransfer(row, reviewedAsset, path, digest, newPackage, requirements,
+                            expectedVersion, repository, releaseAsset);
                         if (preparedUpdateBatch != null)
                         {
                             preparedUpdateBatch.Add(prepared);
                             if (queuedTransfers.Count == 0) transferDependencyReview = prepared;
                         }
-                        else if (requirements == null && !RequiresPackageReview(asset.MissingPublishedChecksum, TransferTestedLoader(row, asset)))
+                        else if (requirements == null && expectedVersion == null &&
+                            !RequiresPackageReview(asset.MissingPublishedChecksum, TransferTestedLoader(row, asset)))
                             AcceptPreparedTransfer(prepared);
                         else transferDependencyReview = prepared;
                     });
@@ -1196,7 +1303,7 @@ namespace TldModManager
         {
             if (restartRequested) return;
             restartRequested = true;
-            RequestGameExit();
+            restartStartFrame = Time.frameCount + 2;
         }
 
         private bool exitPlanPrepared;

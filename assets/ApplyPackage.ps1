@@ -1070,7 +1070,7 @@ try {
         $candidate = if ($job.Staged) { $job.Staged } else { $backup }
         Copy-Item -LiteralPath $candidate -Destination $temporary
         if ((Digest $temporary) -ne (Digest $candidate)) { throw 'Destination copy verification failed.' }
-        $captured = $backup + '.original'
+        $captured = Join-Path $folder ([Guid]::NewGuid().ToString('N') + '.original')
         CaptureSource $job.Source $captured $job.Original
         AssertGameStopped
         [IO.File]::Move($temporary, $job.Destination)

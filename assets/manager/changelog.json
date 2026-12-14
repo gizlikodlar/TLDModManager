@@ -1,23 +1,45 @@
 {
     "Current":  {
-                    "Version":  "v1.3.1",
-                    "Title":  "Package and repository fixes",
+                    "Version":  "v1.3.2",
+                    "Title":  "Release assets and package verification",
                     "Items":  [
                                   {
-                                      "Body":  "Review the selected release, package identity, checksum and assembly compatibility. Eligible packages with no published checksum still require your approval.",
-                                      "Title":  "Clearer package verification"
+                                      "Title":  "Choose a release asset",
+                                      "Body":  "Connect or change an asset for each mod. Shared repository tags can represent independent DLL versions."
                                   },
                                   {
-                                      "Body":  "Recognize supported catalog sources and release aliases. Catalog tracking and verified downloads retain separate validation.",
-                                      "Title":  "Repository tracking"
+                                      "Title":  "Review verified version differences",
+                                      "Body":  "Package Verification shows the expected and actual DLL versions, including pre-release status. Required checks still apply and approval is specific to the staged package."
                                   },
                                   {
-                                      "Body":  "Supported ZIP files can be up to 512 MiB, with up to 2 GiB of expanded content. DLL files retain the 64 MiB limit. Unrecognized layouts and packages with multiple DLLs still require manual installation.",
-                                      "Title":  "Larger ZIP packages"
+                                      "Title":  "Improved catalog matching",
+                                      "Body":  "Recognize verified catalog aliases and resolve supported latest-download links to concrete releases. Packages without a MelonGame declaration need independent evidence for the target game."
+                                  },
+                                  {
+                                      "Title":  "See active operations",
+                                      "Body":  "The Mods spinner follows active checks, transfers and preparation. It clears while waiting for approval or restart."
                                   }
                               ]
                 },
     "Previous":  [
+                     {
+                         "Version":  "v1.3.1",
+                         "Title":  "Package and repository fixes",
+                         "Items":  [
+                                       {
+                                           "Body":  "Review the selected release, package identity, checksum and assembly compatibility. Eligible packages with no published checksum still require your approval.",
+                                           "Title":  "Clearer package verification"
+                                       },
+                                       {
+                                           "Body":  "Recognize supported catalog sources and release aliases. Catalog tracking and verified downloads retain separate validation.",
+                                           "Title":  "Repository tracking"
+                                       },
+                                       {
+                                           "Body":  "Supported ZIP files can be up to 512 MiB, with up to 2 GiB of expanded content. DLL files retain the 64 MiB limit. Unrecognized layouts and packages with multiple DLLs still require manual installation.",
+                                           "Title":  "Larger ZIP packages"
+                                       }
+                                   ]
+                     },
                      {
                          "Title":  "Catalogs, Notifications and Safer Mod Management",
                          "Items":  [

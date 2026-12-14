@@ -1,3 +1,13 @@
+# TLD Mod Manager v1.3.2
+
+- Select a DLL when a repository has several eligible assets and no clear match. Manage Mod includes Change Asset. Connections retain their selected file and tag settings, and shared release tags no longer imply that every DLL changed.
+- Recognize verified catalog aliases, including catalog links that resolve to a concrete latest release. Separate release tags, mod versions and explicit beta selections remain distinct.
+- Package Verification shows the expected and actual DLL versions. For eligible verified packages, Install, Update and Update All require approval when those versions differ. Approval applies to the reviewed package, and the installed mod retains its real DLL version.
+- Distinguish an undeclared target game from an incompatible target. Supported catalog evidence and The Long Dark assembly references are required for automatic handling of a package without a game declaration.
+- The Mods launcher spinner reflects active operations and clears when the manager is waiting for user approval or a restart.
+
+- Use a short temporary name for the verified original DLL during replacement.
+
 # TLD Mod Manager v1.3.1
 
 - Improve repository discovery for recognized installed mods and support catalog-backed release aliases. Tracking evidence remains separate from verified publisher bindings.

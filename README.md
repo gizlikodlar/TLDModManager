@@ -1,8 +1,8 @@
 # TLD Mod Manager
 
-[![Version](docs/badges/version.svg)](https://github.com/gizlikodlar/TLDModManager/releases/tag/v1.3.1)
+[![Version](docs/badges/version.svg)](https://github.com/gizlikodlar/TLDModManager/releases/tag/v1.3.2)
 [![Total Downloads](https://img.shields.io/github/downloads/gizlikodlar/TLDModManager/TldModManager.dll?label=Total%20Downloads&displayAssetName=false&color=18743a)](https://github.com/gizlikodlar/TLDModManager/releases)
-[![Latest Downloads](https://img.shields.io/github/downloads/gizlikodlar/TLDModManager/v1.3.1/TldModManager.dll?label=Latest%20Downloads&displayAssetName=false&color=28679b)](https://github.com/gizlikodlar/TLDModManager/releases/tag/v1.3.1)
+[![Latest Downloads](https://img.shields.io/github/downloads/gizlikodlar/TLDModManager/v1.3.2/TldModManager.dll?label=Latest%20Downloads&displayAssetName=false&color=28679b)](https://github.com/gizlikodlar/TLDModManager/releases/tag/v1.3.2)
 [![Stars](https://img.shields.io/github/stars/gizlikodlar/TLDModManager.svg?style=flat&label=Stars&labelColor=41454a&color=925c00)](https://github.com/gizlikodlar/TLDModManager/stargazers)
 [![Watchers](https://img.shields.io/github/watchers/gizlikodlar/TLDModManager.svg?style=flat&label=Watchers&labelColor=41454a&color=6741a6)](https://github.com/gizlikodlar/TLDModManager/watchers)
 
@@ -44,7 +44,7 @@ Switch to the publisher tab for mods by gizlikodlar. Its compatibility labels ap
 
 ### Review package identity and requirements
 
-Package Verification shows the selected release, detected mod identity and available checksum evidence. Some eligible releases without a published SHA-256 can be installed with explicit consent after the other checks pass. A published checksum mismatch blocks the operation. Declared loader requirements and unresolved assembly references are checked separately from the publisher's last tested loader version.
+Package Verification shows the selected release, detected mod identity and available checksum evidence. Some eligible releases without a published SHA-256 can be installed with explicit consent after the other checks pass. A published checksum mismatch blocks the operation. Declared loader requirements and unresolved assembly references are checked separately from the publisher's last tested loader version. When a verified release contains a different DLL version, Package Verification shows both versions and flags any pre-release DLL. Install, Update and Update All require explicit approval for these packages. A missing MelonGame declaration requires independent evidence that the mod targets The Long Dark.
 
 <img src="docs/images/v1.3.0/package-verification.jpg" width="620" alt="Package Verification showing publisher checksum, identity and tested MelonLoader version">
 
@@ -66,7 +66,7 @@ When a required dependency is missing or disabled, **Repair Dependencies** can p
 
 ### Connect a repository and reinstall a release
 
-Use **Connect Repository** to track a manually installed mod through a verified GitHub release stream. Choose the exact DLL asset, with an optional tag prefix or pre-release setting. Separate DLLs in one repository can have their own settings. **Disconnect** removes online tracking while keeping the installed mod and local backups.
+Use **Connect Repository** to track a manually installed mod through a verified GitHub release stream. When the correct DLL cannot be determined automatically, Asset Selection lists candidate assets for verification. Use **Change Asset** to review a different asset for an existing connection. Separate DLLs in a shared repository retain independent versions, and a new tag with the same binary does not count as an update. **Disconnect** removes online tracking while keeping the installed mod and local backups.
 
 When available, **Reinstall from GitHub** prepares a verified replacement for the installed version. Review the version, source and compatibility notice before confirming. Use **Version History** to restore a verified backup or select a supported older release.
 
@@ -100,7 +100,7 @@ The manager checks its official GitHub release stream and requires a published S
 
 ### Read the launcher counters
 
-The Mods button shows separate counts for available updates, changes awaiting restart and failed operations. When all counts are clear, the launcher shows only its icon and label.
+The Mods button shows separate counts for available updates, changes awaiting restart and failed operations. The spinner appears during active checks, downloads, verification and preparation. When idle with no notifications, the launcher shows its icon and label.
 
 <img src="docs/images/v1.3.0/launcher-idle.jpg" width="240" alt="Mods launcher with no notifications"> <img src="docs/images/v1.3.0/launcher-pending.jpg" width="300" alt="Mods launcher showing one pending change">
 

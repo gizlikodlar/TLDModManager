@@ -1,14 +1,17 @@
-# TLD Mod Manager v1.3.1
+# TLD Mod Manager v1.3.2
 
-## Package verification and download fixes
+## Repository tracking and package review
 
-- See clearer evidence for package identity, file checksums, runtime assembly requirements and dependencies. An eligible release without a published SHA-256 requires approval. A checksum mismatch or unmet mandatory requirement blocks the transfer.
-- Identify supported catalog aliases and relocated GitHub releases while retaining the publisher and package checks. Mod Manager distinguishes catalog version tracking from a verified release connection.
-- A runtime assembly version difference can display a compatibility warning when the referenced APIs are present. The dialog shows the required and installed versions and explains that runtime compatibility is unconfirmed.
-- Stream supported ZIPs up to 512 MiB, with a 2 GiB expanded limit and a 64 MiB DLL limit. Recognized UnityFS raw resources can accompany a mod inside the supported ZIP layout.
+- Select a DLL when a repository has several eligible assets and no clear match. Manage Mod includes Change Asset. Connections retain their selected file and tag settings, and shared release tags no longer imply that every DLL changed.
+- Recognize verified catalog aliases, including catalog links that resolve to a concrete latest release. Separate release tags, mod versions and explicit beta selections remain distinct.
+- Package Verification shows the expected and actual DLL versions. For eligible verified packages, Install, Update and Update All require approval when those versions differ. Approval applies to the reviewed package, and the installed mod retains its real DLL version.
+- Distinguish an undeclared target game from an incompatible target. Supported catalog evidence and The Long Dark assembly references are required for automatic handling of a package without a game declaration.
+- The Mods launcher spinner reflects active operations and clears when the manager is waiting for user approval or a restart.
 
-## Install and update
+- Use a short temporary filename when capturing the verified original DLL to avoid an extra Windows path-length failure.
 
-Close The Long Dark before manually replacing the DLL. The standalone DLL and ZIP contain the same mod binary. The ZIP also includes offline recovery instructions and the recovery script. Verify downloads with SHA256SUMS.txt.
+## Limits and recovery
 
-While a file operation is applying, wait for the helper before selecting Play in Steam. The original Long Largo v1.2.0 archive still requires manual installation because it uses multiple DLLs and a split layout. Follow its publisher's instructions.
+Checksum mismatches, incorrect identities, incompatible game declarations, unmet mandatory dependencies and unsafe package structures remain blocking. Unsupported layouts such as the original Long Largo, Architect, Personality and AutumnComforts packages still require the publisher's manual installation instructions.
+
+Close the game before manual replacement. During a managed change, wait for the helper to finish before selecting Play in Steam. The ZIP includes recovery instructions and the offline recovery script. SHA256SUMS.txt can be used to verify the downloads.
