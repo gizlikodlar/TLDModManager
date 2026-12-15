@@ -1,0 +1,44 @@
+name: Notify central mod catalog
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      release_id:
+        description: Existing published release ID for an owner-only replay
+        type: string
+        required: true
+      replay_id:
+        description: Unique test identifier for this existing release
+        type: string
+        required: true
+permissions: {}
+jobs:
+  notify:
+    if: >-
+      github.event_name == 'release' && !github.event.release.draft ||
+      github.event_name == 'workflow_dispatch' && github.actor == github.repository_owner &&
+      github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Create token for the catalog repository
+        uses: actions/create-github-app-token@v3
+        id: catalog_token
+        with:
+          client-id: ${{ vars.CATALOG_DISPATCH_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CATALOG_DISPATCH_APP_PRIVATE_KEY }}
+          owner: gizlikodlar
+          repositories: TLDModCatalog
+          permission-actions: write
+      - name: Dispatch the published release
+        env:
+          GH_TOKEN: ${{ steps.catalog_token.outputs.token }}
+          SOURCE_REPO: ${{ github.repository }}
+          RELEASE_ID: ${{ github.event.release.id || inputs.release_id }}
+          REPLAY_ID: ${{ inputs.replay_id }}
+        run: |
+          [[ "$RELEASE_ID" =~ ^[0-9]+$ ]] || exit 1
+          args=(-f "repository=${SOURCE_REPO,,}" -f "release_id=$RELEASE_ID")
+          if [[ -n "$REPLAY_ID" ]]; then args+=(-f "replay_id=$REPLAY_ID"); fi
+          gh workflow run refresh-published-release.yml -R gizlikodlar/TLDModCatalog --ref main "${args[@]}"
