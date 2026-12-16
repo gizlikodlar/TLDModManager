@@ -4,6 +4,8 @@
 
 The isolated upgrade test used the exact published v1.3.2 DLL and its embedded helper. It verified the v1.4.0 replacement, rejected a checksum mismatch, preserved local settings and restored the official v1.3.2 DLL with offline recovery.
 
+After publication, the v1.3.2 official updater found v1.4.0 on GitHub and downloaded the exact published DLL. Its subsequent dependency review rejected the embedded SharpCompress library. Users upgrading from v1.3.2 should replace the DLL manually.
+
 The final candidate started in Steam on Windows with The Long Dark 2.61 and MelonLoader 0.7.2. Isolated checks covered package integrity and repair, dependency operations, rollback, recovery and clean-cache catalog access. Live verification covered GitHub Device Flow and publishing compatibility results from Developer Tools through the central catalog. The standalone DLL matches the DLL in the main download ZIP by SHA-256.
 
 ## v0.9.0 Beta verification notes

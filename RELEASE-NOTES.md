@@ -36,6 +36,10 @@ Snowfall uses varied flakes and gentle wind. Turn it off under Settings → Effe
 
 ## Install or update
 
-Use the official in-game self-update when v1.4.0 is offered, or close the game and replace `Mods/TldModManager.dll` with the verified download. Keep `UserData/TldModManager` to retain settings and backups. GitHub sign-in remains associated with your Windows user.
+**Upgrade from v1.3.2 by replacing the DLL manually.** The old in-game updater treats v1.4.0's embedded SharpCompress archive library as a missing dependency.
 
-Use `SHA256SUMS.txt` to verify the DLL or ZIP. The ZIP includes the DLL, licenses and offline recovery instructions. Resolve pending recovery before switching versions and wait for the file helper to finish before manually launching from Steam.
+1. Resolve any pending recovery, close the game and wait for the file helper to finish.
+2. Download `TldModManager.dll` or extract it from the main ZIP. Verify the download against `SHA256SUMS.txt`.
+3. Back up the old DLL outside the game's `Mods` folder and put the new DLL at `Mods/TldModManager.dll`. Launch the game.
+
+Keep `UserData/TldModManager` and `Mods/TldModManager.json` to retain your settings and backups. GitHub sign-in remains associated with your Windows user. The main ZIP includes licenses and offline recovery instructions. A separate offline recovery ZIP is also available.

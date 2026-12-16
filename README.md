@@ -45,9 +45,13 @@ The verification baseline describes the tested setup. For other storefronts, ope
 
 ### Update an existing installation
 
-- **In-game update.** When the official update is offered, open **Manage Mod** for TLD Mod Manager, review the update and select **Restart Game**. Self-update requires a published checksum.
-- **Manual update.** Resolve any pending recovery, close the game and wait for the file helper to finish. Back up the old DLL, then replace `Mods/TldModManager.dll` with the verified new one.
-- Keep `UserData/TldModManager`, `Mods/TldModManager.json` if it exists, and your existing mod folders. Those locations hold local settings, package records, repository connections and backups. GitHub sign-in is stored separately for your Windows account.
+**Use a manual update when upgrading from v1.3.2 to v1.4.0.** The v1.3.2 in-game updater treats the archive library embedded in v1.4.0 as a missing dependency.
+
+1. Resolve any pending recovery, close the game and wait for the file helper to finish.
+2. Download and verify `TldModManager.dll` from the [v1.4.0 stable release](https://github.com/gizlikodlar/TLDModManager/releases/tag/v1.4.0).
+3. Back up the old DLL outside `Mods`, then replace `Mods/TldModManager.dll` with the verified download and launch the game.
+
+Keep `UserData/TldModManager`, `Mods/TldModManager.json` if it exists, and your existing mod folders. Those locations hold local settings, package records, repository connections and backups. GitHub sign-in is stored separately for your Windows account.
 
 ## Browse and install mods
 
@@ -233,6 +237,7 @@ Open the gear icon in the **Mods** header for **Global Settings**.
 | **Package Incomplete** or **Package Modified** | Open the mod from the verification result and use **Repair Package** if available. For a manual package without verified ownership, follow the publisher's restore instructions. |
 | A mod still appears after you queued removal | Check **View Pending Changes** and use **Restart Game** to apply the queue. If recovery opens, resolve the retained plan before queuing further changes. |
 | A repository or release asset cannot be found | Use the publisher's public repository URL and select the correct DLL or archive. Check the tag prefix, release channel and asset under **Manage Mod**. |
+| **SharpCompress** is reported missing while updating from v1.3.2 | Use the manual DLL replacement under [Update an existing installation](#update-an-existing-installation). The library is included in the v1.4.0 DLL. |
 | GitHub quota is low or zero | Check the reset time in **GitHub → Account**. Wait for the quota reset, use cached results, or sign in to use your account's quota. |
 | The game stops before the main menu | Close the game. Check `MelonLoader/Latest.log` and use [Offline Recovery](RECOVERY.md) if the issue followed a Mod Manager update. |
 
