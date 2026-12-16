@@ -1,43 +1,53 @@
 {
     "Current":  {
-                    "Version":  "v1.4.0",
-                    "Title":  "What’s New in v1.4.0",
+                    "Version":  "v1.4.1",
+                    "Title":  "What’s New in v1.4.1",
                     "Items":  [
                                   {
-                                      "Title":  "Multi-file Package Support",
-                                      "Body":  "Install and manage supported packages with companion files, including eligible ZIP, 7z and ModComponent releases. Backups and removal cover the managed package."
-                                  },
-                                  {
-                                      "Title":  "Package Verification \u0026 Repair",
-                                      "Body":  "Verify installed packages from the main menu and review missing or changed files. Repair restores verified files from the installed release and preserves player settings."
-                                  },
-                                  {
-                                      "Title":  "GitHub Integration \u0026 Developer Tools",
-                                      "Body":  "Sign in with your own GitHub account. Developer Tools shows your eligible releases, publisher compatibility controls and the next scheduled sync in local time."
-                                  },
-                                  {
-                                      "Title":  "Improved Dependency Management",
-                                      "Body":  "Review missing requirements and the mods affected by removal. Related removals already in the queue can be reviewed and applied together."
-                                  },
-                                  {
-                                      "Title":  "Large Package Support",
-                                      "Body":  "Install supported DLLs up to 512 MiB and archives up to 1 GiB, with up to 2 GiB of expanded contents."
-                                  },
-                                  {
-                                      "Title":  "Improved Stability \u0026 Performance",
-                                      "Body":  "Package checks run in the background. Failed file operations can be reviewed in recovery, and an invalid package operation can be deferred on normal exit."
-                                  },
-                                  {
-                                      "Title":  "UI Improvements",
-                                      "Body":  "Read package verification results and notifications, open Manage Mod from a result and reach recovery directly when a pending transaction blocks restart."
-                                  },
-                                  {
-                                      "Title":  "Holiday Snow Animation",
-                                      "Body":  "Snowfall uses varied flakes and gentle wind. Turn it off under Settings → Effects."
+                                      "Title":  "SharpCompress Hotfix",
+                                      "Body":  "Fixed the missing dependency warning for the bundled archive library and the dependency check that blocked upgrades from v1.3.2."
                                   }
                               ]
                 },
     "Previous":  [
+                     {
+                           "Version":  "v1.4.0",
+                           "Title":  "What’s New in v1.4.0",
+                           "Items":  [
+                                         {
+                                             "Title":  "Multi-file Package Support",
+                                             "Body":  "Install and manage supported packages with companion files, including eligible ZIP, 7z and ModComponent releases. Backups and removal cover the managed package."
+                                         },
+                                         {
+                                             "Title":  "Package Verification \u0026 Repair",
+                                             "Body":  "Verify installed packages from the main menu and review missing or changed files. Repair restores verified files from the installed release and preserves player settings."
+                                         },
+                                         {
+                                             "Title":  "GitHub Integration \u0026 Developer Tools",
+                                             "Body":  "Sign in with your own GitHub account. Developer Tools shows your eligible releases, publisher compatibility controls and the next scheduled sync in local time."
+                                         },
+                                         {
+                                             "Title":  "Improved Dependency Management",
+                                             "Body":  "Review missing requirements and the mods affected by removal. Related removals already in the queue can be reviewed and applied together."
+                                         },
+                                         {
+                                             "Title":  "Large Package Support",
+                                             "Body":  "Install supported DLLs up to 512 MiB and archives up to 1 GiB, with up to 2 GiB of expanded contents."
+                                         },
+                                         {
+                                             "Title":  "Improved Stability \u0026 Performance",
+                                             "Body":  "Package checks run in the background. Failed file operations can be reviewed in recovery, and an invalid package operation can be deferred on normal exit."
+                                         },
+                                         {
+                                             "Title":  "UI Improvements",
+                                             "Body":  "Read package verification results and notifications, open Manage Mod from a result and reach recovery directly when a pending transaction blocks restart."
+                                         },
+                                         {
+                                             "Title":  "Holiday Snow Animation",
+                                             "Body":  "Snowfall uses varied flakes and gentle wind. Turn it off under Settings → Effects."
+                                         }
+                                     ]
+                       },
                      {
                          "Version":  "v1.3.2",
                          "Title":  "Release assets and package verification",

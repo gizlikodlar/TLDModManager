@@ -6,7 +6,7 @@ using MelonLoader;
 using MelonLoader.Utils;
 using ModSettings;
 
-[assembly: MelonOptionalDependencies("ModSettings")]
+[assembly: MelonOptionalDependencies("ModSettings", "SharpCompress")]
 
 namespace TldModManager
 {

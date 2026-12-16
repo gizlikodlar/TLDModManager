@@ -1,3 +1,8 @@
+# TLD Mod Manager v1.4.1
+
+- Fix the MelonLoader startup warning for the SharpCompress archive library bundled with Mod Manager.
+- Fix the SharpCompress dependency check that blocked the in-game upgrade from v1.3.2 to v1.4.0.
+
 # TLD Mod Manager v1.4.0
 
 - **Multi-file Package Support**. Install and manage supported packages with companion files, including eligible ZIP, 7z and ModComponent releases. Backups and removal cover the managed package.
