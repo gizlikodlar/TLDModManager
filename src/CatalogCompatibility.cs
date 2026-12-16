@@ -4,26 +4,15 @@ namespace TldModManager
 {
     internal static class CatalogCompatibility
     {
-        internal static bool SameTestedLoaderRelease(string tested, string current)
-        {
-            var left = ParseVersion(tested);
-            var right = ParseVersion(current);
-            return left != null && right != null && left.Major == right.Major &&
-                left.Minor == right.Minor && Math.Max(left.Build, 0) == Math.Max(right.Build, 0);
-        }
+        internal static bool SameTestedLoaderRelease(string tested, string current) =>
+            SameLoaderRelease(ParseVersion(tested), ParseVersion(current));
+
+        internal static bool SameLoaderRelease(Version left, Version right) =>
+            left != null && right != null && left.Major == right.Major &&
+            left.Minor == right.Minor && Math.Max(left.Build, 0) == Math.Max(right.Build, 0);
 
         internal static Version ParseVersion(string value) =>
             Version.TryParse(value?.Trim().TrimEnd('+'), out var version) ? version : null;
-
-        internal static bool SameLoaderVersion(string tested, string current)
-        {
-            var left = ParseVersion(tested);
-            var right = ParseVersion(current);
-            return left != null && right != null &&
-                left.Major == right.Major && left.Minor == right.Minor &&
-                Math.Max(left.Build, 0) == Math.Max(right.Build, 0) &&
-                Math.Max(left.Revision, 0) == Math.Max(right.Revision, 0);
-        }
 
         internal static string Classify(bool? working, string testedGame, bool catalogBroken,
             string catalogGame, string currentGame)
@@ -35,13 +24,17 @@ namespace TldModManager
             if (tested == null || working == null) return "Unknown";
             if (tested == current) return working == true ? "Working" : "Not Working";
 
-            // The '+' marker means the author/catalog says the build continues to work after
-            // the listed test version. Do not carry that claim past the catalog's own current
-            // game version: the catalog may not yet have reviewed a newer game update.
-            if (working == true && tested < current && testedGame.Trim().EndsWith("+", StringComparison.Ordinal) &&
-                ParseVersion(catalogGame) is Version catalogVersion && catalogVersion >= current)
-                return "Still Working";
             return "Not Tested";
+        }
+
+        internal static string ClassifyTest(string status, string testedGame, string currentGame,
+            bool catalogBroken = false, string catalogGame = null)
+        {
+            if (status == "Not Tested" && ParseVersion(currentGame) != null &&
+                !(catalogBroken && ParseVersion(catalogGame) == ParseVersion(currentGame)))
+                return "Not Tested";
+            bool? working = status switch { "Working" or "Still Working" => true, "Not Working" => false, _ => null };
+            return Classify(working, testedGame, catalogBroken, catalogGame, currentGame);
         }
 
         internal static string Display(string status, string currentGame)

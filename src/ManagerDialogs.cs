@@ -24,8 +24,9 @@ namespace TldModManager
         private bool IsReviewPage => addPage is AddPage.Review or AddPage.Uninstall;
         private bool ModalOpen => history != null || addPage != AddPage.Closed || activationProposal != null || updateReview.Count > 0 ||
             transferReview != null || disconnectReview != null || failedDetails != null || installErrorMessage != null ||
-            globalPage != GlobalPage.Closed || recoveryPlan != null || quitBlocked || transferDependencyReview != null ||
-            interactionError != null || repositoryReview.HasValue || catalogInstallChoices != null;
+            globalPage != GlobalPage.Closed || recoveryPlan != null || transferDependencyReview != null ||
+            interactionError != null || repositoryReview.HasValue || catalogInstallChoices != null || packageRepairReview != null ||
+            packageVerificationOpen;
 
         private void ClearInstallError()
         {
@@ -50,7 +51,7 @@ namespace TldModManager
             DiscardCatalogChoices(catalogInstallChoices);
             catalogInstallChoices = null;
             catalogBlockedRelease = null;
-            catalogChoiceScroll = Vector2.zero;
+            catalogChoiceScroll = default;
         }
 
         private void DrawCatalogChoices()
@@ -145,14 +146,15 @@ namespace TldModManager
             foreach (string label in new[] { "Expected target game", "Detected target game", "Expected DLL version", "Detected DLL version" })
                 if (cause?.Data[label] is string value) rows.Add(new(label, value));
             bool unsupportedStructure = message.Contains("Manual package structure:", System.StringComparison.Ordinal);
+            bool unresolvedCompanion = selectedAsset is DllPackage.Asset release && release.HasCompanionAssets && release.Companion == null;
             bool manual = installed == null && (unsupportedStructure ||
                 message.Contains("exceeds the supported file size limit", System.StringComparison.Ordinal) ||
-                selectedAsset?.HasCompanionAssets == true);
+                unresolvedCompanion);
             if (manual)
             {
                 title = "Manual installation required";
                 rows.Add(new(message.StartsWith("Manual package structure: Standalone ", System.StringComparison.Ordinal) ?
-                    message.Substring("Manual package structure: ".Length) : unsupportedStructure || selectedAsset?.HasCompanionAssets == true ?
+                    message.Substring("Manual package structure: ".Length) : unsupportedStructure || unresolvedCompanion ?
                     "This mod contains a multi-file package structure that is not currently supported by TLD Mod Manager. Please download and install this mod manually by following the author's installation instructions." :
                     "This package exceeds the supported download size. Follow the author's manual installation instructions."));
             }
@@ -272,10 +274,15 @@ namespace TldModManager
         private float DialogRowHeight(DialogRow row, float width)
         {
             if (row.Button != null) return 48;
-            var style = new GUIStyle(LabelStyle(row.Heading ? 21 : 17, row.Heading, TextAnchor.UpperLeft)) { wordWrap = true };
+            var style = LabelStyle(row.Heading ? 21 : 17, row.Heading, TextAnchor.UpperLeft, wordWrap: true);
             float left = row.Value == null ? width : width * .48f;
-            float result = style.CalcHeight(new GUIContent(row.Label), left);
-            if (row.Value != null) result = Mathf.Max(result, style.CalcHeight(new GUIContent(row.Value), width * .49f));
+            noteMeasure.text = row.Label;
+            float result = style.CalcHeight(noteMeasure, left);
+            if (row.Value != null)
+            {
+                noteMeasure.text = row.Value;
+                result = Mathf.Max(result, style.CalcHeight(noteMeasure, width * .49f));
+            }
             return Mathf.Max(row.Heading ? 34 : 28, result + 10);
         }
 
@@ -294,18 +301,23 @@ namespace TldModManager
             }
             Color frame = Color.Lerp(Border, Muted, glow * .4f);
             Rounded(popup, Surface, frame, radius);
+            DrawHolidaySnow(popup, radius, PopupSnowflakeCount);
         }
 
         private void DrawDialog(string title, List<DialogRow> rows, DialogNotice[] notices,
             ref Vector2 scrollPosition, string confirm, bool destructive, System.Action cancel, System.Action apply,
-            string cancelLabel = null, IList<(string Label, System.Action Action)> extraActions = null)
+            string cancelLabel = null, IList<(string Label, System.Action Action)> extraActions = null,
+            float[] offsets = null, ScrollSurface scrollSurface = ScrollSurface.Dialog, bool confirmEnabled = true,
+            bool inlinePrimaryActions = false)
         {
             float contentWidth = DialogBounds(0).width - 70;
-            float contentHeight = DialogRowsHeight(rows, contentWidth);
+            float contentHeight = offsets == null ? DialogRowsHeight(rows, contentWidth) : offsets[^1];
             const float buttonHeight = 36, bottomPadding = 22, buttonGap = 10, dividerGap = 12;
             bool hasExtraActions = extraActions?.Count > 0;
+            bool inlineActions = hasExtraActions && inlinePrimaryActions && string.IsNullOrEmpty(confirm);
+            bool stackedActions = hasExtraActions && !inlineActions;
             float footer = buttonHeight + bottomPadding + dividerGap + 10 + notices.Length * 42 +
-                (hasExtraActions ? buttonHeight + buttonGap : 0);
+                (stackedActions ? buttonHeight + buttonGap : 0);
             var popup = DialogBounds(75 + contentHeight + footer);
             DrawModalSurface(popup, title, 17);
             float x = popup.x + 24, width = popup.width - 48;
@@ -314,13 +326,20 @@ namespace TldModManager
             if (close != null && CloseButton(popup)) { close(); return; }
             Rule(x, popup.y + 62, width);
             var view = new Rect(x, popup.y + 70, width, Mathf.Max(1, popup.height - 70 - footer));
-            scrollPosition = GUI.BeginScrollView(view, scrollPosition, new Rect(0, 0, width - 18, contentHeight));
+            scrollPosition = BeginSmoothScrollView(scrollSurface, view, scrollPosition, new Rect(0, 0, width - 18, contentHeight));
             try
             {
-                float y = 0;
-                foreach (var row in rows)
+                int index = 0;
+                if (offsets != null)
                 {
-                    float height = DialogRowHeight(row, contentWidth);
+                    int position = System.Array.BinarySearch(offsets, scrollPosition.y);
+                    index = position >= 0 ? position : System.Math.Max(0, ~position - 1);
+                }
+                float y = offsets == null ? 0 : offsets[index];
+                for (; index < rows.Count && (offsets == null || y < scrollPosition.y + view.height); index++)
+                {
+                    var row = rows[index];
+                    float height = offsets == null ? DialogRowHeight(row, contentWidth) : offsets[index + 1] - offsets[index];
                     if (row.Button != null)
                     {
                         const float buttonWidth = 222;
@@ -347,7 +366,7 @@ namespace TldModManager
                     if (row.Divider) Rule(0, y - 1, contentWidth);
                 }
             }
-            finally { GUI.EndScrollView(); }
+            finally { EndSmoothScrollView(); }
             float noticeY = view.yMax + 6;
             foreach (var notice in notices)
             {
@@ -359,46 +378,47 @@ namespace TldModManager
                 noticeY += 42;
             }
             float mainButtonY = popup.yMax - bottomPadding - buttonHeight;
-            float firstButtonY = hasExtraActions ? mainButtonY - buttonGap - buttonHeight : mainButtonY;
+            float firstButtonY = stackedActions ? mainButtonY - buttonGap - buttonHeight : mainButtonY;
+            string cancelText = cancelLabel ?? "Cancel";
+            var buttonStyle = LabelStyle(18, false, TextAnchor.MiddleCenter);
+            noteMeasure.text = cancelText;
+            float cancelWidth = cancel == null ? 0 : Mathf.Max(112, Mathf.Ceil(buttonStyle.CalcSize(noteMeasure).x) + 28);
             Rule(x, firstButtonY - dividerGap, width);
             if (hasExtraActions)
             {
-                float buttonWidth = (width - (extraActions.Count - 1) * 8) / extraActions.Count;
+                float cancelSpace = inlineActions && cancel != null ? cancelWidth + buttonGap : 0;
+                float gap = inlineActions ? buttonGap : 8;
+                float buttonWidth = (width - cancelSpace - (extraActions.Count - 1) * gap) / extraActions.Count;
                 for (int i = 0; i < extraActions.Count; i++)
                 {
                     var action = extraActions[i];
-                    if (!Control(new Rect(x + i * (buttonWidth + 8), firstButtonY, buttonWidth, buttonHeight),
-                        action.Label, Ink, size: 16, dialogButton: true)) continue;
+                    if (!Control(new Rect(x + cancelSpace + i * (buttonWidth + gap), firstButtonY, buttonWidth, buttonHeight),
+                        action.Label, inlineActions ? Green : Ink, primary: inlineActions, size: 16, dialogButton: true)) continue;
                     action.Action();
                     return;
                 }
             }
-
-
-            string cancelText = cancelLabel ?? "Cancel";
-            var buttonStyle = LabelStyle(18, false, TextAnchor.MiddleCenter);
-            float cancelWidth = cancel == null ? 0 :
-                Mathf.Max(112, Mathf.Ceil(buttonStyle.CalcSize(new GUIContent(cancelText)).x) + 28);
-            float confirmWidth = string.IsNullOrEmpty(confirm) ? 0 :
-                Mathf.Max(222, Mathf.Ceil(buttonStyle.CalcSize(new GUIContent(confirm)).x) + 28);
+            noteMeasure.text = confirm;
+            float confirmWidth = string.IsNullOrEmpty(confirm) ? 0 : Mathf.Max(222, Mathf.Ceil(buttonStyle.CalcSize(noteMeasure).x) + 28);
             float available = width - (cancelWidth > 0 && confirmWidth > 0 ? buttonGap : 0);
             float fit = cancelWidth + confirmWidth > available ? available / (cancelWidth + confirmWidth) : 1;
             var cancelArea = new Rect(x, mainButtonY, cancelWidth * fit, buttonHeight);
-            if (cancel != null && Control(cancelArea, cancelText, RemoveColor,
-                destructive: true, dialogButton: true)) cancel();
+            bool back = cancelText == "Back";
+            if (cancel != null && Control(cancelArea, cancelText, back ? Ink : RemoveColor,
+                destructive: !back, dialogButton: true)) cancel();
             if (!string.IsNullOrEmpty(confirm))
             {
                 Color tone = destructive ? RemoveColor : Green;
                 float fittedWidth = confirmWidth * fit;
                 if (Control(new Rect(x + width - fittedWidth, mainButtonY, fittedWidth, buttonHeight), confirm, tone,
-                    primary: !destructive, destructive: destructive, dialogButton: true))
+                    enabled: confirmEnabled, primary: !destructive, destructive: destructive, dialogButton: true))
                     apply?.Invoke();
             }
         }
 
         private void DialogText(Rect area, string value, int size, Color color, bool bold, TextAnchor alignment)
         {
-            var style = new GUIStyle(LabelStyle(size, bold, alignment)) { wordWrap = true };
+            var style = LabelStyle(size, bold, alignment, wordWrap: true);
             style.normal.textColor = color;
             GUI.Label(area, value, style);
         }

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Threading.Tasks;
 using UnityEngine;
 
@@ -8,33 +9,43 @@ namespace TldModManager
     public sealed partial class ManagerMod
     {
         private bool leftMainMenu;
+        private bool menuEntryPreparing;
+        private bool menuPackageVerificationQueued;
+        private const double MenuEntryLauncherTimeoutSeconds = 30;
+        private double menuEntryLauncherDeadline;
         private (string Reason, DateTimeOffset EnteredAt, AutomaticCheckInterval Interval)? pendingMenuEntry;
         private Task<UpdateCheckHistory> historyLoad;
         private Task<List<ModRow>> inventoryRefresh;
+        private bool inventoryRefreshFull;
+        private DllPackage.PackageVerificationSummary inventoryVerification;
+        private IReadOnlySet<string> inventoryPendingPaths;
+        private LoadingState inventoryLoading;
         private string pendingCheckReason;
         private HashSet<ModRow> inventoryRows = new();
         private readonly HashSet<ModRow> changedReleaseRows = new();
 
-        public override void OnSceneWasUnloaded(int buildIndex, string sceneName) => LeaveMainMenu();
+        public override void OnSceneWasUnloaded(int buildIndex, string sceneName) => HandleMenuTransition(sceneLoad: true);
 
-        private void UpdateAutomaticRefresh(bool readyForRefresh)
+        private void UpdateAutomaticRefresh()
         {
-            if (!readyForRefresh || !menuSeen && !visible) return;
             if (!menuSeen)
             {
                 menuSeen = true;
                 ReleaseChecks.GameVersion = Application.version;
                 ReleaseChecks.LoaderVersion = typeof(MelonLoader.MelonMod).Assembly.GetName().Version.ToString();
-                RequestInventoryRefresh();
-                ConsiderMenuEntry("startup", DateTimeOffset.UtcNow);
+                StartMenuEntryRefresh("startup");
             }
             if (leftMainMenu)
             {
                 leftMainMenu = false;
-                RequestInventoryRefresh();
-                ConsiderMenuEntry("return to main menu", DateTimeOffset.UtcNow);
+                StartMenuEntryRefresh("return to main menu");
             }
             CompleteInventoryRefresh();
+            if (menuPackageVerificationQueued && inventoryRefresh == null)
+            {
+                menuPackageVerificationQueued = false;
+                RequestInventoryRefresh();
+            }
             if (inventoryRefresh != null || releaseCheck != null) return;
             if (pendingCheckReason != null)
             {
@@ -52,10 +63,15 @@ namespace TldModManager
             }
         }
 
-        private void ConsiderMenuEntry(string reason, DateTimeOffset enteredAt)
+        private void StartMenuEntryRefresh(string reason)
         {
+            if (reason == "startup") Notifications.SuppressToast(PackageVerificationNotification);
+            menuEntryPreparing = true;
+            menuEntryLauncherDeadline = Time.realtimeSinceStartupAsDouble + MenuEntryLauncherTimeoutSeconds;
+            menuPackageVerificationQueued = inventoryRefresh != null;
+            if (!menuPackageVerificationQueued) RequestInventoryRefresh();
             if (!automaticUpdateChecks) return;
-            pendingMenuEntry = (reason, enteredAt, automaticInterval);
+            pendingMenuEntry = (reason, DateTimeOffset.UtcNow, automaticInterval);
             historyLoad ??= Task.Run(() => UpdateCheckHistory.Session, shutdown.Token);
         }
 
@@ -71,17 +87,35 @@ namespace TldModManager
         private void LeaveMainMenu()
         {
             if (menuSeen) leftMainMenu = true;
+            menuEntryPreparing = false;
             pendingMenuEntry = null;
         }
 
-        private void RequestInventoryRefresh()
+        private void RequestInventoryRefresh(bool fullVerification = false)
         {
             if (inventoryRefresh != null) return;
             try
             {
                 var loaded = Inventory.CaptureLoaded();
                 var token = shutdown.Token;
-                inventoryRefresh = Task.Run(() => Inventory.ReadFiles(loaded, token), token);
+                var pending = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var row in rows)
+                    if (row.Path != null && IsRowPendingRestart(row)) pending.Add(row.Path);
+                inventoryLoading = LoadingState.Begin();
+                inventoryRefreshFull = fullVerification;
+                inventoryPendingPaths = pending;
+                inventoryRefresh = Task.Run(() =>
+                {
+                    var fresh = Inventory.ReadFiles(loaded, token);
+                    try { DllPackage.MigratePackageStore(fresh, token); }
+                    catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
+                    {
+                        operationEvents.Enqueue(() => LoggerInstance.Warning("Package migration will retry: " + error.Message));
+                    }
+                    inventoryVerification = DllPackage.VerifyInstalledPackages(DllPackage.PackageDirectories.Current,
+                        fresh, pending, fullVerification, token);
+                    return fresh;
+                }, token);
             }
             catch (Exception error) { InventoryFailed(error); }
         }
@@ -94,8 +128,12 @@ namespace TldModManager
             if (task.IsCompletedSuccessfully)
             {
                 dependencyInventory = new List<ModRow>(task.Result);
+                dependencyVerification = inventoryVerification;
+                dependencyPendingPaths = inventoryPendingPaths;
+                manualPackageVerificationRequested |= inventoryRefreshFull;
                 dependencyScanRequested = true;
-                AdoptInventory(task.Result);
+                AdoptInventory(task.Result, queueReleaseChecks: !inventoryRefreshFull);
+                ReportLauncherCompletion(inventoryVerification.Message);
             }
             else if (task.IsFaulted) InventoryFailed(task.Exception.GetBaseException());
         }
@@ -103,10 +141,11 @@ namespace TldModManager
         private void RefreshInventory()
         {
             if (visible) AdoptInventory(rows.FindAll(row => row.State != ModState.PendingRestart));
+            else InvalidateExitPlan();
             RequestInventoryRefresh();
         }
 
-        private void AdoptInventory(List<ModRow> fresh)
+        private void AdoptInventory(List<ModRow> fresh, bool queueReleaseChecks = true)
         {
             var byPath = new Dictionary<string, List<ModRow>>(StringComparer.OrdinalIgnoreCase);
             foreach (var row in rows)
@@ -120,11 +159,13 @@ namespace TldModManager
                 var item = fresh[i];
                 if (!byPath.TryGetValue(item.Path ?? "", out var candidates))
                 {
-                    changedReleaseRows.Add(item);
+                    if (queueReleaseChecks && item.PackageIntegrity?.CanRepair != true) changedReleaseRows.Add(item);
                     continue;
                 }
                 var previous = candidates.Find(row => row.Name == item.Name && row.Version == item.Version &&
-                    row.State == item.State);
+                    row.State == item.State && row.ManagedFlatPackage == item.ManagedFlatPackage &&
+                    row.ContentOnly == item.ContentOnly && row.ComponentActivationMismatch == item.ComponentActivationMismatch &&
+                    row.HasUnverifiedGeneratedComponents == item.HasUnverifiedGeneratedComponents);
                 if (previous != null)
                 {
                     if (!Equals(previous.FileStamp, item.FileStamp))
@@ -134,13 +175,15 @@ namespace TldModManager
                         sourceErrors.Remove(previous);
                         checkedWithoutSource.Remove(previous);
                         previous.FileStamp = item.FileStamp;
-                        changedReleaseRows.Add(previous);
+                        if (queueReleaseChecks && item.PackageIntegrity?.CanRepair != true) changedReleaseRows.Add(previous);
                     }
                     previous.Dependencies = item.Dependencies;
                     previous.RepositoryIdentity = item.RepositoryIdentity;
+                    previous.ManagedPlugin = item.ManagedPlugin;
+                    previous.PackageIntegrity = item.PackageIntegrity;
                     fresh[i] = previous;
                 }
-                else changedReleaseRows.Add(item);
+                else if (queueReleaseChecks && item.PackageIntegrity?.CanRepair != true) changedReleaseRows.Add(item);
             }
             foreach (var item in newInstalls)
                 fresh.Add(new ModRow(item.Identity.Name, item.Identity.Version, item.File, ModState.PendingRestart, null));
@@ -162,7 +205,8 @@ namespace TldModManager
                 if (history != null) LoadHistory(history);
             }
             rows = fresh;
-            dependencyGraph = null;
+            InvalidateExitPlan();
+            InvalidateDependencyDetails();
             inventoryError = null;
         }
 

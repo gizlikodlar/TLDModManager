@@ -29,12 +29,18 @@ namespace TldModManager
             return crc;
         }
 
-        private static ZipArchive OpenVerifiedZip(string path)
+        private const int PackageZipEntryLimit = 128;
+        // Only the internal stored-ZIP conversion uses this space for framing.
+        private const int NormalizedZipOverhead = 1024 * 1024;
+        // Content containers are validated in place. Their entries never become transaction targets.
+        private const int ComponentZipEntryLimit = 256;
+
+        private static ZipArchive OpenVerifiedZip(string path, int entryLimit = PackageZipEntryLimit, bool normalizedArchive = false)
         {
             var stream = File.OpenRead(path);
             try
             {
-                ValidateZipHeaders(stream);
+                ValidateZipHeaders(stream, entryLimit, normalizedArchive ? MaxExpandedBytes + NormalizedZipOverhead : MaxArchiveBytes);
                 stream.Position = 0;
                 return new ZipArchive(stream);
             }
@@ -45,9 +51,9 @@ namespace TldModManager
             }
         }
 
-        private static void ValidateZipHeaders(FileStream stream)
+        private static void ValidateZipHeaders(FileStream stream, int entryLimit, long maximumBytes)
         {
-            if (stream.Length < 22 || stream.Length > ZipLimit)
+            if (stream.Length < 22 || stream.Length > maximumBytes)
                 throw new IOException("ZIP size is outside the supported range.");
 
             // The end record and its optional comment fit in the final 65,557 bytes.
@@ -72,7 +78,7 @@ namespace TldModManager
                 throw UnsupportedPackage("Split ZIP archives are unsupported.");
             if (entries == ushort.MaxValue || size == uint.MaxValue || start == uint.MaxValue)
                 throw UnsupportedPackage("ZIP64 directory records are unsupported within the package size limit.");
-            if (entries > 128) throw new IOException("The archive has too many entries.");
+            if (entries > entryLimit) throw new IOException($"The archive has {entries} entries. The limit for this container is {entryLimit}.");
             if (start + size > boundary) throw new IOException("The ZIP directory is incomplete.");
 
             long position = start;

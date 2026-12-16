@@ -1,184 +1,243 @@
 # TLD Mod Manager
 
-[![Version](docs/badges/version.svg)](https://github.com/gizlikodlar/TLDModManager/releases/tag/v1.3.2)
-[![Total Downloads](https://img.shields.io/github/downloads/gizlikodlar/TLDModManager/TldModManager.dll?label=Total%20Downloads&displayAssetName=false&color=18743a)](https://github.com/gizlikodlar/TLDModManager/releases)
-[![Latest Downloads](https://img.shields.io/github/downloads/gizlikodlar/TLDModManager/v1.3.2/TldModManager.dll?label=Latest%20Downloads&displayAssetName=false&color=28679b)](https://github.com/gizlikodlar/TLDModManager/releases/tag/v1.3.2)
-[![Stars](https://img.shields.io/github/stars/gizlikodlar/TLDModManager.svg?style=flat&label=Stars&labelColor=41454a&color=925c00)](https://github.com/gizlikodlar/TLDModManager/stargazers)
-[![Watchers](https://img.shields.io/github/watchers/gizlikodlar/TLDModManager.svg?style=flat&label=Watchers&labelColor=41454a&color=6741a6)](https://github.com/gizlikodlar/TLDModManager/watchers)
+[![Download the latest stable release](docs/badges/download.svg)](https://github.com/gizlikodlar/TLDModManager/releases/latest)
+[![Release history and downloads](https://img.shields.io/github/downloads/gizlikodlar/TLDModManager/total?label=GitHub%20downloads)](https://github.com/gizlikodlar/TLDModManager/releases)
+[![Project license](https://img.shields.io/badge/license-personal%20use-blue)](LICENSE)
 
-Manage The Long Dark mods from the game's main menu. Review your installed mods, find releases, and queue supported changes for when the game closes.
+**Manage The Long Dark mods from the game's main menu.** Browse supported mods, review dependencies, install or update packages, and verify or repair your installation from one place. File changes wait for the game to close.
 
-[![Download Latest Release](docs/badges/download.svg)](https://github.com/gizlikodlar/TLDModManager/releases/latest)
+<img src="docs/images/v1.4.0/installed-mods.png" width="600" alt="Installed Mods in v1.4.0 with version and activation status, Verify Packages, and restart controls">
 
-<img src="docs/images/v1.3.0/main-panel.jpg" width="960" alt="Mod Manager open on The Long Dark main menu">
+[What's new in v1.4.0](CHANGELOG.md) · [Offline recovery](RECOVERY.md) · [Report an issue](https://github.com/gizlikodlar/TLDModManager/issues)
 
-## Getting started
+## Contents
 
-TLD Mod Manager runs on Windows with the Steam version of The Long Dark. The current release was tested on The Long Dark 2.61 and [MelonLoader 0.7.2](https://github.com/LavaGang/MelonLoader/releases/tag/v0.7.2). Mod Settings is optional.
+- [Install or upgrade](#install-or-upgrade)
+- [Browse and install mods](#browse-and-install-mods)
+- [Manage installed mods](#manage-installed-mods)
+- [Verify and repair packages](#verify-and-repair-packages)
+- [Backups and recovery](#backups-and-recovery)
+- [GitHub integration](#github-integration)
+- [Developer Tools](#developer-tools)
+- [Notifications and settings](#notifications-and-settings)
+- [Troubleshooting](#troubleshooting)
+- [Get help](#get-help)
 
-1. Close the game and download `TldModManager.dll` from the [latest stable release](https://github.com/gizlikodlar/TLDModManager/releases/latest). The optional ZIP includes the same DLL, checksums and an offline recovery script.
-2. In Steam, open **The Long Dark > Manage > Browse local files**. Copy the DLL into the game's `Mods` folder.
-3. Launch the game and select **Mods** in the lower-right corner of the main menu.
+## Install or upgrade
 
-## Find and install mods
+### Requirements
 
-### Install from a catalog, GitHub, or a local file
+| Requirement | Supported setup |
+| --- | --- |
+| Platform | Windows, Steam edition of [The Long Dark](https://store.steampowered.com/app/305620/The_Long_Dark/) |
+| Verification baseline | The Long Dark **2.61** with [MelonLoader **0.7.2**](https://github.com/LavaGang/MelonLoader/releases/tag/v0.7.2) |
+| DLC and other mods | Mod Manager can run on its own. Individual mods may require DLC or other mods. ModSettings integration is optional. |
 
-Choose **+ Add Mod** to browse the catalog, select a GitHub release asset, or pick a local DLL or supported ZIP. You can also recover previously removed mods from a verified local backup. Review the installation plan before accepting it.
+The verification baseline describes the tested setup. For other storefronts, operating systems or loader versions, support is unverified.
 
-<img src="docs/images/v1.3.0/add-mod.jpg" width="620" alt="Add Mod menu with file, GitHub, catalog and restore options">
+### First installation
 
-### Search and filter Community Mods
+1. In Steam, open **The Long Dark → Manage → Browse local files**.
+2. Install [MelonLoader](https://github.com/LavaGang/MelonLoader/releases/tag/v0.7.2) for that copy of the game. Launch once to let it initialize, then close the game.
+3. Download `TldModManager.dll` from the [latest stable release](https://github.com/gizlikodlar/TLDModManager/releases/latest). If you prefer the ZIP, extract it first. It contains the DLL and an offline recovery guide and script.
+4. Compare the DLL or ZIP's SHA-256 with `SHA256SUMS.txt` from the same release. PowerShell can calculate it with `Get-FileHash -Algorithm SHA256 .\TldModManager.dll`. Use the ZIP filename if you downloaded the archive.
+5. Put **one copy** of `TldModManager.dll` directly in the game's `Mods` folder. Open the game and select **Mods** in the lower-right corner of the main menu.
 
-**Community Mods** uses tldmods.net listings enriched with GitHub release metadata. Search by name or combine compatibility, installation, availability and category filters. Sort by name or by the latest date recorded in the catalog. Publisher links open the original documentation, including installation instructions for packages that require manual setup.
+### Update an existing installation
 
-<img src="docs/images/v1.3.0/community-mods.jpg" width="620" alt="Community Mods catalog with search, filters and install controls">
+- **In-game update.** When the official update is offered, open **Manage Mod** for TLD Mod Manager, review the update and select **Restart Game**. Self-update requires a published checksum.
+- **Manual update.** Resolve any pending recovery, close the game and wait for the file helper to finish. Back up the old DLL, then replace `Mods/TldModManager.dll` with the verified new one.
+- Keep `UserData/TldModManager`, `Mods/TldModManager.json` if it exists, and your existing mod folders. Those locations hold local settings, package records, repository connections and backups. GitHub sign-in is stored separately for your Windows account.
 
-### Browse gizlikodlar's collection
+## Browse and install mods
 
-Switch to the publisher tab for mods by gizlikodlar. Its compatibility labels apply to the specific release tested by the publisher. TLD Mod Manager also appears here. Select **Installed** on its row to open Manage Mod, or follow **GitHub README** to the project.
+Open **Browse Mods** and choose **Community Mods** or a publisher collection such as **gizlikodlar's collection**. Community Mods uses [tldmods.net](https://tldmods.net/) listings and publisher release information. Search by mod name, use the available filters, or open the publisher's page for instructions. Sort by name or recent updates. Use the compatibility, installation, availability, mod type and category filters to narrow the list. Select **Installed** on a catalog entry to open its **Manage Mod** screen.
 
-<img src="docs/images/v1.3.0/publisher-collection.jpg" width="620" alt="Publisher collection with its five mod listings">
+<img src="docs/images/v1.4.0/browse-mods.png" width="660" alt="Community Mods with version, compatibility and dependency details and Install buttons">
 
-<img src="docs/images/v1.3.0/publisher-collection-installed.jpg" width="620" alt="TLD Mod Manager filtered in the publisher collection with a clickable Installed label">
+<details>
+<summary>Publisher collection</summary>
 
-### Review package identity and requirements
+<img src="docs/images/v1.4.0/publisher-collection.png" width="660" alt="Publisher collection with release information and installed status">
 
-Package Verification shows the selected release, detected mod identity and available checksum evidence. Some eligible releases without a published SHA-256 can be installed with explicit consent after the other checks pass. A published checksum mismatch blocks the operation. Declared loader requirements and unresolved assembly references are checked separately from the publisher's last tested loader version. When a verified release contains a different DLL version, Package Verification shows both versions and flags any pre-release DLL. Install, Update and Update All require explicit approval for these packages. A missing MelonGame declaration requires independent evidence that the mod targets The Long Dark.
+</details>
 
-<img src="docs/images/v1.3.0/package-verification.jpg" width="620" alt="Package Verification showing publisher checksum, identity and tested MelonLoader version">
+### Choose an installation source
 
-**Install from File** displays the selected filename and metadata read from the DLL. When the local SHA-256 matches a cached official release, Mod Manager can identify the repository and compare versions using existing metadata. Managed ZIP packages can also be replaced using **Update from File** with the complete package.
+| Option | When to use it |
+| --- | --- |
+| **Browse Mods** | Review a listed mod's version, compatibility and dependencies, then select **Install** when available. |
+| **Install from File** | Select a local DLL or a complete supported archive. Matching a published checksum can help identify the source of a local file. |
+| **Install from GitHub** | Enter the publisher's public repository address and choose the release asset if multiple files are offered. |
+| **Restore Uninstalled Mods** | Bring back a supported mod or package from a retained local backup. |
 
-<img src="docs/images/v1.3.0/local-package-verification.jpg" width="620" alt="Local file review showing the selected DLL and MelonLoader compatibility information">
+<img src="docs/images/v1.4.0/add-mod.png" width="660" alt="Add Mod menu with local files, GitHub, Browse Mods, and Restore Uninstalled Mods">
+
+1. Read **Package Verification** or **Review Installation**. Check the publisher, chosen release and files, compatibility, checksum evidence, and the required mods that will be added or enabled.
+2. Confirm to queue the reviewed operation. You can queue several compatible installs before restarting. Required dependencies are reviewed with their packages, and a shared dependency can be reused.
+3. Use **Restart Game** to apply the queue and reopen Steam, or quit normally and wait for the file helper before launching again.
+
+**Supported packages.** The manager handles standalone mod DLLs, supported MelonLoader plugins, managed multi-file releases and eligible ModComponent content. Supported ZIP, 7z and RAR layouts may include resources and libraries. Use unencrypted archives. Limits are **512 MiB per DLL**, **1 GiB per archive**, and **2 GiB of expanded contents**.
+
+**When manual installation is required.** Use the publisher's instructions if the manager cannot verify the complete package, a variant needs special setup, or the layout is outside supported formats. A checksum mismatch, incompatible game declaration, or unresolved mandatory requirement can block installation. Eligible releases without a published checksum require review and explicit approval.
 
 ## Manage installed mods
 
-Supported ZIP packages can be up to 512 MiB, with a 2 GiB expanded limit. DLLs are limited to 64 MiB. Packages with multiple DLLs or split layouts require manual installation.
+**Installed Mods** lists detected mods, including eligible plugins, and shows version, update and activation state. Some manually installed packages and plugins have fewer file actions until ownership can be verified. **Manage Mod** opens the installed version, release and compatibility information, dependency details, package integrity and version history.
 
-### Versions, compatibility, and dependencies
+<img src="docs/images/v1.4.0/manage-mod.png" width="660" alt="Manage Mod showing installed version, compatibility, repository, package integrity, dependencies, and version history">
 
-Open a mod's details to see installed and available versions, source information, dependencies and version history. **Up to date** refers to the mod version. Game compatibility is shown separately as **Working**, **Still Working**, **Not Tested**, **Not Working**, or **Unknown**. A catalog entry confirmed incompatible with the current game version is blocked.
+- **Enable / Disable** queues an activation change. Review dependent changes before confirming. Disabled mods can remain listed for future use.
+- **Update** prepares one mod. **Update All** prepares a group of eligible updates for review. Select **Update from File** when you have the complete supported replacement package.
+- **Connect Repository** links an installed mod to a verified release stream. **Change Asset** selects a different eligible file in that repository. **Disconnect** removes online tracking while keeping the installed files and backups.
+- **Reinstall from GitHub** prepares a verified copy of the installed release when available. **Version History** also offers supported older releases and local **Restore** actions.
+- **Dependencies** shows what the mod requires. **Required By** shows which installed mods rely on it. A missing, disabled or version-mismatched dependency can show a **Repair Dependencies** action for supported fixes.
 
-When a required dependency is missing or disabled, **Repair Dependencies** can prepare supported fixes for review. Enable, update and removal operations also account for required dependencies and show related changes before you confirm.
+**Read status labels independently.** **Up to date** is about the mod version. **Working** and **Still Working** indicate matching compatibility evidence. **Not Tested** indicates a release without a confirmed result for the running game version, and **Unknown** indicates unavailable evidence. **Not Working** blocks an install for the affected game version when the catalog confirms the incompatibility. Last tested versions reflect the publisher's record.
 
-<img src="docs/images/v1.3.0/manage-mod.jpg" width="580" alt="Manage Mod with installed version, compatibility, dependencies and version history">
+### Uninstall with or without dependent mods
 
-### Connect a repository and reinstall a release
+1. Select **Uninstall Mod** in **Manage Mod**.
+2. If other mods depend on it, select **Uninstall with Dependent Mods** or **Uninstall Only This Mod**. The second option can disable mods that require the one you are removing. Optional dependencies alone do not cause a mod to be disabled.
+3. Check **Confirm Uninstallation**. Removals and disables appear separately. Existing approved removals can join a linked group, and conflicting pending changes must be resolved first.
+4. Select **Confirm Uninstall** when the plan matches what you want. **Back** from the final review leaves the queue as it was. Use the pending action's **Cancel** button to undo a queued change. Linked removals are canceled as a group. If reversing a pending **Enable** or **Disable** affects other mods, review the affected changes in **Confirm Cancellation**.
 
-Use **Connect Repository** to track a manually installed mod through a verified GitHub release stream. When the correct DLL cannot be determined automatically, Asset Selection lists candidate assets for verification. Use **Change Asset** to review a different asset for an existing connection. Separate DLLs in a shared repository retain independent versions, and a new tag with the same binary does not count as an update. **Disconnect** removes online tracking while keeping the installed mod and local backups.
+<img src="docs/images/v1.4.0/uninstall-confirmation.png" width="660" alt="Confirm Uninstallation listing the mod to remove with Back and Confirm Uninstall buttons">
 
-When available, **Reinstall from GitHub** prepares a verified replacement for the installed version. Review the version, source and compatibility notice before confirming. Use **Version History** to restore a verified backup or select a supported older release.
+## Verify and repair packages
 
-<img src="docs/images/v1.3.0/reinstall-confirmation.jpg" width="620" alt="v1.3.0 Reinstall confirmation before queuing the replacement">
+Package checks run after the main menu is ready. To run a full check on demand, select **Verify Packages** in **Installed Mods**. Results distinguish **Verified Packages**, **Incomplete Packages**, **Modified Packages**, **Missing Dependencies**, and **Unverified or unmanaged packages**.
 
-### Queue changes and apply them together
+<img src="docs/images/v1.4.0/verify-packages.png" width="660" alt="Package Verification results showing verified packages and counts for each other category">
 
-Use the switches to enable or disable supported mods, or choose **Update** or **Update All** to stage verified downloads. Pending rows show what will change when the game closes. Use **Cancel** beside a pending operation to undo it, or choose **Restart Game** to apply queued changes and reopen the game through Steam.
+- **Package Incomplete** means a required part of a managed package is missing.
+- **Package Modified** means a required file differs from the recorded version.
+- **Missing Dependencies** refers to another mod or plugin that is required. Missing content files that belong to the same package are reported under **Incomplete Packages**.
+- **Unverified or unmanaged** means there is insufficient ownership evidence to make a reliable integrity claim. Editable settings and saves are outside the required package file check.
 
-<img src="docs/images/v1.3.0/queued-change.jpg" width="620" alt="v1.3.0 Mods panel showing a queued change and its Cancel action">
+To repair a supported package, open **Manage Mod** from the result, select **Repair Package** and review the affected files. Confirm the repair, then use **Restart Game**. The manager restores verified files from the installed release, using a matching local copy when available. It replaces only missing or modified required files and preserves the other files and player settings. If the exact original files cannot be verified, repair is blocked with an explanation.
 
-### Uninstall, restore, and manage backups
+## Backups and recovery
 
-**Uninstall Mod** queues removal and retains settings, the repository connection and a verified backup for supported mods. **Restore Uninstalled Mods** lists eligible local backups you can reinstall. The manager's own uninstall and disable controls are protected.
-
-<img src="docs/images/v1.3.0/restore-uninstalled.jpg" width="620" alt="Restore Uninstalled Mods showing a verified local backup">
-
-Use **Delete** or **Delete All Backups** to remove eligible backups after reviewing the confirmation. Archives with saved settings and backups needed for pending work or recovery are protected.
-
-<img src="docs/images/v1.3.0/delete-backup-confirm.jpg" width="620" alt="Confirmation showing the backup selected for deletion">
-
-<img src="docs/images/v1.3.0/delete-all-backups-confirm.jpg" width="620" alt="Bulk deletion review showing eligible and protected backup counts">
-
-### Update Mod Manager through its official channel
-
-The manager checks its official GitHub release stream and requires a published SHA-256 for self-update. Its Manage Mod page shows the installed version, verified source and version history. The official v1.2.1 build detected v1.3.0 in a post-release check.
-
-<img src="docs/images/v1.3.0/self-update-manage-mod.jpg" width="620" alt="Manage Mod details for TLD Mod Manager with its official GitHub source">
-
-## Notifications and pending changes
-
-### Read the launcher counters
-
-The Mods button shows separate counts for available updates, changes awaiting restart and failed operations. The spinner appears during active checks, downloads, verification and preparation. When idle with no notifications, the launcher shows its icon and label.
-
-<img src="docs/images/v1.3.0/launcher-idle.jpg" width="240" alt="Mods launcher with no notifications"> <img src="docs/images/v1.3.0/launcher-pending.jpg" width="300" alt="Mods launcher showing one pending change">
-
-### Review notifications and toasts
-
-Open the bell to review updates, dependency warnings, failed operations and transaction outcomes. **View Pending Changes** opens the queue. A new-notification toast remains visible until opened or dismissed. Selecting the toast opens Notification Center, while selecting **Mods** dismisses the toast and opens the installed list. Dismissing the toast preserves unread items.
-
-<img src="docs/images/v1.3.0/notifications.jpg" width="620" alt="Notification Center with a Restart Required notice and View Pending Changes">
-
-<img src="docs/images/v1.3.0/notification-toast.jpg" width="380" alt="New notification toast above the Mods launcher">
-
-### Reverse a pending switch change
-
-When reversing a pending switch would cancel work for multiple mods, **Confirm Cancellation** lists the affected changes. A cancellation alone takes effect immediately. Any new queued changes are shown separately and still require a restart.
-
-<img src="docs/images/v1.3.0/confirm-cancellation.jpg" width="620" alt="Confirm Cancellation listing pending changes that will be cleared">
-
-## Global Settings
-
-Open the gear menu in the **Mods** panel.
-
-### Update Checks
-
-Choose when automatic checks run and whether they include disabled mods. Defaults check on every main-menu entry and include disabled mods. Eligible catalog updates and cached GitHub metadata reduce repeated requests. Saved choices are preserved on upgrade.
-
-<img src="docs/images/v1.3.0/update-checks.jpg" width="660" alt="Global Settings Update Checks options">
-
-### GitHub API Quota
-
-See remaining requests, the request limit, the local reset time and cooldown. The page uses headers from existing responses and makes no request of its own.
-
-<img src="docs/images/v1.3.0/github-quota.jpg" width="660" alt="GitHub API Quota settings with request and cooldown information">
-
-### Color Theme
-
-Choose a preset or preview individual HEX colors under **Custom**. Midnight is the default for new installations and **Reset to Default**. An upgrade preserves your selected theme and saved colors.
-
-<img src="docs/images/v1.3.0/color-theme.jpg" width="660" alt="Color Theme settings with preset and Custom options">
-
-### What's New
-
-Open **What's New** in the panel header to see the release summary in-game. The full version history is available in the [changelog](CHANGELOG.md).
-
-<img src="docs/images/v1.3.0/whats-new.jpg" width="620" alt="What's New window with the v1.3.0 summary">
-
-## Verification and recovery
-
-Mod Manager reads DLL metadata without running the candidate. It checks dependency and runtime requirements, verifies published hashes when available and journals file changes. The helper verifies files and backups again after the game exits. Supported interrupted operations can be completed or rolled back.
-
-Supported managed ZIPs contain one mod DLL with its companion files. Package ownership protects those files during updates and removal. Arbitrary multi-DLL bundles, split ZIPs, ZIP64 directory records, encrypted archives, installation variants and layouts with uncertain ownership require manual installation. Follow the publisher's instructions. Use **View GitHub Releases** when a verified publisher link is available.
-
-> [!IMPORTANT]
-> Wait for the file helper to finish before clicking **Play** in Steam. **Restart Game** launches the game after the helper finishes. A manual launch can race with the helper because Steam and MelonLoader do not share the transaction lock. If an interrupted operation is reported, review the recovery prompt. The exact cause of the earlier v1.2.0 report involving 33 DLLs remains unconfirmed. Use the latest stable release in place of the withdrawn v1.2.0 build.
-
-| Location under the game folder | What to look for |
+| Situation | Action |
 | --- | --- |
-| `UserData/TldModManager/Backups` | Verified copies of previous versions |
-| `UserData/TldModManager/Uninstalled` | Backups of removed mods |
-| `UserData/TldModManager/Disabled/Mods` | Disabled DLLs |
-| `UserData/TldModManager/Operations.log` | File operations and recovery details |
-| `MelonLoader/Latest.log` | Loader and startup diagnostics |
+| Return to an earlier version | Open **Version History** and choose an eligible backup or verified older release. |
+| Reinstall a removed package | Choose **Restore Uninstalled Mods**. Eligible backups can also be deleted after review. Backups needed for open work or recovery are protected. |
+| **Preflight Failed** | Select **View Recovery**, or use **Restart Game** to open the retained plan. Choose **Cancel Operation** to archive the failed plan before any mod files were applied. The game closes so the helper can archive it. |
+| An operation was interrupted after files began changing | Review **Recovery**. Choose **Complete** or **Rollback** when the helper can verify a safe file state. |
+| Mod Manager prevents the main menu from opening | Close the game and follow the [Offline Recovery guide](RECOVERY.md). Use the recovery script in the main ZIP or the offline-recovery ZIP from the same release, and a verified backup from your own installation. |
 
-If a mod failed to load, supported entries can be disabled, uninstalled or rolled back. If the game stops before the main menu, close it and check the loader log before moving the suspect DLL out of the active mod folder. The release ZIP includes an independent [offline recovery guide and script](RECOVERY.md) for restoring Mod Manager from a verified local backup.
+<img src="docs/images/v1.4.0/restore-backups.png" width="660" alt="Restore Uninstalled Mods with local backup versions and Restore and Delete actions">
 
-See [TESTING.md](TESTING.md) for verification scope and remaining limitations.
+Wait until the helper finishes before clicking **Play** in Steam. Use **Restart Game** to let the helper handle the relaunch. Keep the pending plan, staging and backups if automatic recovery is unavailable.
+
+## GitHub integration
+
+Select **GitHub** in the Mod Manager header to open **Account**. The page shows the signed-in GitHub username, access level, remaining and used API requests, and reset countdown. **Unknown** can appear when quota information is unavailable. The limit counts GitHub API requests. A mod can require several requests. Cached results can remain usable while requests are limited.
+
+<img src="docs/images/v1.4.0/github-account-anonymous.png" width="660" alt="GitHub Account with anonymous API usage, Sign In, and a locked Developer Tools tab">
+
+| Without signing in | With your GitHub account |
+| --- | --- |
+| Browse catalogs, install supported releases or local files, manage mods, verify and repair packages, and use recovery. Public GitHub requests use the anonymous quota. | Use the quota associated with your account. A verified read-and-write session also unlocks Developer Tools for eligible mods you own. |
+
+### Sign in with GitHub
+
+1. In **GitHub → Account**, select **Sign In**. Mod Manager requests a temporary device code and opens the browser.
+2. Select **Copy Code**. If the browser did not open, select **Open GitHub** or visit [GitHub's device activation page](https://github.com/login/device).
+
+   <img src="docs/images/v1.4.0/github-device-code.png" width="660" alt="Mod Manager waiting for GitHub approval, with the device code covered and Copy Code available">
+
+3. On the official GitHub page, sign in to your own account if prompted. If GitHub shows **Device Activation**, check the selected account and choose **Continue**. Use **Use a different account** if needed.
+
+   <img src="docs/images/v1.4.0/github-device-account-selection.png" width="560" alt="GitHub Device Activation account selection with the profile picture and username covered">
+
+4. On **Authorize your device**, paste only the code shown in your Mod Manager and select **Continue**.
+
+   <img src="docs/images/v1.4.0/github-device-activation.png" width="560" alt="Official GitHub device activation form with eight empty code fields and a Continue button">
+
+5. Check that GitHub is asking you to authorize **TLD Mod Manager**. Review the public repository permission before selecting **Authorize**. GitHub may show this as existing access if you have authorized the app before.
+
+   <img src="docs/images/v1.4.0/github-device-permissions.png" width="560" alt="GitHub authorization for TLD Mod Manager showing access to public repositories with account and connection details covered">
+
+6. When GitHub confirms that the device is connected, return to Mod Manager. **GitHub → Account** shows **Signed in** and your granted access. If the code expires or you cancel, start a new sign-in. [GitHub Device Flow documentation](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps#device-flow)
+
+   <img src="docs/images/v1.4.0/github-device-success.png" width="560" alt="GitHub confirms that the device is connected">
+   <img src="docs/images/v1.4.0/github-connected.png" width="660" alt="GitHub Account in Mod Manager with the username covered, API usage and reset, and read-and-write access">
+
+Enter your GitHub password only on GitHub, in the browser. Device Flow lets GitHub handle account authentication and consent. Mod Manager stores the resulting session in Windows Credential Manager for the current Windows user.
+
+Sign-in requests GitHub's `public_repo` scope. It permits public-repository operations within the GitHub permissions your account already holds. The app uses it to read public releases and save eligible compatibility records. Developer Tools checks mod ownership and requires write access to the repository that holds the metadata. [GitHub OAuth scopes](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/scopes-for-oauth-apps)
+
+Use **Sign Out** in **Account** to remove the saved local session and return to anonymous requests. To revoke the authorization at GitHub, open **GitHub Settings → Applications → Authorized OAuth Apps**, find TLD Mod Manager and choose **Revoke**. [Manage authorized OAuth apps](https://docs.github.com/en/apps/oauth-apps/using-oauth-apps/reviewing-your-authorized-oauth-apps)
+
+## Developer Tools
+
+Open **GitHub → Developer Tools** after signing in with verified read-and-write access. **My Mods** lists public repositories owned by the signed-in publisher when their mods are already listed in the central catalog. Search by name, repository or asset, then select **Manage**.
+
+<img src="docs/images/v1.4.0/developer-my-mods.png" width="660" alt="Developer Tools My Mods list showing the publisher's catalog entries and Manage buttons">
+
+### Review and publish a compatibility result
+
+1. Check the repository, selected release, asset and **Metadata Access**. If both channels are available, choose **Stable** or **Prerelease**.
+2. Read **Saved Compatibility**, **Last Tested TLD** and the **MelonLoader** version shown for the release. A new result uses the currently running TLD version. The loader version, dependency list, asset and release metadata are reference information in this editor.
+3. Choose **Working** or **Not Working** after testing the selected release in the current game version. **Not Tested** is a displayed status for missing compatibility evidence. Review the catalog preview before saving.
+4. Select **Save to GitHub** if the metadata is writable. This commits the result to the listing's source repository. For the publisher collection, the commit automatically queues a central catalog refresh. Use **View commit** or **View history** to review the saved result.
+
+### Read the sync status
+
+**Saved on GitHub** confirms the commit. **Published in catalog** appears when the catalog that Mod Manager loaded contains the same result. An automatic refresh can publish ahead of the regular schedule. GitHub Actions queues refreshes, and a successful run can publish several recent saves together.
+
+- **Last catalog update** shows when the loaded catalog was last successfully generated.
+- **Next scheduled sync** shows the next regular refresh's planned start in your local time. Queue and processing times determine when the published catalog is available.
+
+If the editor stays open during a refresh, reopen **Manage Mod** to check the result. Mod Manager can reuse a recently fetched catalog for up to five minutes.
+
+<img src="docs/images/v1.4.0/developer-scheduled-sync.png" width="660" alt="Developer Tools compatibility editor with saved status, current catalog preview, and next scheduled sync">
+
+If **Metadata Access** says **Read-only**, review the current result and contact the owner of the source repository if it needs a change. Developer Tools edits compatibility for eligible existing published releases. Releases and assets are managed through GitHub.
+
+## Notifications and settings
+
+The **Mods** launcher shows available updates, changes awaiting restart and failed operations. It indicates when a check, download or package verification is running.
+
+The bell opens **Notifications**. Read package issues, available updates, pending changes and transaction results. Use **View Pending Changes**, **View Verification**, or **View Recovery** when available. **Resolved** items are past notices and can be dismissed individually or removed with **Clear Resolved**. Use **Mark All as Read** to clear the unread count. Open a toast to see its details, or dismiss it and find the notice later in **Notifications**.
+
+<img src="docs/images/v1.4.0/notifications.png" width="660" alt="Notifications window with Mark All as Read, Clear Resolved, and Clear All">
+
+Open the gear icon in the **Mods** header for **Global Settings**.
+
+- **Update Checks** controls automatic checks, their minimum interval and whether disabled mods are included. Manual refresh is available from the main Mods panel.
+- **GitHub API Quota** shows the current request allowance and reset information.
+- **Color Theme** offers Midnight, Modern Dark, Hearth, Glacier, Modern Green, and a custom palette. **Notifications** controls notification toasts.
+- **Effects → Holiday Snow Effect** turns the panel snowfall on or off. Select **Apply** to save the choice.
+- **What's New** in the header summarizes the current release. See the [changelog](CHANGELOG.md) for version history.
+
+<img src="docs/images/v1.4.0/settings.png" width="660" alt="Global Settings Effects panel with Holiday Snow Effect turned off">
+
+<details>
+<summary>Theme presets and What's New</summary>
+
+<img src="docs/images/v1.4.0/color-theme.png" width="660" alt="Global Settings Color Theme panel with five presets and a custom option">
+<img src="docs/images/v1.4.0/whats-new.png" width="660" alt="What's New window showing the v1.4.0 release highlights">
+
+</details>
 
 ## Troubleshooting
 
-- **A change is pending.** Quit normally or select **Restart Game** to apply it. Use **Cancel** beside the operation to keep the current state.
-- **A repository cannot be verified.** Check the repository URL and choose the DLL for the installed mod. Confirm the release tag prefix and pre-release setting if the repository has several assets.
-- **Refresh is waiting for GitHub.** Check [GitHub API Quota](#github-api-quota) for the reset time. Previously verified results can remain visible while new checks are deferred.
+| What you see | What to do |
+| --- | --- |
+| **Mods** button is missing | Wait for the game to finish loading the main menu. Confirm that MelonLoader starts, the DLL is directly under `Mods`, and only one Manager DLL is active. Check `MelonLoader/Latest.log`. |
+| **Manual installation required** or **Installation blocked** | Read **Technical details**. Check the publisher's supported game version, DLC, dependencies and package instructions. Use a complete, supported package or follow the publisher's installation instructions. |
+| **Not checked** or verification deferred | Review the pending operation or use **View Recovery**. After the pending transaction is resolved, run **Verify Packages** again. |
+| **Package Incomplete** or **Package Modified** | Open the mod from the verification result and use **Repair Package** if available. For a manual package without verified ownership, follow the publisher's restore instructions. |
+| A mod still appears after you queued removal | Check **View Pending Changes** and use **Restart Game** to apply the queue. If recovery opens, resolve the retained plan before queuing further changes. |
+| A repository or release asset cannot be found | Use the publisher's public repository URL and select the correct DLL or archive. Check the tag prefix, release channel and asset under **Manage Mod**. |
+| GitHub quota is low or zero | Check the reset time in **GitHub → Account**. Wait for the quota reset, use cached results, or sign in to use your account's quota. |
+| The game stops before the main menu | Close the game. Check `MelonLoader/Latest.log` and use [Offline Recovery](RECOVERY.md) if the issue followed a Mod Manager update. |
 
-## Build and license
+## Get help
 
-Use PowerShell with a local The Long Dark installation containing MelonLoader and its generated IL2CPP assemblies. Run `Build.ps1` with a .NET SDK installed. For a custom installation supply `-GameDir`, `-RuntimeDir` or `-Compiler`. Output is written to `dist/TldModManager.dll`.
+Open a [GitHub issue](https://github.com/gizlikodlar/TLDModManager/issues). Include your game, MelonLoader and Mod Manager versions, the affected mod and release, and the steps that led to the issue. Useful excerpts are in `MelonLoader/Latest.log` and `UserData/TldModManager/Operations.log`. Remove tokens, device codes, email addresses and personal file paths before sharing logs or screenshots.
 
-TLD Mod Manager is free for personal use under the [project license](LICENSE). The icons are covered by the [Lucide license](assets/lucide/LICENSE). This is an unofficial community project.
-
-Report problems through [GitHub Issues](https://github.com/gizlikodlar/TLDModManager/issues). Include the game, MelonLoader and mod versions, reproduction steps, and relevant log excerpts.
-
-[Latest Release](https://github.com/gizlikodlar/TLDModManager/releases/latest) · [Changelog](CHANGELOG.md)
+See [TESTING.md](TESTING.md) for the verification scope and [LICENSE](LICENSE) for the project's personal-use terms. Icons use the [Lucide license](assets/lucide/LICENSE). TLD Mod Manager is an unofficial community project.

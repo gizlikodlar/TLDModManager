@@ -17,9 +17,27 @@ namespace TldModManager
         internal readonly ModState State; internal readonly string Path;
         // Boxed so a scan and an in-flight refresh can exchange the stamp atomically.
         internal object FileStamp;
+        private readonly bool contentOnly;
+        internal bool ContentOnly
+        {
+            get => contentOnly || Content != null || DllPackage.IsComponentPath(File);
+            init => contentOnly = value;
+        }
+        internal DllPackage.ContentMetadata Content { get; init; }
+        internal bool ManagedFlatPackage;
+        internal bool ManagedSplitRelease;
+        internal bool ManagedPlugin;
+        internal DllPackage.InstalledPackageIntegrity PackageIntegrity;
+        internal string[] EmbeddedComponents;
+        internal readonly List<(string Path, string Hash)> GeneratedComponents = new();
+        internal bool HasGeneratedComponents => GeneratedComponents.Count != 0;
+        internal bool ComponentActivationMismatch;
+        internal bool HasUnverifiedGeneratedComponents;
         internal Guid? LoadedModule;
+        internal bool RegisteredAtScan { get; init; }
         internal Inventory.DependencyMetadata Dependencies;
         internal Inventory.RepositoryIdentity RepositoryIdentity;
+        internal ReleaseChecks.SourceOptions? PreparedSource { get; init; }
 
         internal ModRow(string name, string version, string file, ModState state, string path)
         {
@@ -58,7 +76,7 @@ namespace TldModManager
                 Optional = optional;
             }
         }
-        private readonly record struct DiskInspection(DiskIdentity[] Identities, DependencyMetadata Dependencies);
+        private readonly record struct DiskInspection(DiskIdentity[] Identities, DependencyMetadata Dependencies, string[] Components);
         private static readonly Dictionary<string, (DllPackage.FileStamp Stamp, DiskInspection Inspection)> DiskMetadata =
             new(StringComparer.OrdinalIgnoreCase);
 
@@ -80,7 +98,7 @@ namespace TldModManager
                 if (!string.IsNullOrEmpty(path))
                     path = Path.GetFullPath(path, MelonEnvironment.GameRootDirectory);
                 rows.Add(new ModRow(melon.Info.Name, melon.Info.Version, Path.GetFileName(path), ModState.Enabled, path)
-                    { LoadedModule = melon.MelonAssembly.Assembly?.ManifestModule.ModuleVersionId });
+                    { LoadedModule = melon.MelonAssembly.Assembly?.ManifestModule.ModuleVersionId, RegisteredAtScan = true });
             }
             return rows;
         }
@@ -101,12 +119,14 @@ namespace TldModManager
                     {
                         var inspection = ReadMetadata(row.Path, stamp);
                         row.Dependencies = inspection.Dependencies;
+                        row.EmbeddedComponents = inspection.Components;
                         var disk = inspection.Identities;
                         var replacement = Array.Find(disk, candidate => candidate.Name == row.Name);
                         row.RepositoryIdentity = replacement.Publisher;
                         if (replacement.Name != null && (replacement.Version != row.Version || replacement.Module != row.LoadedModule))
                         {
                             rows[i] = DiskRow(row.Path, ModState.Enabled, stamp, replacement, inspection.Dependencies);
+                            rows[i].EmbeddedComponents = inspection.Components;
                         }
                         else if (replacement.Name == null && disk.Length > 0 &&
                             disk[0].Module != row.LoadedModule)
@@ -147,8 +167,154 @@ namespace TldModManager
             var disabled = Path.Combine(MelonEnvironment.UserDataDirectory, "TldModManager", "Disabled");
             ReadFolder(Path.Combine(disabled, "Mods"), true, loaded, rows, token);
             ReadFolder(Path.Combine(disabled, "Plugins"), true, loaded, rows, token);
+            var owners = IndexComponentOwners(rows, token);
+            string disabledMods = Path.Combine(disabled, "Mods");
+            ReadStandaloneComponents(MelonEnvironment.ModsDirectory, false, rows, token, owners, disabledMods);
+            ReadStandaloneComponents(disabledMods, true, rows, token, owners, MelonEnvironment.ModsDirectory);
             rows.Sort((left, right) => StringComparer.OrdinalIgnoreCase.Compare(left.Name, right.Name));
             return rows;
+        }
+
+        private static void ReadStandaloneComponents(string folder, bool disabled, List<ModRow> rows, CancellationToken token,
+            Dictionary<string, List<(ModRow Row, string Digest)>> owners, string otherFolder)
+        {
+            if (!Directory.Exists(folder) || (File.GetAttributes(folder) & FileAttributes.ReparsePoint) != 0) return;
+            foreach (string path in Directory.EnumerateFiles(folder, "*.modcomponent"))
+            {
+                token.ThrowIfCancellationRequested();
+                string name = Path.GetFileNameWithoutExtension(path);
+                try
+                {
+                    owners.TryGetValue(Path.GetFileName(path), out var candidates);
+                    if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0 ||
+                        !DllPackage.IsModComponentContainer(path))
+                    {
+                        FlagUnverified(candidates);
+                        continue;
+                    }
+                    if (candidates != null)
+                    {
+                        string digest = DllPackage.DiscoveryDigest(path);
+                        var matches = candidates.FindAll(candidate => candidate.Digest == digest ||
+                            (candidate.Digest == null && MatchesEmbeddedComponent(candidate.Row.Path, Path.GetFileName(path), digest, token)));
+                        if (matches.Count == 1 && !File.Exists(Path.Combine(otherFolder, Path.GetFileName(path))))
+                        {
+                            var owner = matches[0].Row;
+                            if (matches[0].Digest == null) owner.GeneratedComponents.Add((path, digest));
+                            owner.ComponentActivationMismatch |= disabled != (owner.State == ModState.Disabled);
+                            continue;
+                        }
+                        FlagUnverified(candidates);
+                    }
+                    var row = new ModRow(name, null, Path.GetFileName(path),
+                        disabled ? ModState.Disabled : ModState.Enabled, path) { ContentOnly = true };
+                    var layout = DllPackage.ReadInstalledFlat(row);
+                    if (layout?.Content is DllPackage.ContentMetadata content)
+                    {
+                        row = new ModRow(content.Name, layout.Version, row.File, row.State, path)
+                        {
+                            ContentOnly = true, Content = content, ManagedFlatPackage = true,
+                            ComponentActivationMismatch = File.Exists(Path.Combine(otherFolder, row.File)),
+                            FileStamp = DllPackage.ReadFileStamp(path)
+                        };
+                    }
+                    rows.Add(row);
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
+                {
+                    owners.TryGetValue(Path.GetFileName(path), out var candidates);
+                    FlagUnverified(candidates);
+                }
+            }
+
+            static void FlagUnverified(List<(ModRow Row, string Digest)> candidates)
+            {
+                if (candidates == null) return;
+                foreach (var candidate in candidates)
+                    if (candidate.Digest == null) candidate.Row.HasUnverifiedGeneratedComponents = true;
+            }
+        }
+
+        private static Dictionary<string, List<(ModRow Row, string Digest)>> IndexComponentOwners(List<ModRow> rows, CancellationToken token)
+        {
+            var owners = new Dictionary<string, List<(ModRow, string)>>(StringComparer.OrdinalIgnoreCase);
+            foreach (var row in rows)
+            {
+                token.ThrowIfCancellationRequested();
+                row.ManagedPlugin = DllPackage.HasManagedPluginOwnership(row);
+                row.ManagedFlatPackage = !row.ContentOnly && DllPackage.HasFlatOwnership(row);
+                if (row.Path == null || row.RepositoryIdentity == null || IsPluginPath(row.Path)) continue;
+                try
+                {
+                    if (row.ManagedFlatPackage)
+                    {
+                        var layout = DllPackage.ReadInstalledFlat(row);
+                        row.ManagedSplitRelease = DllPackage.NeedsSplitContentLoader(layout);
+                        if (layout?.Main != row.File || layout.Files.Find(item => item.Relative == row.File).Hash != DllPackage.DiscoveryDigest(row.Path))
+                            continue;
+                        foreach (var item in layout.Files)
+                            if (item.Relative.EndsWith(".modcomponent", StringComparison.OrdinalIgnoreCase))
+                                Add(item.Relative, item.Hash, row);
+                    }
+                    else if (row.EmbeddedComponents != null)
+                    {
+                        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                        foreach (string resource in row.EmbeddedComponents)
+                        {
+                            names.Add(resource);
+                            int extension = resource.LastIndexOf('.');
+                            for (int separator = resource.IndexOf('.'); separator >= 0 && separator < extension;
+                                separator = resource.IndexOf('.', separator + 1))
+                                names.Add(resource[(separator + 1)..]);
+                        }
+                        foreach (string name in names) Add(name, null, row);
+                    }
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or ArgumentException)
+                {
+                    // Keep component rows visible when the evidence cannot be read.
+                }
+            }
+            return owners;
+
+            void Add(string name, string digest, ModRow row)
+            {
+                if (!owners.TryGetValue(name, out var list)) owners[name] = list = new();
+                list.Add((row, digest));
+            }
+        }
+
+        private static bool IsEmbeddedComponentName(string resource, string file) =>
+            string.Equals(resource, file, StringComparison.OrdinalIgnoreCase) ||
+            resource.EndsWith("." + file, StringComparison.OrdinalIgnoreCase);
+
+        internal static bool MatchesEmbeddedComponent(string path, string name, string digest, CancellationToken token)
+        {
+            try
+            {
+                if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) return false;
+                using var assembly = DllPackage.ReadPackageAssembly(path);
+                foreach (var resource in assembly.MainModule.Resources)
+                    if (resource is EmbeddedResource embedded && IsEmbeddedComponentName(resource.Name, name))
+                    {
+                        using var stream = embedded.GetResourceStream();
+                        using var sha = System.Security.Cryptography.SHA256.Create();
+                        var buffer = new byte[64 * 1024];
+                        int read;
+                        while ((read = stream.Read(buffer, 0, buffer.Length)) != 0)
+                        {
+                            token.ThrowIfCancellationRequested();
+                            sha.TransformBlock(buffer, 0, read, null, 0);
+                        }
+                        sha.TransformFinalBlock(Array.Empty<byte>(), 0, 0);
+                        if (Convert.ToHexString(sha.Hash) == digest) return true;
+                    }
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or BadImageFormatException or ArgumentException)
+            {
+                // No association without a verifiable resource.
+            }
+            return false;
         }
 
         private static void ReadFolder(string folder, bool disabled, HashSet<string> loaded, List<ModRow> rows,
@@ -165,7 +331,11 @@ namespace TldModManager
                     var state = disabled ? ModState.Disabled : ModState.FailedToLoad;
                     var inspection = ReadMetadata(path, stamp);
                     foreach (var identity in inspection.Identities)
-                        rows.Add(DiskRow(path, state, stamp, identity, inspection.Dependencies));
+                    {
+                        var row = DiskRow(path, state, stamp, identity, inspection.Dependencies);
+                        row.EmbeddedComponents = inspection.Components;
+                        rows.Add(row);
+                    }
                 }
                 catch (BadImageFormatException)
                 {
@@ -192,7 +362,7 @@ namespace TldModManager
                     if (DiskMetadata.TryGetValue(path, out var cached) && cached.Stamp == stamp)
                         return cached.Inspection;
 
-            using var assembly = AssemblyDefinition.ReadAssembly(path);
+            using var assembly = DllPackage.ReadPackageAssembly(path);
             var result = new List<DiskIdentity>();
             foreach (var attribute in assembly.CustomAttributes)
             {
@@ -211,7 +381,13 @@ namespace TldModManager
             {
                 // Keep the mod visible even when optional or required dependency attributes are unreadable.
             }
-            var inspection = new DiskInspection(result.ToArray(), dependencies);
+            var components = new List<string>();
+            if (result.Count == 1)
+                foreach (var resource in assembly.MainModule.Resources)
+                    if (resource is EmbeddedResource && resource.Name.EndsWith(".modcomponent", StringComparison.OrdinalIgnoreCase) &&
+                        resource.Name.IndexOfAny(new[] { '/', '\\' }) < 0)
+                        components.Add(resource.Name);
+            var inspection = new DiskInspection(result.ToArray(), dependencies, components.ToArray());
             if (stamp.HasValue)
                 lock (MetadataLock)
                 {

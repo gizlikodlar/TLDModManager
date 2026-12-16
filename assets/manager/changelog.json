@@ -1,27 +1,65 @@
 {
     "Current":  {
-                    "Version":  "v1.3.2",
-                    "Title":  "Release assets and package verification",
+                    "Version":  "v1.4.0",
+                    "Title":  "What’s New in v1.4.0",
                     "Items":  [
                                   {
-                                      "Title":  "Choose a release asset",
-                                      "Body":  "Connect or change an asset for each mod. Shared repository tags can represent independent DLL versions."
+                                      "Title":  "Multi-file Package Support",
+                                      "Body":  "Install and manage supported packages with companion files, including eligible ZIP, 7z and ModComponent releases. Backups and removal cover the managed package."
                                   },
                                   {
-                                      "Title":  "Review verified version differences",
-                                      "Body":  "Package Verification shows the expected and actual DLL versions, including pre-release status. Required checks still apply and approval is specific to the staged package."
+                                      "Title":  "Package Verification \u0026 Repair",
+                                      "Body":  "Verify installed packages from the main menu and review missing or changed files. Repair restores verified files from the installed release and preserves player settings."
                                   },
                                   {
-                                      "Title":  "Improved catalog matching",
-                                      "Body":  "Recognize verified catalog aliases and resolve supported latest-download links to concrete releases. Packages without a MelonGame declaration need independent evidence for the target game."
+                                      "Title":  "GitHub Integration \u0026 Developer Tools",
+                                      "Body":  "Sign in with your own GitHub account. Developer Tools shows your eligible releases, publisher compatibility controls and the next scheduled sync in local time."
                                   },
                                   {
-                                      "Title":  "See active operations",
-                                      "Body":  "The Mods spinner follows active checks, transfers and preparation. It clears while waiting for approval or restart."
+                                      "Title":  "Improved Dependency Management",
+                                      "Body":  "Review missing requirements and the mods affected by removal. Related removals already in the queue can be reviewed and applied together."
+                                  },
+                                  {
+                                      "Title":  "Large Package Support",
+                                      "Body":  "Install supported DLLs up to 512 MiB and archives up to 1 GiB, with up to 2 GiB of expanded contents."
+                                  },
+                                  {
+                                      "Title":  "Improved Stability \u0026 Performance",
+                                      "Body":  "Package checks run in the background. Failed file operations can be reviewed in recovery, and an invalid package operation can be deferred on normal exit."
+                                  },
+                                  {
+                                      "Title":  "UI Improvements",
+                                      "Body":  "Read package verification results and notifications, open Manage Mod from a result and reach recovery directly when a pending transaction blocks restart."
+                                  },
+                                  {
+                                      "Title":  "Holiday Snow Animation",
+                                      "Body":  "Snowfall uses varied flakes and gentle wind. Turn it off under Settings → Effects."
                                   }
                               ]
                 },
     "Previous":  [
+                     {
+                         "Version":  "v1.3.2",
+                         "Title":  "Release assets and package verification",
+                         "Items":  [
+                                       {
+                                           "Title":  "Choose a release asset",
+                                           "Body":  "Connect or change an asset for each mod. Shared repository tags can represent independent DLL versions."
+                                       },
+                                       {
+                                           "Title":  "Review verified version differences",
+                                           "Body":  "Package Verification shows the expected and actual DLL versions, including pre-release status. Required checks still apply and approval is specific to the staged package."
+                                       },
+                                       {
+                                           "Title":  "Improved catalog matching",
+                                           "Body":  "Recognize verified catalog aliases and resolve supported latest-download links to concrete releases. Packages without a MelonGame declaration need independent evidence for the target game."
+                                       },
+                                       {
+                                           "Title":  "See active operations",
+                                           "Body":  "The Mods spinner follows active checks, transfers and preparation. It clears while waiting for approval or restart."
+                                       }
+                                   ]
+                     },
                      {
                          "Version":  "v1.3.1",
                          "Title":  "Package and repository fixes",

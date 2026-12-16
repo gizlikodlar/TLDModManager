@@ -8,10 +8,10 @@ using MelonLoader;
 using UnityEngine;
 
 [assembly: MelonPriority(-100)]
-[assembly: AssemblyVersion("1.3.2.0")]
-[assembly: AssemblyFileVersion("1.3.2.0")]
-[assembly: AssemblyInformationalVersion("1.3.2")]
-[assembly: MelonInfo(typeof(TldModManager.ManagerMod), "TLD Mod Manager", "1.3.2", "gizlikodlar")]
+[assembly: AssemblyVersion("1.4.0.0")]
+[assembly: AssemblyFileVersion("1.4.0.0")]
+[assembly: AssemblyInformationalVersion("1.4.0")]
+[assembly: MelonInfo(typeof(TldModManager.ManagerMod), "TLD Mod Manager", "1.4.0", "gizlikodlar")]
 [assembly: MelonGame("Hinterland", "TheLongDark")]
 
 namespace TldModManager
@@ -25,12 +25,55 @@ namespace TldModManager
         private int releaseResultIndex;
         private bool menuSeen;
         private bool CheckingForUpdates => releaseCheck != null || pendingCheckReason != null;
-        private bool LauncherBusy =>
-            releaseCheck != null || inventoryRefresh != null || dependencyScan != null || journalScan != null ||
-            loadingSources.Count != 0 || (addBusy && !choosingInstallFile) || activeTransfer != null ||
-            (queuedTransfers.Count != 0 && transferDependencyReview == null) || connections != 0 ||
-            checkingReinstall.Count != 0 || importingPackage != null || restartStartFrame.HasValue ||
-            System.Threading.Volatile.Read(ref launcherWork) != 0;
+        private int readingUpdateCatalog;
+        private readonly record struct LauncherActivity(string[] Labels, bool BlocksLauncher = false);
+        private static readonly string[] CatalogActivity = ActivityLabels("Loading catalog");
+        private static readonly string[] DependencyActivity = ActivityLabels("Checking dependencies");
+        private static readonly string[] UpdateActivity = ActivityLabels("Checking for updates");
+        private static readonly string[] DownloadActivity = ActivityLabels("Downloading packages");
+        private static readonly string[] VerificationActivity = ActivityLabels("Verifying packages");
+        private static readonly string[] ManagerUpdateActivity = ActivityLabels("Updating Mod Manager");
+        private static readonly string[] RestartActivity = ActivityLabels("Preparing restart");
+        private static readonly string[] RecoveryActivity = ActivityLabels("Checking package recovery");
+        private static readonly string[] DetailsActivity = ActivityLabels("Loading mod details");
+        private static readonly string[] RepositoryActivity = ActivityLabels("Checking repository");
+        private readonly GUIContent launcherTitle = new("Mods");
+        private const float LauncherCompletionSeconds = 4f;
+        private readonly record struct LauncherCompletion(string Message, double At);
+        private readonly LauncherCompletion[] launcherCompletions = new LauncherCompletion[5];
+        private float launcherCompletionLift;
+
+        private void ReportLauncherCompletion(string message)
+        {
+            if (!visible) return;
+            Array.Copy(launcherCompletions, 0, launcherCompletions, 1, launcherCompletions.Length - 1);
+            launcherCompletions[0] = new(message, Time.unscaledTimeAsDouble);
+        }
+
+        private static string[] ActivityLabels(string label) => new[] { label + ".", label + "..", label + "..." };
+
+        private LauncherActivity CurrentLauncherActivity()
+        {
+            if (inventoryRefresh is { IsCompleted: false }) return new(VerificationActivity, menuEntryPreparing);
+            if (packageRepairTask is { IsCompleted: false }) return new(VerificationActivity);
+            if (releaseCheck != null)
+                return new(Volatile.Read(ref readingUpdateCatalog) != 0 ? CatalogActivity : UpdateActivity, menuEntryPreparing);
+            if (dependencyScan is { IsCompleted: false }) return new(DependencyActivity, menuEntryPreparing);
+            if (preparingTransferRow is ModRow row && activeTransfer is { IsCompleted: false })
+                return new(IsManager(row) ? ManagerUpdateActivity :
+                    transfers.TryGetValue(row, out var transfer) && transfer.Phase == TransferPhase.Downloading && transfer.Received >= 0
+                        ? DownloadActivity : VerificationActivity);
+            if (catalogDownload != null && addBusy && catalogDownload.Percent != DownloadInactive)
+                return new(DownloadActivity);
+            if (restartStartFrame.HasValue || exitPlanPreparation != null) return new(RestartActivity);
+            if (journalScan is { IsCompleted: false }) return new(RecoveryActivity);
+            if (loadingSources.Count != 0) return new(CatalogActivity);
+            if (connections != 0 || checkingReinstall.Count != 0) return new(RepositoryActivity);
+            if (importingPackage != null) return new(VerificationActivity);
+            if ((addBusy && !choosingInstallFile) || Volatile.Read(ref launcherWork) != 0)
+                return new(DetailsActivity);
+            return default;
+        }
 
 
         private int launcherWork;
@@ -42,11 +85,10 @@ namespace TldModManager
         }
         private bool hasVerifiedUpdateSnapshot;
         private bool visible;
+        private int menuTransitionFrame = -1;
+        private int menuReadyFrame = -1;
         private Il2CppSystem.Func<bool> quitGuard;
         private bool quitGuardAttempted;
-        private bool quitBlocked;
-        private string quitError;
-        private Vector2 quitScroll;
         private bool open;
         private float progress;
 
@@ -65,7 +107,7 @@ namespace TldModManager
         private Font regularFont;
         private Font mediumFont;
         private Font semiboldFont;
-        private readonly Dictionary<(int, bool, TextAnchor), GUIStyle> labels = new();
+        private readonly Dictionary<(int, bool, TextAnchor, bool), GUIStyle> labels = new();
         private readonly List<UICamera> suspendedCameras = new();
         private readonly List<UICamera> suspendedKeyboards = new();
         private readonly List<(Rect Bounds, Action Draw)> overlayLayers = new();
@@ -123,70 +165,27 @@ namespace TldModManager
 
         private bool AllowQuit()
         {
-            if (exitPlanPrepared) return true;
-            quitError = null;
-            if (!PreparingOperations)
-            {
-                try
-                {
-                    PrepareExitPlan();
-                    exitPlanPrepared = true;
-                    return true;
-                }
-                catch (Exception error)
-                {
-                    quitError = FriendlyError(error);
-                    LoggerInstance.Error("Could not prepare game exit: " + error);
-                }
-            }
-            quitBlocked = true;
-            LoggerInstance.Msg("Game exit paused for Mod Manager review.");
-            return false;
+            ApplyOnExit();
+            return true;
         }
 
         private bool PreparingOperations =>
-            activeTransfer != null || queuedTransfers.Count != 0 || addBusy || picking || transferDependencyReview != null;
-
-        private void CancelQuit()
-        {
-            quitBlocked = false;
-            quitError = null;
-            restartRequested = false;
-            restartStartFrame = null;
-        }
+            activeTransfer != null || queuedTransfers.Count != 0 || addBusy || picking || transferDependencyReview != null ||
+            packageRepairTask != null || exitPlanPreparation != null;
 
         private void RequestGameExit()
         {
             try { Application.Quit(); }
             catch (Exception error)
             {
-                quitBlocked = true;
-                quitError = "A game or mod shutdown callback failed. Return to the menu and review the MelonLoader log. " +
+                interactionError = "A game or mod shutdown callback failed. Review the MelonLoader log. " +
                     error.GetBaseException().Message;
                 LoggerInstance.Error("Game shutdown callback failed: " + error);
             }
         }
-
-        private void DrawQuitBlocked()
-        {
-            bool ready = !PreparingOperations;
-            var rows = new List<DialogRow>
-            {
-                new(quitError ?? (ready ? "Preparation has finished. You can now continue." :
-                    "A mod operation is still being prepared. Wait for it to finish before quitting."))
-            };
-            DrawDialog(quitError == null ? "Mod operations in progress" : "Game exit blocked",
-                rows, Array.Empty<DialogNotice>(), ref quitScroll,
-                ready ? (restartRequested ? "Restart Game" : "Quit Game") : "", false, CancelQuit,
-                () =>
-                {
-                    quitBlocked = false;
-                    if (restartRequested) restartStartFrame = Time.frameCount + 2;
-                    else RequestGameExit();
-                }, cancelLabel: "Return to game");
-        }
         private static ManagerMod escapeOwner;
         private bool escapeHookAttempted;
+        private bool menuHooksAttempted;
 
         private void EnsureEscapeCapture()
         {
@@ -211,9 +210,62 @@ namespace TldModManager
             __result = false;
             return false;
         }
-        private bool MainMenuAvailable(out bool readyForRefresh)
+
+        private void EnsureMenuTransitionHooks()
         {
-            readyForRefresh = false;
+            if (menuHooksAttempted) return;
+            menuHooksAttempted = true;
+            Patch(typeof(InterfaceManager), nameof(InterfaceManager.CloseOverlaysDueToSceneLoad), nameof(SceneLoadOverlayPrefix));
+            Patch(typeof(Panel_MainMenu), nameof(Panel_MainMenu.FadeOutPanel), nameof(MenuFadeOutPrefix));
+            Patch(typeof(Panel_MainMenu), nameof(Panel_MainMenu.OnSandbox), nameof(MenuFadeOutPrefix));
+            Patch(typeof(Panel_MainMenu), nameof(Panel_MainMenu.OnStory), nameof(MenuFadeOutPrefix));
+            Patch(typeof(Panel_Loading), nameof(Panel_Loading.Enable), nameof(LoadingEnabledPrefix), typeof(bool));
+
+            void Patch(Type owner, string method, string prefix, params Type[] parameters)
+            {
+                try
+                {
+                    var target = HarmonyLib.AccessTools.Method(owner, method, parameters);
+                    HarmonyInstance.Patch(target, prefix: new HarmonyLib.HarmonyMethod(typeof(ManagerMod), prefix));
+                }
+                catch (Exception error) { LoggerInstance.Warning($"Menu transition hook {method} unavailable: {error.Message}"); }
+            }
+        }
+
+        private static ManagerMod menuTransitionOwner;
+        private static void SceneLoadOverlayPrefix() => menuTransitionOwner?.HandleMenuTransition(sceneLoad: true);
+        private static void MenuFadeOutPrefix() => menuTransitionOwner?.HandleMenuTransition(sceneLoad: false);
+        private static void LoadingEnabledPrefix(bool __0)
+        {
+            if (__0) menuTransitionOwner?.HandleMenuTransition(sceneLoad: true);
+        }
+
+        private void HandleMenuTransition(bool sceneLoad)
+        {
+            menuTransitionFrame = Time.frameCount;
+            if (sceneLoad) LeaveMainMenu();
+            HideMenuOverlay();
+        }
+
+        private void HideMenuOverlay()
+        {
+            menuReadyFrame = -1;
+            if (!visible) return;
+            Array.Clear(launcherCompletions, 0, launcherCompletions.Length);
+            launcherCompletionLift = 0;
+            visible = false;
+            open = false;
+            progress = 0;
+            hoverExplanation = null;
+            history = null;
+            startupPackageReviewRequested = false;
+            ClosePackageVerification();
+            CloseGlobalPage();
+            UpdatePointerCapture(false);
+        }
+
+        private bool MainMenuAvailable()
+        {
             try
             {
                 if (!GameManager.IsMainMenuActive())
@@ -224,9 +276,13 @@ namespace TldModManager
                 var menu = InterfaceManager.GetPanel<Panel_MainMenu>();
                 var loading = InterfaceManager.GetPanel<Panel_Loading>();
                 var options = InterfaceManager.GetPanel<Panel_OptionsMenu>();
-                readyForRefresh = menu && loading && options && InterfaceManager.IsMainMenuEnabled() &&
-                    !loading.IsEnabled() && !MoviePlayer.IsPlaying() && !menu.IsSubMenuEnabled() && !options.IsEnabled();
-                return readyForRefresh && Panel_MainMenu.m_HasMainMenuFadedIn && menu.HasFadedIn();
+                if (menuTransitionFrame == Time.frameCount || !menu || !loading || !options ||
+                    !InterfaceManager.IsMainMenuEnabled() || InterfaceManager.IsPanelLoadingEnabledOrLoading() ||
+                    loading.HasPendingSceneLoads || MoviePlayer.IsPlaying() ||
+                    menu.IsSubMenuEnabled() || options.IsEnabled() || IsOutsideHomePanel(menu)) return false;
+                var fade = menu.m_Sprite_FadeOverlay;
+                return Panel_MainMenu.m_HasMainMenuFadedIn && menu.HasFadedIn() && CameraFade.IsFadedIn &&
+                    (!fade || !fade.isActiveAndEnabled || fade.alpha <= 0) && !menu.ShouldDisableMainMenuButtons();
             }
             catch (Exception error)
             {
@@ -239,48 +295,60 @@ namespace TldModManager
             }
         }
 
+        private static bool IsOutsideHomePanel(Panel_MainMenu menu) =>
+            (menu.m_SelectFeatWindow && menu.m_SelectFeatWindow.activeInHierarchy) ||
+            InterfaceManager.IsPanelEnabled<Panel_Sandbox>() ||
+            InterfaceManager.IsPanelEnabled<Panel_ChooseSandbox>() ||
+            InterfaceManager.IsPanelEnabled<Panel_SelectExperience>() ||
+            InterfaceManager.IsPanelEnabled<Panel_SelectSurvivor>() ||
+            InterfaceManager.IsPanelEnabled<Panel_SelectRegion_Map>() ||
+            InterfaceManager.IsPanelEnabled<Panel_SelectWorldMap>() ||
+            InterfaceManager.IsPanelEnabled<Panel_Challenges>() ||
+            InterfaceManager.IsPanelEnabled<Panel_ChooseChallenge>() ||
+            InterfaceManager.IsPanelEnabled<Panel_SelectChallengeType>() ||
+            InterfaceManager.IsPanelEnabled<Panel_SaveStory>() ||
+            InterfaceManager.IsPanelEnabled<Panel_Confirmation>() ||
+            InterfaceManager.IsPanelEnabled<Panel_PauseMenu>();
+
         public override void OnUpdate()
         {
-            bool wasVisible = visible;
-            bool canDraw = MainMenuAvailable(out bool readyForRefresh);
-            visible = !overlayFailed && canDraw;
-            if (!visible && wasVisible)
+            bool canDraw = MainMenuAvailable();
+            if (overlayFailed || !canDraw) HideMenuOverlay();
+            else
             {
-                CancelPreparedTransfer();
-                // These dialogs belong to the closing overlay. Keep the notification and recovery state.
-                ClearInstallError();
-                repositoryReview = null;
-                failedDetails = null;
-                interactionError = null;
-                recoveryPlan = null;
-                disconnectReview = null;
-                ClearUpdateReview();
-                activationProposal = null;
-                open = false;
-                progress = 0;
-                history = null;
-                CloseGlobalPage();
-                if (addPage != AddPage.Closed) ShowAdd(AddPage.Closed);
-                UpdatePointerCapture(false);
+                if (menuReadyFrame < 0) menuReadyFrame = Time.frameCount;
+                visible = Time.frameCount > menuReadyFrame;
             }
-            UpdateAutomaticRefresh(readyForRefresh);
+            CompleteExitPlanPreparation();
+            if (exitPlanPreparation != null) return;
             CompleteOperations();
+            CompletePackageRepair();
             if (restartStartFrame is int frame && Time.frameCount >= frame)
             {
                 restartStartFrame = null;
-                RequestGameExit();
+                PrepareRestart();
             }
-            if (readyForRefresh) CompleteReleaseCheck();
             if (!visible) return;
+            UpdateAutomaticRefresh();
+            CompleteReleaseCheck();
             RegisterQuitGuard();
             EnsureEscapeCapture();
             CheckInterruptedTransactions();
             UpdateNotifications();
+            ShowReadyPackageVerification();
+            if (exitPlanDirty && inventoryRefresh == null && !PreparingOperations && !exitPlanHandled)
+                StartExitPlanPreparation();
+            launcherCompletionLift = Mathf.MoveTowards(launcherCompletionLift,
+                CurrentLauncherActivity().Labels != null ? 1 : 0, Time.unscaledDeltaTime * 7);
+            if (menuEntryPreparing && (Time.realtimeSinceStartupAsDouble >= menuEntryLauncherDeadline ||
+                inventoryRefresh == null && releaseCheck == null && pendingMenuEntry == null &&
+                dependencyScan is not { IsCompleted: false }))
+                menuEntryPreparing = false;
 
             progress = Mathf.MoveTowards(progress, open ? 1 : 0, Time.unscaledDeltaTime / .23f);
             var mouse = Input.mousePosition;
             var pointer = new Vector2(mouse.x, Screen.height - mouse.y);
-            bool overlayOwnsPointer = visible && (quitBlocked || open || LauncherRect.Contains(pointer) ||
+            bool overlayOwnsPointer = visible && (open || LauncherRect.Contains(pointer) ||
                 (progress > 0 && RevealedPanel().Contains(pointer)) ||
                 (history != null && HistoryRect().Contains(pointer / Scale)));
             UpdatePointerCapture(overlayOwnsPointer);
@@ -311,12 +379,13 @@ namespace TldModManager
             var interval = automaticInterval;
             releaseCancellation = CancellationTokenSource.CreateLinkedTokenSource(shutdown.Token);
             var token = releaseCancellation.Token;
+            void CatalogLoading(bool loading) => Volatile.Write(ref readingUpdateCatalog, loading ? 1 : 0);
             releaseCheck = Task.Run<Task<ReleaseChecks.Report>>(() => targets != null
-                ? ReleaseChecks.ReadChangedAsync(snapshot, allowAutomatic, includeDisabled, interval, token)
+                ? ReleaseChecks.ReadChangedAsync(snapshot, allowAutomatic, includeDisabled, interval, token, CatalogLoading)
                 : automatic
-                ? ReleaseChecks.ReadAutomaticAsync(snapshot, includeDisabled, token, extended)
-                : ReleaseChecks.ReadAsync(snapshot, token, extended), token).Unwrap();
-            LoggerInstance.Msg($"Started GitHub release metadata check ({reason}).");
+                ? ReleaseChecks.ReadAutomaticAsync(snapshot, includeDisabled, token, extended, CatalogLoading)
+                : ReleaseChecks.ReadAsync(snapshot, token, extended, CatalogLoading), token).Unwrap();
+            LoggerInstance.Msg($"Started unified catalog version check ({reason}).");
         }
 
         private void CompleteReleaseCheck()
@@ -331,12 +400,14 @@ namespace TldModManager
                     LoggerInstance.Msg($"GitHub Releases: {stats.Requests} HTTP requests in {stats.HttpTime.TotalMilliseconds:F0} ms, " +
                         $"{stats.CacheHits} cache hits, {stats.CooldownSkips} cooldown skips.");
                     if (!activeCheckIsTargeted || report.CatalogHttp.CacheHit) LogCatalogStatistics(report.CatalogHttp);
-                    if (report.CatalogHttp.Extended &&
+                    if ((report.CatalogHttp.Extended || report.CatalogHttp.Unified &&
+                        !sourceResults.ContainsKey(ExtendedCommunityUrl)) &&
                         !ReferenceEquals(compatibilityEntries, report.Catalog) &&
                         report.Catalog.Exists(entry => entry.CatalogError == null))
                     {
                         compatibilityEntries = report.Catalog;
-                        dependencyGraph = null;
+                        InvalidateExitPlan();
+                        InvalidateDependencyDetails();
                     }
                 }
                 long start = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -354,6 +425,7 @@ namespace TldModManager
                         break;
                 }
                 if (releaseResultIndex < report.Releases.Length) return;
+                if (!report.CatalogHttp.Stale) ReportLauncherCompletion("Update check completed.");
             }
             else if (releaseCheck.IsFaulted)
                 LoggerInstance.Warning(releaseCheck.Exception.GetBaseException().Message);
@@ -368,6 +440,14 @@ namespace TldModManager
 
         private void LogCatalogStatistics(ReleaseChecks.CatalogStatistics stats)
         {
+            if (stats.Unified)
+            {
+                PublishNotification("catalog:unified", "Unified Catalog",
+                    stats.Stale ? "Unified Catalog is unavailable. New update offers will wait for a current snapshot." : null,
+                    NotificationLevel.Warning);
+                LoggerInstance.Msg($"Unified Catalog: {stats.ExtendedRequests} direct JSON requests, cache hit {stats.CacheHit}, stale {stats.Stale}.");
+                return;
+            }
             PublishNotification(stats.Extended ? "catalog:extended" : "catalog:community",
                 stats.Extended ? "Community Catalog" : "Community Catalog",
                 stats.Stale ? "Catalog refresh could not obtain current data. The last available snapshot is used when possible." : null,
@@ -382,17 +462,58 @@ namespace TldModManager
                 $"cache hit {stats.CacheHit}, shared refresh {stats.Shared}, stale {stats.Stale}.");
         }
 
+        private const int BusyRingFrames = 96;
+        private Texture2D[] busyRing;
+
         private void DrawSpinner(Rect rect)
         {
-            var matrix = GUI.matrix;
-            try
+            if (Event.current.type != EventType.Repaint) return;
+            busyRing ??= CreateBusyRing();
+            // Select a pre-rendered orientation. IMGUI positions and clips the same local rect in every frame.
+            float phase = Mathf.Repeat(Time.unscaledTime * .75f, 1f);
+            int frame = Mathf.Min(BusyRingFrames - 1, Mathf.FloorToInt(phase * BusyRingFrames));
+            Icon(busyRing[frame], rect, Muted);
+        }
+
+        private static Texture2D[] CreateBusyRing()
+        {
+            const float radius = 24, halfStroke = 4, arc = 4.45f;
+            const float turn = 2 * MathF.PI;
+            const int size = 64;
+            var frames = new Texture2D[BusyRingFrames];
+            var pixels = new Color32[size * size];
+            for (int frame = 0; frame < BusyRingFrames; frame++)
             {
-                var pivot = new Vector3(rect.center.x, rect.center.y, 0);
-                GUI.matrix = matrix * Matrix4x4.Translate(pivot) *
-                    Matrix4x4.Rotate(Quaternion.Euler(0, 0, Time.unscaledTime * 320 % 360)) * Matrix4x4.Translate(-pivot);
-                Icon(refreshIcon, rect, Muted);
+                float rotation = frame * (turn / BusyRingFrames);
+                var start = radius * new Vector2(MathF.Cos(-rotation), MathF.Sin(-rotation));
+                var end = radius * new Vector2(MathF.Cos(arc - rotation), MathF.Sin(arc - rotation));
+                for (int y = 0; y < size; y++)
+                for (int x = 0; x < size; x++)
+                {
+                    float px = x + .5f - size / 2f, py = y + .5f - size / 2f;
+                    float angle = (MathF.Atan2(py, px) + rotation + turn) % turn;
+                    bool onArc = angle <= arc;
+                    float startX = px - start.x, startY = py - start.y;
+                    float endX = px - end.x, endY = py - end.y;
+                    float fromStart = startX * startX + startY * startY;
+                    float fromEnd = endX * endX + endY * endY;
+                    float distance = onArc ? MathF.Abs(MathF.Sqrt(px * px + py * py) - radius) :
+                        MathF.Sqrt(MathF.Min(fromStart, fromEnd));
+                    float opacity = .32f + .68f * (onArc ? angle / arc : fromStart < fromEnd ? 0 : 1);
+                    pixels[y * size + x] = new Color32(255, 255, 255,
+                        (byte)MathF.Round(255 * opacity * Math.Clamp(halfStroke + .5f - distance, 0, 1)));
+                }
+                var texture = new Texture2D(size, size, TextureFormat.RGBA32, false)
+                {
+                    hideFlags = HideFlags.DontUnloadUnusedAsset,
+                    filterMode = FilterMode.Bilinear,
+                    wrapMode = TextureWrapMode.Clamp
+                };
+                texture.SetPixels32(pixels);
+                texture.Apply(false, true);
+                frames[frame] = texture;
             }
-            finally { GUI.matrix = matrix; }
+            return frames;
         }
 
         private void UpdatePointerCapture(bool capture)
@@ -444,7 +565,7 @@ namespace TldModManager
             open = value;
             installedSearch = "";
             installedFilterChanged = true;
-            if (!value) { disconnectReview = null; ClearUpdateReview(); activationProposal = null; history = null; CloseGlobalPage(); if (addPage != AddPage.Closed) ShowAdd(AddPage.Closed); return; }
+            if (!value) { disconnectReview = null; ClearUpdateReview(); activationProposal = null; history = null; ClosePackageVerification(); CloseGlobalPage(); if (addPage != AddPage.Closed) ShowAdd(AddPage.Closed); return; }
             history = null;
             scroll = Vector2.zero;
             LoggerInstance.Msg($"Opened overlay with {rows.Count - newInstalls.Count} installed entries.");
@@ -457,13 +578,17 @@ namespace TldModManager
             ApplyOnExit();
             SaveNotifications();
             if (ReferenceEquals(escapeOwner, this)) escapeOwner = null;
+            if (ReferenceEquals(menuTransitionOwner, this)) menuTransitionOwner = null;
             shutdown.Cancel();
             releaseCancellation?.Dispose();
             shutdown.Dispose();
             UpdatePointerCapture(false);
+            if (holidaySnowTexture) UnityEngine.Object.Destroy(holidaySnowTexture);
             if (stackIcon) UnityEngine.Object.Destroy(stackIcon);
             if (downloadIcon) UnityEngine.Object.Destroy(downloadIcon);
             if (refreshIcon) UnityEngine.Object.Destroy(refreshIcon);
+            if (busyRing != null)
+                foreach (var frame in busyRing) UnityEngine.Object.Destroy(frame);
             if (lockIcon) UnityEngine.Object.Destroy(lockIcon);
             if (regularFont) UnityEngine.Object.Destroy(regularFont);
             if (mediumFont) UnityEngine.Object.Destroy(mediumFont);
@@ -493,8 +618,18 @@ namespace TldModManager
         public override void OnGUI()
         {
             if (!visible || Scale <= 0) return;
+            if (!MainMenuAvailable())
+            {
+                HideMenuOverlay();
+                return;
+            }
             try
             {
+                if (exitPlanPreparation != null)
+                {
+                    DrawLayer(true, DrawOverlay);
+                    return;
+                }
                 var input = Event.current;
                 if (open && input.type == EventType.KeyDown && input.keyCode == KeyCode.Escape)
                 {
@@ -515,10 +650,11 @@ namespace TldModManager
 
         private void CloseTopOverlay()
         {
-            if (quitBlocked) CancelQuit();
-            else if (interactionError != null) interactionError = null;
+            if (interactionError != null) interactionError = null;
             else if (transferDependencyReview != null) CancelPreparedTransfer();
+            else if (packageRepairReview != null) packageRepairReview = null;
             else if (recoveryPlan != null) recoveryPlan = null;
+            else if (packageVerificationOpen) ClosePackageVerification();
             else if (globalPage != GlobalPage.Closed) CloseGlobalPage();
             else if (installErrorMessage != null) ClearInstallError();
             else if (failedDetails != null) failedDetails = null;
@@ -527,8 +663,10 @@ namespace TldModManager
             else if (updateReview.Count > 0 || transferReview != null) ClearUpdateReview();
             else if (deleteBackupReview != null) deleteBackupReview = null;
             else if (activationProposal != null) activationProposal = null;
+            else if (variantCatalogEntry.HasValue) CloseArchiveVariants();
             else if (catalogInstallChoices != null) CloseCatalogChoices();
             else if (browseMenu >= 0) browseMenu = -1;
+            else if (addPage == AddPage.Uninstall) BackFromUninstall();
             else if (addPage == AddPage.Review) ShowAdd(reviewReturn);
             else if (addPage is AddPage.Catalog or AddPage.GitHub or AddPage.Removed) ShowAdd(AddPage.Menu);
             else if (addPage != AddPage.Closed) ShowAdd(AddPage.Closed);
@@ -558,51 +696,79 @@ namespace TldModManager
                 var launcher = Logical(LauncherRect);
                 if (!ModalOpen && Event.current.type == EventType.MouseDown && DismissOutsideClick(Event.current.mousePosition))
                     Event.current.Use();
-                bool hover = !ModalOpen && launcher.Contains(Event.current.mousePosition);
+                var activity = CurrentLauncherActivity();
+                bool checking = activity.Labels != null;
+                bool hover = !activity.BlocksLauncher && !ModalOpen && launcher.Contains(Event.current.mousePosition);
                 float z = LauncherScale;
                 Rounded(launcher, open || hover ? ChipColor : Surface, radius: 19 * z);
                 var (updates, pending, failures) = LauncherNotifications();
-                bool checking = LauncherBusy;
+                if (activity.BlocksLauncher) updates = pending = failures = 0;
                 float iconWidth = 22 * z, titleGap = 16 * z, badgeGap = 10 * z;
-                float titleWidth = LabelStyle(29, true, TextAnchor.MiddleLeft).CalcSize(new GUIContent("Mods")).x;
+                float titleWidth = LabelStyle(29, true, TextAnchor.MiddleLeft).CalcSize(launcherTitle).x;
                 float center = launcher.center.y;
-                float statusWidth = checking ? 20 * z :
-                    LauncherBadgeWidth(updates, z) + LauncherBadgeWidth(pending, z) + LauncherBadgeWidth(failures, z);
+                float statusWidth = LauncherBadgeWidth(updates, z) + LauncherBadgeWidth(pending, z) +
+                    LauncherBadgeWidth(failures, z);
                 float contentWidth = iconWidth + titleGap + titleWidth + (statusWidth > 0 ? badgeGap + statusWidth : 0);
                 float x = launcher.center.x - contentWidth / 2;
-                Icon(stackIcon, new Rect(x, center - iconWidth / 2, iconWidth, iconWidth), Muted);
+                var menuIcon = new Rect(x, center - iconWidth / 2, iconWidth, iconWidth);
+                if (checking) DrawSpinner(menuIcon);
+                else Icon(stackIcon, menuIcon, Muted);
+
                 float titleX = x + iconWidth + titleGap;
-                DrawLauncherLabel(titleX, center + 17, titleWidth, "Mods", 29, Ink, true);
-                float badgeX = titleX + titleWidth + badgeGap;
-                if (checking)
-                    DrawSpinner(new Rect(badgeX, launcher.center.y - 10 * z, 20 * z, 20 * z));
-                else
+                DrawLauncherLabel(titleX, center + 17, titleWidth, "Mods", 29, activity.BlocksLauncher ? Muted : Ink, true);
+                if (checking || Event.current.type == EventType.Repaint)
                 {
-                    if (updates > 0)
+                    float statusLeft = Mathf.Max(12, launcher.x - 400);
+                    var status = new Rect(statusLeft, launcher.y, Mathf.Max(0, launcher.x - statusLeft - 14), launcher.height);
+                    if (checking)
                     {
-                        DrawLauncherBadge(badgeX, launcher.center.y, z, downloadIcon, updates, UpdateBlue, "Updates available");
-                        badgeX += LauncherBadgeWidth(updates, z);
+                        int dots = (int)(Time.unscaledTimeAsDouble * 3) % activity.Labels.Length;
+                        Text(status, activity.Labels[dots], 19, Ink, alignment: TextAnchor.LowerRight);
                     }
-                    if (pending > 0)
+                    if (Event.current.type == EventType.Repaint)
                     {
-                        DrawLauncherBadge(badgeX, launcher.center.y, z, refreshIcon, pending, Pending, "Changes pending restart");
-                        badgeX += LauncherBadgeWidth(pending, z);
-                    }
-                    if (failures > 0)
-                    {
-                        DrawLauncherBadge(badgeX, launcher.center.y, z, errorIcon, failures, ErrorColor, "Failed operations");
+                        double now = Time.unscaledTimeAsDouble;
+                        float lift = checking ? 1 : launcherCompletionLift;
+                        float completionOffset = 26 * lift;
+                        for (int i = 0; i < launcherCompletions.Length; i++)
+                        {
+                            var row = launcherCompletions[i];
+                            float elapsed = (float)(now - row.At);
+                            if (row.Message == null || elapsed >= LauncherCompletionSeconds) break;
+                            var completion = SuccessColor;
+                            completion.a *= 1 - Mathf.SmoothStep(0, 1, elapsed / LauncherCompletionSeconds);
+                            var completionArea = status;
+                            completionArea.y -= completionOffset + 26 * i;
+                            Text(completionArea, row.Message, 18, completion, alignment: TextAnchor.LowerRight);
+                        }
                     }
                 }
+                float badgeX = titleX + titleWidth + badgeGap;
+                if (updates > 0)
+                {
+                    DrawLauncherBadge(badgeX, center, z, downloadIcon, updates, UpdateBlue, "Updates available");
+                    badgeX += LauncherBadgeWidth(updates, z);
+                }
+                if (pending > 0)
+                {
+                    DrawLauncherBadge(badgeX, center, z, refreshIcon, pending, Pending, "Changes pending restart");
+                    badgeX += LauncherBadgeWidth(pending, z);
+                }
+                if (failures > 0)
+                    DrawLauncherBadge(badgeX, center, z, errorIcon, failures, ErrorColor, "Failed operations");
                 // A background verification may finish after the overlay closes.
                 // Opening the panel exposes its review without approving or dismissing it.
-                if ((!ModalOpen || (!open && progress == 0 && !quitBlocked)) && Click(launcher, "Open installed mods"))
+                if (!activity.BlocksLauncher && (!ModalOpen || (!open && progress == 0)) &&
+                    Click(launcher, "Open installed mods"))
                 {
                     DismissNotificationToast();
                     SetOpen(!open);
+                    startupPackageReviewRequested = open;
+                    if (open) ShowReadyPackageVerification();
                 }
-                DrawNotificationToast();
+                if (!activity.BlocksLauncher) DrawNotificationToast();
 
-                if (progress > 0 || quitBlocked)
+                if (progress > 0)
                 {
                     RefreshInstalledView();
                     float contentHeight = installedView.Count * RowPitch;
@@ -686,17 +852,20 @@ namespace TldModManager
             if (repositoryReview.HasValue) layers.Add((default, DrawRepositoryReview));
             if (failedDetails != null) layers.Add((default, DrawFailedDetails));
             if (catalogInstallChoices != null) layers.Add((default, DrawCatalogChoices));
+            if (variantCatalogEntry.HasValue) layers.Add((default, DrawArchiveVariants));
             if (installErrorMessage != null)
                 layers.Add((default, () => DrawErrorDialog("Installation blocked", installErrorName, installErrorMessage,
                     ref errorDialogScroll, ClearInstallError, installErrorEntry, selectedAsset: installErrorAsset, cause: installErrorCause)));
             if (globalPage != GlobalPage.Closed) layers.Add((default, DrawGlobalPage));
+            if (packageVerificationOpen)
+                layers.Add((default, drawPackageVerification ??= DrawPackageVerification));
             if (recoveryPlan != null) layers.Add((default, DrawRecoveryNotice));
             if (transferDependencyReview != null) layers.Add((default, DrawTransferDependencyReview));
+            if (packageRepairReview != null) layers.Add((default, DrawPackageRepairReview));
             if (interactionError != null)
                 layers.Add((default, () => DrawDialog("Operation could not be completed",
                     new List<DialogRow> { new(interactionError) }, Array.Empty<DialogNotice>(),
                     ref interactionErrorScroll, "Close", false, null, () => interactionError = null)));
-            if (quitBlocked) layers.Add((default, DrawQuitBlocked));
 
             DrawLayer(layers.Count > 0, () =>
             {
@@ -724,9 +893,15 @@ namespace TldModManager
             layers.Clear();
         }
 
-        private static void DrawLayer(bool blocked, System.Action draw)
+        private void DrawLayer(bool blocked, System.Action draw)
         {
-            if (!blocked) { draw(); return; }
+            if (!blocked)
+            {
+                holidaySnowForeground = true;
+                try { draw(); }
+                finally { holidaySnowForeground = false; }
+                return;
+            }
             var evt = Event.current;
             EventType type = evt.type;
             Vector2 mouse = evt.mousePosition;
@@ -795,13 +970,15 @@ namespace TldModManager
             internal readonly string Source;
             internal readonly bool Installed;
             internal readonly bool Latest;
+            internal readonly DllPackage.Asset? LocalBackup;
 
-            internal VersionItem(string version, string source, bool installed, bool latest)
+            internal VersionItem(string version, string source, bool installed, bool latest, DllPackage.Asset? localBackup = null)
             {
                 Version = version;
                 Source = source;
                 Installed = installed;
                 Latest = latest;
+                LocalBackup = localBackup;
             }
         }
 
@@ -856,15 +1033,58 @@ namespace TldModManager
         private ModRow measuredHistory;
         private float measuredDetailsHeight;
 
-        private (string, Color) ReleaseTone(ReleaseStatus status) => status switch
+        private (string, Color) InstalledVersionStatus(ModRow row)
         {
-            ReleaseStatus.Current => ("Up to date", SuccessColor),
-            ReleaseStatus.Available => ("Update Available", UpdateBlue),
-            _ => ("Not checked", Muted)
-        };
+            if (sourceErrors.TryGetValue(row, out string reason))
+                return reason switch
+                {
+                    ReleaseChecks.ChecksOff => ("Checks off", Muted),
+                    ReleaseChecks.DisabledCheck => ("Disabled mod not checked", Muted),
+                    ReleaseChecks.CheckDeferred => ("Check deferred", Muted),
+                    ReleaseChecks.DiscoveryVersionUnavailable or ReleaseChecks.InstalledVersionUnsupported =>
+                        ("Version unknown", Muted),
+                    _ when reason.StartsWith(ReleaseChecks.QuotaDeferredPrefix, StringComparison.Ordinal) =>
+                        ("GitHub rate limit", Muted),
+                    _ => ("Unable to verify", ReleaseChecks.IsDiscoveryStatus(reason) ? Muted : ErrorColor)
+                };
+
+            if (ModVersion.Parse(row.Version) is not ModVersion installed) return ("Version unknown", Muted);
+            releases.TryGetValue(row, out var release);
+            if (sources.TryGetValue(row, out var source))
+            {
+                if (source.InstalledPrereleaseOnly) return ("Prerelease installed", Muted);
+                if (source.CatalogVersion != null)
+                {
+                    var catalog = ModVersion.Parse(source.CatalogVersion);
+                    if (catalog == null) return ("Version unknown", Muted);
+                    if (release?.Status == ReleaseStatus.Available && catalog > installed)
+                        return ("Update available", UpdateBlue);
+                    if (source.GitHubConfirmsCurrent) return ("Up to date", SuccessColor);
+                    return release?.Status == ReleaseStatus.Current && catalog == installed
+                        ? ("Up to date", SuccessColor) : ("Unable to verify", Muted);
+                }
+                if (source.Assets is { Count: > 0 })
+                {
+                    if (release?.Status == ReleaseStatus.Available) return ("Update available", UpdateBlue);
+                    if (release?.Status == ReleaseStatus.Current &&
+                        source.Assets.Exists(asset => ModVersion.Parse(asset.Version) == installed))
+                        return ("Up to date", SuccessColor);
+                }
+                return ("Unable to verify", Muted);
+            }
+            if (checkedWithoutSource.Contains(row)) return ("Unable to verify", Muted);
+            if (!automaticUpdateChecks) return ("Checks off", Muted);
+            if (!includeDisabledMods && row.State == ModState.Disabled) return ("Disabled mod not checked", Muted);
+            return ("Not checked", Muted);
+        }
 
         private bool DrawOperation(ModRow row, ReleaseInfo release, Rect area)
         {
+            if (HasQueuedRepair(row))
+            {
+                if (DrawPendingAction(area, "Repair")) CancelPackageRepair(row);
+                return true;
+            }
             if (row.State == ModState.PendingRestart)
             {
                 var item = newInstalls.Find(candidate => SameName(candidate.File, row.File));
@@ -873,30 +1093,32 @@ namespace TldModManager
                     CancelInstall(item);
                 return true;
             }
-            if (removals.Contains(row))
+            if (IsRemovalQueued(row))
             {
                 if (DrawPendingAction(area, "Uninstall")) CancelRemoval(row);
                 return true;
             }
             if (transfers.TryGetValue(row, out var transfer))
             {
+                if (IsRowTransferring(row, "Update"))
+                {
+                    var preparation = TransferPreparation(row);
+                    var button = new Rect(area.xMax - 108, area.y, 108, area.height);
+                    DrawPreparationActions(button, RowDownloadPercent(row), preparation, area.x);
+                    Control(button, "Update", UpdateBlue, busy: true, size: 17);
+                    return true;
+                }
                 switch (transfer.Phase)
                 {
                     case TransferPhase.Downloading:
                         bool known = transfer.Total > 0;
                         float ratio = known ? Mathf.Clamp01((float)transfer.Received / transfer.Total.Value) : 0;
-                        string label = known ? $"Downloading {ratio:P0}" : "Downloading...";
+                        string label = transfer.Received < 0 ? "Preparing..." : known ? $"Downloading {ratio:P0}" : "Downloading...";
                         DrawInlineStatus(ref area, label, Ink);
+                        if (transfer.Received < 0) break;
                         DrawInlineStatus(ref area,
-                            $"{Size(transfer.Received)} / {(known ? Size(transfer.Total.Value) : "Unknown")}", Muted);
-                        float width = Mathf.Min(100, area.width);
-                        if (width >= 16)
-                        {
-                            Rounded(new Rect(area.x, area.center.y - 2, width, 4), ChipColor, radius: 1);
-                            float cursor = known ? 0 : Mathf.PingPong(Time.unscaledTime * 55, width * .72f);
-                            Rounded(new Rect(area.x + cursor, area.center.y - 2, known ? width * ratio : width * .28f, 4),
-                                Green, radius: 1);
-                        }
+                            $"{Size(Math.Max(0, transfer.Received))} / {(known ? Size(transfer.Total.Value) : "Unknown")}", Muted);
+                        DrawDownloadBar(new Rect(area.x, area.center.y - 2, Mathf.Min(100, area.width), 4), known, ratio);
                         break;
                     case TransferPhase.Verifying:
                         DrawInlineStatus(ref area, "Verifying...", Muted);
@@ -923,7 +1145,11 @@ namespace TldModManager
                 return true;
             }
 
-            if (rowMessages.TryGetValue(row, out var message))
+            if (row.PackageIntegrity?.CanRepair == true)
+            {
+                DrawInlineStatus(ref area, row.PackageIntegrity.Label, Pending);
+            }
+            else if (rowMessages.TryGetValue(row, out var message))
                 DrawInlineStatus(ref area, message, ErrorColor);
             else if (IsPendingPreview(row) || QueuedDependencyEnable(row) || QueuedRemovalDisable(row))
             {
@@ -951,13 +1177,18 @@ namespace TldModManager
 
         private void DrawInlineStatus(ref Rect area, string text, Color color, float reserve = 0)
         {
-            inlineStatusStyle ??= new GUIStyle(LabelStyle(17, false, TextAnchor.MiddleLeft)) { wordWrap = false };
-            noteMeasure.text = text;
-            float desired = inlineStatusStyle.CalcSize(noteMeasure).x + 1;
-            var bounds = TakeInlineSpace(ref area, Mathf.Min(desired, Mathf.Max(0, area.width - reserve)));
+            var bounds = TakeInlineStatusSpace(ref area, text, reserve, out float desired);
             inlineStatusStyle.normal.textColor = color;
             GUI.Label(bounds, text, inlineStatusStyle);
             if (desired > bounds.width && bounds.Contains(Event.current.mousePosition)) hoverExplanation = text;
+        }
+
+        private Rect TakeInlineStatusSpace(ref Rect area, string text, float reserve, out float desired)
+        {
+            inlineStatusStyle ??= new GUIStyle(LabelStyle(17, false, TextAnchor.MiddleLeft)) { wordWrap = false };
+            noteMeasure.text = text;
+            desired = inlineStatusStyle.CalcSize(noteMeasure).x + 1;
+            return TakeInlineSpace(ref area, Mathf.Min(desired, Mathf.Max(0, area.width - reserve)));
         }
 
         private static Rect TakeInlineSpace(ref Rect area, float width)
@@ -978,6 +1209,8 @@ namespace TldModManager
             connectionRow = null;
             confirmRemoval = null;
             LoadHistory(row);
+            remoteHistoryLoading = default;
+            remoteHistoryRow = null;
             LoadCatalogReleaseHistory(row);
             historyAnchor = anchor;
             historyScroll = Vector2.zero;
@@ -993,14 +1226,25 @@ namespace TldModManager
             releases.TryGetValue(row, out var info) && info.Versions.Length > 0 ? info.Versions :
             new[] { new VersionItem(row.Version, "", true, false) };
 
-        private float HistoryFooterHeight(ModRow row) => !IsManager(row) && CanManage(row) ? 60 : 12;
+        private float HistoryFooterHeight(ModRow row) => !IsManager(row) && (row.ManagedFlatPackage || row.HasGeneratedComponents || CanManage(row)) ? 60 : 12;
+
+        private LoadingState VersionListState(ModRow row, int count)
+        {
+            if (historyLoadingRow == row && historyLoading.Phase != LoadingPhase.Ready) return historyLoading;
+            if (remoteHistoryRow == row && count <= 1) return remoteHistoryLoading;
+            return default;
+        }
+
+        private float VersionListHeight(ModRow row, int count) =>
+            VersionListState(row, count).Phase is LoadingPhase.Pending or LoadingPhase.Empty or LoadingPhase.Failed ? 70 :
+            Mathf.Min(5, count) * HistoryRowHeight;
 
         private float HistoryContentHeight(ModRow row, int versionCount)
         {
             float details = measuredHistory == row ? measuredDetailsHeight : 680 + 24 * DetailDependencyCount(row);
             float reinstall = reinstallMessages.ContainsKey(row) ? 48 : 0;
             float manual = !IsManager(row) && CanManage(row) ? (fileMessages.ContainsKey(row) ? 103 : 53) : 0;
-            return details + reinstall + manual + Mathf.Min(5, versionCount) * HistoryRowHeight;
+            return details + reinstall + manual + VersionListHeight(row, versionCount);
         }
 
         private Rect HistoryRect()
@@ -1039,26 +1283,29 @@ namespace TldModManager
             var versions = HistoryItems(row);
             PrepareConnection(row);
             bool canUpdate = CanManage(row);
-            bool hasFileMessage = fileMessages.TryGetValue(row, out string fileMessage);
+            bool hasFileMessage = fileMessages.TryGetValue(row, out var fileMessage);
             float footer = HistoryFooterHeight(row);
             var viewport = new Rect(popup.x + 20, popup.y + 67, popup.width - 40, Mathf.Max(1, popup.height - HistoryChrome - footer));
             float contentHeight = HistoryContentHeight(row, versions.Length);
-            float versionHeight = Mathf.Min(5, versions.Length) * HistoryRowHeight;
+            float versionHeight = VersionListHeight(row, versions.Length);
             historyScroll.y = Mathf.Clamp(historyScroll.y, 0, Mathf.Max(0, contentHeight - viewport.height));
-            historyScroll = GUI.BeginScrollView(viewport, historyScroll,
+            historyScroll = BeginSmoothScrollView(ScrollSurface.ModDetails, viewport, historyScroll,
                 new Rect(0, 0, viewport.width - 16, contentHeight), false, false);
             try
             {
                 float versionStart = DrawModDetails(row, viewport.width);
                 measuredHistory = row;
                 measuredDetailsHeight = versionStart;
-                if (reinstallMessages.TryGetValue(row, out string reinstallMessage))
+                if (reinstallMessages.TryGetValue(row, out var reinstallMessage))
                 {
-                    DrawMessage(new Rect(6, versionStart, viewport.width - 30, 46), reinstallMessage, Pending);
+                    DrawMessage(new Rect(6, versionStart, viewport.width - 30, 46), reinstallMessage);
                     versionStart += 48;
                 }
                 var versionView = new Rect(0, versionStart, viewport.width - 18, versionHeight);
-                versionScroll = GUI.BeginScrollView(versionView, versionScroll,
+                if (!DrawLoadingState(versionView, VersionListState(row, versions.Length), "Loading version history...",
+                    "No versions found.", "Could not load version history.", showAnimation: !ConnectionLoading(row) && !DependencyDetailsPending))
+                {
+                versionScroll = BeginSmoothScrollView(ScrollSurface.VersionHistory, versionView, versionScroll,
                     new Rect(0, 0, versionView.width - 16, versions.Length * HistoryRowHeight), false, false);
                 try
                 {
@@ -1071,36 +1318,61 @@ namespace TldModManager
                         string.IsNullOrEmpty(item.Source) ? marker : $"{marker} / {item.Source}";
                     float versionWidth = Mathf.Clamp(viewport.width * .18f, 100, 170);
                     Text(new Rect(6, y, versionWidth - 12, HistoryRowHeight), $"v{item.Version}", 17, Ink);
-                    Text(new Rect(versionWidth, y, viewport.width - versionWidth - 224, HistoryRowHeight), source, 17, Muted);
+                    float sourceRight = viewport.width - 224;
                     if (item.Installed && !IsManager(row) && CanManage(row) && displayedOptions.Repository != null)
                     {
                         var reinstall = HistoryActionRect(viewport.width, y + 4);
                         bool verified = ReinstallAsset(row).Digest != null;
+                        bool checking = checkingReinstall.TryGetValue(row, out var preparation);
+                        bool reinstallBusy = checking || IsRowTransferring(row, "Reinstall");
+                        if (reinstallBusy)
+                        {
+                            var left = DrawPreparationActions(reinstall,
+                                checking ? DownloadInactive : RowDownloadPercent(row),
+                                checking ? preparation : TransferPreparation(row), versionWidth);
+                            sourceRight = Mathf.Min(sourceRight, left.x - 6);
+                        }
                         if (Control(reinstall, "Reinstall from GitHub", Green,
-                            !checkingReinstall.Contains(row) && !Busy(row) && !IsRowPendingRestart(row), primary: true)) Reinstall(row);
+                            !Busy(row) && !IsRowPendingRestart(row), primary: true, busy: reinstallBusy)) Reinstall(row);
                         if (!verified)
                             if (reinstall.Contains(Event.current.mousePosition))
                                 hoverExplanation = sourceErrors.TryGetValue(row, out string reason) ? reason :
                                     "Verify the installed version against GitHub before reinstalling.";
                     }
+                    else if (!item.Installed && !item.LocalBackup.HasValue && item.Latest && item.Version == Latest(row) &&
+                        sources.TryGetValue(row, out var catalogSource) && catalogSource.CatalogDiscovery.HasValue &&
+                        (CanUpdateAll(row) || IsRowTransferring(row, "Update")))
+                    {
+                        var update = new Rect(viewport.width - 161, y + 4, 108, 34);
+                        bool updating = IsRowTransferring(row, "Update");
+                        if (updating)
+                        {
+                            var left = DrawPreparationActions(update, RowDownloadPercent(row), TransferPreparation(row), versionWidth);
+                            sourceRight = Mathf.Min(sourceRight, left.x - 6);
+                        }
+                        if (Control(update, "Update", UpdateBlue, primary: true, busy: updating))
+                            BeginTransfer(row, item.Version, false);
+                    }
                     else if (!item.Installed)
                     {
                         var restore = new Rect(viewport.width - 161, y + 4, 108, 34);
-                        if (!IsManager(row) && CanManage(row) && !IsRowPendingRestart(row) && activeTransfer == null && historyVersions != null && (item.Source == "Local backup" || CanDownload(row, item.Version)))
+                        if (!IsManager(row) && CanManage(row) && !IsRowPendingRestart(row) && activeTransfer == null && historyVersions != null && (item.LocalBackup.HasValue || CanDownload(row, item.Version)))
                         {
 
                             if (Control(restore, "Restore", Green, primary: true))
                             {
-                                BeginTransfer(row, item.Version, true);
+                                BeginTransfer(row, item.Version, true, item.LocalBackup);
 
                             }
                         }
                         else DisabledControl(restore, "Restore", 17);
                     }
+                    Text(new Rect(versionWidth, y, Mathf.Max(0, sourceRight - versionWidth), HistoryRowHeight), source, 17, Muted);
                     Rule(6, y + HistoryRowHeight - 1, viewport.width - 42);
                 }
                 }
-                finally { GUI.EndScrollView(); }
+                finally { EndSmoothScrollView(); }
+                }
                 if (canUpdate && !IsManager(row))
                 {
                     float y = versionStart + versionHeight + 8;
@@ -1114,13 +1386,20 @@ namespace TldModManager
                     {
                         var resultArea = new Rect(6, y + 36, viewport.width - 42, 44);
                         if (staged.ContainsKey(row)) PendingText(resultArea, "Update");
-                        else DrawMessage(resultArea, fileMessage, ErrorColor);
+                        else DrawMessage(resultArea, fileMessage);
                     }
                 }
             }
-            finally { GUI.EndScrollView(); }
+            finally { EndSmoothScrollView(); }
             DrawRemove(row, popup);
         }
+
+        private bool IsRowTransferring(ModRow row, string operation) =>
+            preparingTransferRow == row && Busy(row) && transferKinds.TryGetValue(row, out var kind) && kind == operation;
+
+        private int RowDownloadPercent(ModRow row) =>
+            transfers.TryGetValue(row, out var transfer) && transfer.Phase == TransferPhase.Downloading && transfer.Received >= 0
+                ? DownloadPercent(transfer.Received, transfer.Total) : DownloadInactive;
 
         private static Rect HistoryActionRect(float width, float y) => new(width - 243, y, 190, 34);
 
@@ -1161,11 +1440,7 @@ namespace TldModManager
             bool target = VisualEnabled(row);
             if (!hasMotion || motion.Target != target) position = target ? 1 : 0;
             bool preview = target != actual;
-            Color off = Palette.Disabled;
-            Color on = Palette.Enabled;
-            Rounded(track, Color.Lerp(off, on, position) * (locked ? new Color(.60f, .60f, .60f, 1) : Color.white), radius: 16.5f);
-            Rounded(new Rect(track.x + 4 + 26 * position, track.y + 3.5f, 26, 26),
-                locked ? Palette.LockedThumb : Palette.ToggleThumb, radius: 13);
+            DrawSwitch(track, position, locked);
             if (locked)
             {
                 Icon(lockIcon, new Rect(track.x + 9, track.center.y - 8, 16, 16), Ink);
@@ -1193,9 +1468,9 @@ namespace TldModManager
 
         private static bool Click(Rect rect, string tooltip) => GUI.Button(rect, new GUIContent("", tooltip), GUIStyle.none);
 
-        private GUIStyle LabelStyle(int size, bool bold, TextAnchor alignment)
+        private GUIStyle LabelStyle(int size, bool bold, TextAnchor alignment, bool wordWrap = false)
         {
-            if (labels.TryGetValue((size, bold, alignment), out var style)) return style;
+            if (labels.TryGetValue((size, bold, alignment, wordWrap), out var style)) return style;
             var font = bold ? semiboldFont : regularFont;
             style = new GUIStyle(GUI.skin.label)
             {
@@ -1204,7 +1479,8 @@ namespace TldModManager
                 alignment = alignment, clipping = TextClipping.Clip,
                 padding = new RectOffset(0, 0, 0, 0)
             };
-            labels.Add((size, bold, alignment), style);
+            if (wordWrap) style.wordWrap = true;
+            labels.Add((size, bold, alignment, wordWrap), style);
             return style;
         }
 

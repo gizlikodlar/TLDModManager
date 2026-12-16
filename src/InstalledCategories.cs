@@ -26,6 +26,8 @@ namespace TldModManager
                 if (entry.CatalogError != null || entry.Categories?.Length is not > 0) continue;
                 Add(byFile, entry.File, entry);
                 Add(byName, NormalName(entry.Name), entry);
+                if (entry.CatalogAliases != null)
+                    foreach (var alias in entry.CatalogAliases) Add(byName, NormalName(alias), entry);
             }
         }
 

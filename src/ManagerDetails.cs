@@ -14,6 +14,9 @@ namespace TldModManager
                 : display;
         }
 
+        private static string DisplayTestedMelonLoaderVersion(string value) =>
+            string.IsNullOrWhiteSpace(value) ? "Not specified" : DisplayMelonLoaderVersion(value);
+
         private List<ReleaseChecks.Entry> compatibilityEntries = new();
 
         private string Present(string value) => string.IsNullOrWhiteSpace(value) ? "Unknown" : value;
@@ -34,9 +37,51 @@ namespace TldModManager
             _ => Muted
         };
 
+        private LoadingState detailsLoading;
+        private int detailsGeneration;
+        private bool DependencyDetailsPending => dependencyGraph == null && detailsLoading.Pending;
+
+        private void InvalidateDependencyDetails()
+        {
+            dependencyGraph = null;
+            detailsLoading = default;
+            detailsGeneration++;
+        }
+
+        private void RequestDependencyDetails()
+        {
+            if (dependencyGraph != null || detailsLoading.Phase != LoadingPhase.Idle) return;
+            var catalog = new List<ReleaseChecks.Entry>(DependencyEntries);
+            detailsLoading = LoadingState.Begin();
+            int generation = detailsGeneration;
+            var inventory = new List<ModRow>(rows);
+            TrackLauncherWork(System.Threading.Tasks.Task.Run(() =>
+            {
+                try
+                {
+                    var graph = DllPackage.ReadDependencies(inventory, catalog);
+                    operationEvents.Enqueue(() =>
+                    {
+                        if (generation != detailsGeneration) return;
+                        dependencyGraph ??= graph;
+                        detailsLoading = LoadingState.Complete();
+                    });
+                }
+                catch (System.Exception error)
+                {
+                    operationEvents.Enqueue(() =>
+                    {
+                        if (generation != detailsGeneration) return;
+                        detailsLoading = LoadingState.Failed;
+                        LoggerInstance.Warning("Mod dependencies: " + error.Message);
+                    });
+                }
+            }, shutdown.Token));
+        }
+
         private int DetailDependencyCount(ModRow row)
         {
-            dependencyGraph ??= DllPackage.ReadDependencies(rows, compatibilityEntries);
+            if (dependencyGraph == null) return 2;
             return System.Math.Max(1, dependencyGraph.Dependencies(row).Count + dependencyGraph.Missing(row).Count) +
                 System.Math.Max(1, dependencyGraph.RequiredBy(row).Count);
         }
@@ -62,22 +107,14 @@ namespace TldModManager
             Text(new Rect(6, y, width - 32, 42), row.Name, 24, Ink, true);
             y += 47;
             var installed = ModVersion.Parse(row.Version);
-            var update = latestVersion == null || installed == null ? ("Unknown", Muted) :
-                latestVersion > installed ? ReleaseTone(ReleaseStatus.Available) :
-                latestVersion == installed ? ReleaseTone(ReleaseStatus.Current) : ("Installed version is newer", Muted);
-            if (source.CatalogVersion != null && ModVersion.Parse(source.CatalogVersion) > installed)
-                update = ReleaseTone(ReleaseStatus.Available);
-            else if (source.CatalogVersion != null && latestVersion == null)
-                update = ModVersion.Parse(source.CatalogVersion) == installed
-                    ? ("Up to date (Catalog)", SuccessColor)
-                    : ("Catalog checked", Muted);
+            var update = InstalledVersionStatus(row);
             Text(new Rect(6, y, width * .58f, 28), update.Item1, 20, update.Item2);
             bool enabled = IsEnabled(row);
             Text(new Rect(width * .60f, y, width * .40f - 24, 28), enabled ? "Enabled" : "Disabled",
                 20, enabled ? Green : Palette.DisabledText, alignment: TextAnchor.MiddleRight);
             y += 34;
             if (row.State == ModState.FailedToLoad) Value("", "Load Failed", ErrorColor);
-            if (removals.Contains(row)) Value("Operation", PendingLabel("Uninstall"), Pending);
+            if (IsRemovalQueued(row)) Value("Operation", PendingLabel("Uninstall"), Pending);
             else if (staged.ContainsKey(row)) Value("Operation", PendingLabel(transferKinds[row]), Pending);
             else if (IsPendingPreview(row) || QueuedDependencyEnable(row) || QueuedRemovalDisable(row))
                 Value("Operation", PendingLabel(!QueuedRemovalDisable(row) && (PlannedEnabled(row) || QueuedDependencyEnable(row)) ? "Enable" : "Disable"), Pending);
@@ -92,16 +129,15 @@ namespace TldModManager
             bool testedBuild = installed != null && ModVersion.Parse(catalog.Version) == installed;
             Value("Last Tested Game Version", testedBuild ? catalog.Game : null);
             Value("Current MelonLoader Version", DisplayMelonLoaderVersion(ReleaseChecks.LoaderVersion));
-            Value("Last Tested MelonLoader Version", DisplayMelonLoaderVersion(testedBuild ? catalog.Loader : null));
+            Value("Last Tested MelonLoader Version", DisplayTestedMelonLoaderVersion(testedBuild ? catalog.Loader : null));
             string compatibility = CompatibilityFor(catalog, installed);
-            Value("Compatibility", compatibility, CompatibilityColor(compatibility));
+            Value("Compatibility", CatalogCompatibility.Display(compatibility, ReleaseChecks.GameVersion), CompatibilityColor(compatibility));
             if (testedBuild && catalog.Game is { Length: > 0 })
                 Value("Compatibility Source", publisherTest.Repository != null ? "gizlikodlar's collection" : "Community Mods");
-            if (!string.IsNullOrWhiteSpace(catalog.Status) && catalog.Status != compatibility) Value("Mod Catalog", catalog.Status);
             if (compatibility is "Not Tested" or "Unknown")
             {
                 DrawMessage(new Rect(6, y + 3, width - 30, 35),
-                    "Compatibility with the current game and MelonLoader is unconfirmed.", Pending);
+                    "Compatibility with the current game and MelonLoader is unconfirmed.", MessageKind.Warning);
                 y += 39;
             }
 
@@ -136,12 +172,12 @@ namespace TldModManager
                 (string.Equals(entry.File, row.File, System.StringComparison.OrdinalIgnoreCase) ||
                     (settings.Asset?.EndsWith(".zip", System.StringComparison.OrdinalIgnoreCase) == true &&
                      string.Equals(entry.File, settings.Asset, System.StringComparison.OrdinalIgnoreCase))) &&
-                string.Equals(entry.Name, row.Name, System.StringComparison.OrdinalIgnoreCase);
+                entry.MatchesCatalogName(row.Name);
 
             var manualPackage = ManualPackage(row);
             if (manualPackage.Repository != null)
             {
-                DrawMessage(new Rect(6, y, width - 30, 45), ManualPackageMessage, Pending);
+                DrawMessage(new Rect(6, y, width - 30, 45), ManualPackageMessage, MessageKind.Warning);
                 y += 48;
                 string publisher = ReleaseChecks.PublisherReleases(manualPackage);
                 if (publisher != null)
@@ -151,14 +187,15 @@ namespace TldModManager
                 }
             }
             string repository = settings.Repository == null ? null : "https://github.com/" + settings.Repository;
-            Section("Repository", repository == null ? "Not connected" :
-                sourceErrors.ContainsKey(row) ? (sources.ContainsKey(row) ? "Cached / refresh required" : "Refresh required") : releases.ContainsKey(row) ? "Verified" : "Saved / verification unavailable",
-                repository != null && releases.ContainsKey(row) && !sourceErrors.ContainsKey(row) ? Green : Muted);
+            bool verifiedRepository = releases.ContainsKey(row) || source.Method == "Verified ModComponent source";
+            Section("Repository", repository == null ? (source.CatalogDiscovery.HasValue ? "Catalog matched" : "Not connected") :
+                sourceErrors.ContainsKey(row) ? (sources.ContainsKey(row) ? "Cached / refresh required" : "Refresh required") : verifiedRepository ? "Verified" : "Saved / verification unavailable",
+                repository != null && verifiedRepository && !sourceErrors.ContainsKey(row) ? Green : Muted);
             if (repository != null)
             {
                 if (sourceErrors.TryGetValue(row, out string sourceError))
                 {
-                    DrawMessage(new Rect(6, y, width - 30, 42), sourceError, Pending);
+                    DrawMessage(new Rect(6, y, width - 30, 42), sourceError, MessageKind.Warning);
                     y += 44;
                 }
                 string linkLabel = settings.Repository + "  \u2197";
@@ -176,7 +213,7 @@ namespace TldModManager
                 DrawPublisherLink(new Rect(6, y, 210, 32), "https://github.com/gizlikodlar/TLDModManager#readme");
                 y += 36;
             }
-            else if (CanManage(row)) y += DrawConnection(row, 6, y + 4, width - 30);
+            else if (DllPackage.ConnectionAssetExtension(row) != null) y += DrawConnection(row, 6, y + 4, width - 30);
             if (!CanManage(row) && DllPackage.ImportFolder(row) != null &&
                 ReleaseChecks.ImportCatalogEntry(row, compatibilityEntries).Repository != null)
             {
@@ -187,12 +224,67 @@ namespace TldModManager
                 if (importingPackage == row || importMessages.TryGetValue(row, out _))
                 {
                     DrawMessage(new Rect(6, y, width - 30, 46), importingPackage == row
-                        ? "Verifying the installed files against the publisher archive..." : importMessages[row], Pending);
+                        ? "Verifying the installed files against the publisher archive..." : importMessages[row],
+                        importingPackage == row ? MessageKind.Information : MessageKind.Error);
                     y += 48;
                 }
             }
+            if (row.ContentOnly && !row.ManagedFlatPackage)
+            {
+                ReleaseChecks.Entry sourceEntry = default;
+                int matches = 0;
+                foreach (var entry in compatibilityEntries)
+                    if (DllPackage.IsComponentPath(entry.File) && SameName(entry.File, row.File) && CatalogUnavailable(entry) == null)
+                    {
+                        sourceEntry = entry;
+                        matches++;
+                    }
+                if (matches == 1)
+                {
+                    if (Control(new Rect(6, y + 4, width - 30, 36), "Review ModComponent Import", Green,
+                        !addBusy && !IsRowPendingRestart(row), size: 17))
+                        PrepareCatalogInstall(sourceEntry);
+                    y += 43;
+                }
+            }
+            var ownedArchive = DllPackage.OwnedArchive(row);
+            if (row.ContentOnly || row.ManagedFlatPackage || ownedArchive != null || row.HasGeneratedComponents ||
+                row.HasUnverifiedGeneratedComponents || row.ComponentActivationMismatch || row.PackageIntegrity != null)
+            {
+                Section("Package");
+                if (row.ContentOnly) Value("Type", "ModComponent content");
+                else if (row.ManagedFlatPackage || ownedArchive != null)
+                    Value("Ownership", "Managed multi-file package");
+                if (row.HasGeneratedComponents) Value("Resources", "Publisher-generated content detected");
+                if (row.HasUnverifiedGeneratedComponents)
+                    Value("Resource verification", "Generated content could not be verified", Pending);
+                if (row.ComponentActivationMismatch)
+                    Value("File state", "Split between active and disabled folders", Pending);
+                if (row.PackageIntegrity is { } integrity && !IsRowPendingRestart(row))
+                {
+                    Value("Integrity", integrity.Label, integrity.CanRepair ? Pending : Muted);
+                    if (integrity.CanRepair)
+                    {
+                        if (Control(new Rect(6, y + 4, width - 30, 33), "Repair Package", Green, CanPreparePackageRepair(row),
+                            primary: true, busy: packageRepairTask != null))
+                        {
+                            packageRepairReview = row;
+                            packageRepairScroll = Vector2.zero;
+                        }
+                        y += 42;
+                    }
+                }
+            }
             Section("Dependencies");
-            dependencyGraph ??= DllPackage.ReadDependencies(rows, compatibilityEntries);
+            RequestDependencyDetails();
+            if (dependencyGraph == null)
+            {
+                DrawLoadingState(new Rect(6, y, width - 30, 70), detailsLoading, "Loading dependency information...",
+                    error: "Could not load dependency information.", showAnimation: !ConnectionLoading(row));
+                y += 70;
+            }
+            else
+            {
             DetailsList(null, dependencyGraph.Dependencies(row), dependencyGraph.Missing(row), row);
             var requirements = new HashSet<string>(System.StringComparer.OrdinalIgnoreCase);
             if (transfers.TryGetValue(row, out var transfer) && transfer.Cause is DllPackage.MissingModDependencies missingRelease)
@@ -211,6 +303,7 @@ namespace TldModManager
             }
             Section("Required By");
             DetailsList(null, dependencyGraph.RequiredBy(row), System.Array.Empty<string>());
+            }
             Rule(6, y + 7, width - 31);
             Text(new Rect(6, y + 12, width - 30, 37), "Version History", 20, Ink, true);
             return y + 43;
@@ -248,8 +341,8 @@ namespace TldModManager
                 {
                     bool enabled = IsEnabled(item);
                     bool changing = IsPendingPreview(item) || QueuedDependencyEnable(item) ||
-                        QueuedRemovalDisable(item) || removals.Contains(item);
-                    string state = changing ? PendingLabel(removals.Contains(item) ? "Uninstall" :
+                        removalPlans.ContainsKey(item);
+                    string state = changing ? PendingLabel(IsRemovalQueued(item) ? "Uninstall" :
                         VisualEnabled(item) ? "Enable" : "Disable") : enabled ? "Enabled" : "Disabled";
                     string name = Inventory.IsPluginPath(item.Path) ? $"{item.Name} v{Present(item.Version)} (plugin)" : item.Name;
                     string detail = null;

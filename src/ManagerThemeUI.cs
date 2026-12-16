@@ -46,7 +46,7 @@ namespace TldModManager
             var evt = Event.current;
             bool pointerInside = view.Contains(evt.mousePosition);
             if (evt.type == EventType.MouseDown && !pointerInside) repositoryField = 0;
-            globalScroll = GUI.BeginScrollView(view, globalScroll, new Rect(0, 0, width,
+            globalScroll = BeginSmoothScrollView(ScrollSurface.Theme, view, globalScroll, new Rect(0, 0, width,
                 showEditor ? previewTop + PreviewHeight + 8 : editorTop));
             try
             {
@@ -115,7 +115,7 @@ namespace TldModManager
                     DrawThemePreview(new Rect(0, previewTop, width, PreviewHeight));
                 }
             }
-            finally { GUI.EndScrollView(); }
+            finally { EndSmoothScrollView(); }
         }
 
         private void OpenCustomTheme(PaletteChoice? copyFrom = null)
@@ -190,7 +190,7 @@ namespace TldModManager
             float left = panel.x + 12, width = panel.width - 30;
             Text(new Rect(left, panel.y + 7, width - 136, 29), "TLD Mod Manager", 21, colors.Ink, true);
             var add = new Rect(left + width - 124, panel.y + 8, 124, 28);
-            Rounded(add, add.Contains(Event.current.mousePosition) ? colors.AccentHover : colors.AccentFill, colors.Accent, 6);
+            DrawButtonFrame(add, add.Contains(Event.current.mousePosition) ? colors.AccentHover : colors.AccentFill, colors.Border);
             Text(add, "+ Add Mod", 15, colors.Accent, alignment: TextAnchor.MiddleCenter);
             Rounded(new Rect(left, panel.y + 42, width, 1), colors.SectionDivider, radius: 0);
 

@@ -6,7 +6,7 @@ namespace TldModManager
     internal sealed class ModVersion : IComparable<ModVersion>, IEquatable<ModVersion>
     {
         private static readonly Regex Syntax = new(
-            @"\A[vV]?(?<core>(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){1,3})(?:-(?<pre>[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?\z");
+            @"\A[vV]?(?<core>(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){0,3})(?:-(?<pre>[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?\z");
         private readonly Version core;
         private readonly string prerelease;
         internal bool IsPrerelease => prerelease.Length != 0;
@@ -21,7 +21,9 @@ namespace TldModManager
         {
             if (string.IsNullOrWhiteSpace(value)) return null;
             var match = Syntax.Match(value.Trim());
-            if (!match.Success || !Version.TryParse(match.Groups["core"].Value, out var core)) return null;
+            if (!match.Success) return null;
+            string numeric = match.Groups["core"].Value;
+            if (!Version.TryParse(numeric.Contains('.') ? numeric : numeric + ".0", out var core)) return null;
             string pre = match.Groups["pre"].Value;
             if (match.Groups["pre"].Success)
             {

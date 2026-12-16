@@ -20,6 +20,8 @@ namespace TldModManager
 
         public override void OnInitializeMelon()
         {
+            menuTransitionOwner = this;
+            EnsureMenuTransitionHooks();
             try { AcceptPreferences(UpdatePreferences.Load()); }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
             { LoggerInstance.Warning("Could not read Mod Manager settings: " + error.Message); }
@@ -89,6 +91,9 @@ namespace TldModManager
         [Choice("Modern Dark", "Hearth", "Glacier", "Modern Green", "Custom", "Midnight")]
         public int ColourPalette = (int)UpdatePreferences.DefaultPalette;
 
+        [Name("Holiday Snow Effect")]
+        public bool HolidaySnowEffect = true;
+
         private string customPaletteHex = "";
 
         private readonly Action<UpdatePreferences> apply;
@@ -102,6 +107,7 @@ namespace TldModManager
             IncludeDisabledMods = values.IncludeDisabled;
             ColourPalette = (int)values.Palette;
             customPaletteHex = values.CustomPaletteHex;
+            HolidaySnowEffect = values.HolidaySnowEffect;
             RefreshGUI();
         }
 
@@ -109,14 +115,14 @@ namespace TldModManager
         {
             apply(new UpdatePreferences(AutomaticUpdateChecks,
                 AutomaticCheckOptions.Interval(MinimumAutomaticCheckInterval), IncludeDisabledMods,
-                UpdatePreferences.GetPalette(ColourPalette), customPaletteHex));
+                UpdatePreferences.GetPalette(ColourPalette), customPaletteHex, HolidaySnowEffect));
         }
     }
 
     internal enum PaletteChoice { ModernDark, Hearth, Glacier, ModernGreen, Custom, Midnight }
 
     internal readonly record struct UpdatePreferences(bool Automatic, AutomaticCheckInterval Interval,
-        bool IncludeDisabled, PaletteChoice Palette, string CustomPaletteHex = "")
+        bool IncludeDisabled, PaletteChoice Palette, string CustomPaletteHex = "", bool HolidaySnowEffect = true)
     {
         internal const string FileName = "TldModManager.json";
         internal const int CurrentPaletteSchema = 2;
@@ -170,7 +176,8 @@ namespace TldModManager
             string custom = root.TryGetProperty("CustomPaletteHex", out var hex) && hex.ValueKind == JsonValueKind.String
                 ? ThemeHex.Normalize(hex.GetString()) : "";
             if (palette == PaletteChoice.Custom && string.IsNullOrEmpty(custom)) palette = DefaultPalette;
-            return new(legacy?.Enabled ?? enabled, legacy?.Interval ?? interval, disabled, palette, custom);
+            bool snow = !root.TryGetProperty("HolidaySnowEffect", out var snowEffect) || snowEffect.ValueKind != JsonValueKind.False;
+            return new(legacy?.Enabled ?? enabled, legacy?.Interval ?? interval, disabled, palette, custom, snow);
         }
 
         internal void Save() => WriteAtomically(SettingsPath, JsonSerializer.Serialize(new
@@ -180,7 +187,8 @@ namespace TldModManager
             IncludeDisabledMods = IncludeDisabled,
             ColourPalette = (int)Palette,
             PaletteSchemaVersion = CurrentPaletteSchema,
-            CustomPaletteHex
+            CustomPaletteHex,
+            HolidaySnowEffect
         }));
 
         internal static void WriteAtomically(string path, string content)

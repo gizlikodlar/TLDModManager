@@ -1,8 +1,19 @@
-param([Parameter(Mandatory)][string]$Plan, [ValidateSet("Apply","Inspect","Complete","Rollback","Launch")][string]$Mode = "Apply", [int]$WaitForGamePid = 0, [int]$WorkerPid = 0, [long]$WorkerStarted = 0, [string]$GameExe)
+param([Parameter(Mandatory)][string]$Plan, [ValidateSet("Apply","Inspect","InspectTransaction","PrepareRetry","Retry","Cancel","Complete","Rollback","Launch")][string]$Mode = "Apply", [int]$WaitForGamePid = 0, [int]$WorkerPid = 0, [long]$WorkerStarted = 0, [string]$GameExe, [string]$ReleaseEvidence)
 $batch = if ($Mode -ne "Launch") { Get-Content -LiteralPath $Plan -Raw | ConvertFrom-Json }
 $anyFailed = $false
 $ErrorActionPreference = 'Stop'
-$root = Split-Path -LiteralPath $PSCommandPath
+$policyResource = '__EMBEDDED_PACKAGE_SIZE_POLICY__'
+$packageSizePolicy = if ($policyResource.StartsWith('__')) {
+    Get-Content -LiteralPath (Join-Path $PSScriptRoot 'package-size-policy.json') -Raw | ConvertFrom-Json
+} else {
+    [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($policyResource)) | ConvertFrom-Json
+}
+if ($packageSizePolicy.metadataBytes -le 0 -or $packageSizePolicy.metadataBytes -gt $packageSizePolicy.dllBytes -or
+    $packageSizePolicy.dllBytes -gt $packageSizePolicy.archiveBytes -or $packageSizePolicy.archiveBytes -gt $packageSizePolicy.expandedBytes) {
+    throw 'Invalid package size policy.'
+}
+$root = if ($Mode -in @('InspectTransaction','PrepareRetry')) { Split-Path -Parent ([IO.Path]::GetFullPath($Plan)) }
+    else { Split-Path -LiteralPath $PSCommandPath }
 function Digest([string]$Path) { (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash }
 function Log([string]$Message) {
     try {
@@ -17,8 +28,9 @@ $journal = Join-Path $root ($id + '.journal')
 if ($batch.Id -and $batch.Id -ne $id) { throw 'Transaction ID does not match the plan filename.' }
 $lock = $null
 $script:journalFailed = $false
-function Record([string]$Phase, [string]$Source = '', [string]$Destination = '', [string]$Hash = '') {
+function Record([string]$Phase, [string]$Source = '', [string]$Destination = '', [string]$Hash = '', [string]$Detail = '') {
     $entry = @{ Time = [DateTime]::UtcNow.ToString('o'); Phase = $Phase; Source = $Source; Destination = $Destination; Hash = $Hash }
+    if ($Detail) { $entry.Detail = $Detail }
     $bytes = [Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -Compress -InputObject $entry) + [Environment]::NewLine)
     try {
         $file = [IO.File]::Open($journal, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::Read)
@@ -37,9 +49,15 @@ function Record([string]$Phase, [string]$Source = '', [string]$Destination = '',
     }
 }
 
+function RequirePackageSpace([string]$Path, [long]$Bytes) {
+    $drive = [IO.DriveInfo]::new([IO.Path]::GetPathRoot([IO.Path]::GetFullPath($Path)))
+    if ($drive.AvailableFreeSpace -lt $Bytes) { throw "Insufficient free space to prepare package files ($Bytes bytes required)." }
+}
+
 function CopyDurable([string]$Source, [string]$Destination) {
     $inputFile = [IO.File]::Open($Source, 'Open', 'Read', 'Read')
     try {
+        RequirePackageSpace $Destination $inputFile.Length
         $outputFile = [IO.File]::Open($Destination, 'CreateNew', 'Write', 'None')
         try { $inputFile.CopyTo($outputFile); $outputFile.Flush($true) }
         finally { $outputFile.Dispose() }
@@ -69,6 +87,51 @@ function WriteBackup($Job, [string]$Directory) {
     Set-Content -LiteralPath (Join-Path $folder 'sha256.txt') -Value $Job.Original -Encoding Ascii
     Log "Uninstall backup $file"
     return $folder
+}
+
+function StandaloneRoots([string]$Mods, $manifest, [string]$Source, [string]$Hash) {
+    $active = $Mods
+    $disabledRoot = Join-Path $root 'Disabled'
+    $disabled = Join-Path $disabledRoot 'Mods'
+    if ($manifest.Plugin -eq $true) {
+        $game = Split-Path -Parent $Mods
+        if ($Mods -ne (Join-Path $game 'Mods') -or $root -ne (Join-Path $game 'UserData\TldModManager')) {
+            throw 'Invalid plugin game root.'
+        }
+        $active = Join-Path $game 'Plugins'
+        $disabled = Join-Path $disabledRoot 'Plugins'
+        RequireChild $active $game
+        if ($Source) {
+            if ($manifest.Members.Count -ne 1 -or $manifest.Members[0].Role -cne 'EntryPoint' -or
+                $manifest.Members[0].Target -ne [IO.Path]::GetFileName($Source) -or $manifest.Members[0].Hash -cne $Hash) {
+                throw 'Invalid plugin ownership manifest.'
+            }
+            $record = PackageManifestPath $manifest
+            RequireChild $record (Join-Path $root 'PackageStore')
+            $owner = PluginOwnershipPath $manifest
+            if (!(Test-Path -LiteralPath $record) -or (Digest $record) -ne [IO.Path]::GetFileNameWithoutExtension($record).Split('-')[1]) {
+                throw 'Plugin ownership could not be verified.'
+            }
+            if (!(Test-Path -LiteralPath $owner) -or (Digest $owner) -ne (Digest $record)) {
+                throw 'Active plugin ownership could not be verified.'
+            }
+        }
+    }
+    RequireChild $disabledRoot $root
+    RequireChild $disabled $disabledRoot
+    return @{Active=$active;Disabled=$disabled}
+}
+
+function AssertPluginInstallTarget([string]$Mods, [string]$Destination, $manifest) {
+    if ($manifest.Plugin -ne $true) { return }
+    $name = [IO.Path]::GetFileName($Destination)
+    $game = Split-Path -Parent $Mods
+    foreach ($folder in @($Mods, (Join-Path $root 'Disabled\Mods'), $game,
+        (Join-Path $game 'MelonLoader\net6'), (Join-Path $game 'MelonLoader\Il2CppAssemblies'))) {
+        if (Test-Path -LiteralPath (Join-Path $folder $name)) {
+            throw 'The plugin filename conflicts with a mod or protected game component.'
+        }
+    }
 }
 
 function AssertGameStopped {
@@ -101,9 +164,10 @@ function ApplyActivationGroup($Moves,[string]$Mods) {
     $done = [Collections.Generic.List[object]]::new()
     $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($move in $Moves) {
+        $locations = StandaloneRoots $Mods $move.OriginalManifest $move.Source $move.Original
         $from = [IO.Path]::GetDirectoryName($move.Source)
-        $to = if ($from -eq $Mods) { $disabled } else { $Mods }
-        RequireChild $move.Source $(if ($from -eq $Mods) { $Mods } else { $disabled })
+        $to = if ($from -eq $locations.Active) { $locations.Disabled } else { $locations.Active }
+        RequireChild $move.Source $(if ($from -eq $locations.Active) { $locations.Active } else { $locations.Disabled })
         RequireChild $move.Destination $to
         $name = [IO.Path]::GetFileName($move.Source)
         if ($name -eq 'TldModManager.dll' -or $name -ne [IO.Path]::GetFileName($move.Destination) -or !$seen.Add($name)) {
@@ -145,6 +209,7 @@ function ApplyActivationGroup($Moves,[string]$Mods) {
         foreach ($move in $Moves) {
             Record "ActivationStarted" $move.Source $move.Destination $move.Original
             AssertGameStopped
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $move.Destination) | Out-Null
             if ($move.Package) {
                 $receipt = PackagePath ($move.Package.Folder + '.json') (Join-Path $root 'PackageInventory')
                 $owned = Get-Content -LiteralPath $receipt -Raw | ConvertFrom-Json
@@ -162,6 +227,7 @@ function ApplyActivationGroup($Moves,[string]$Mods) {
             $main = if ($move.Package) { PackagePath $move.Package.Main $move.Destination } else { $move.Destination }
             if ((Digest $main) -ne $move.Original) { throw "Activation destination failed verification." }
             if ($move.Package) { [void](CheckOwnedPackage $owned $move.Destination -AllowSettings) }
+            PublishPackageManifest $move.OriginalManifest
             Record "ActivationVerified" $move.Source $move.Destination $move.Original
         }
     } catch {
@@ -187,8 +253,8 @@ function ApplyActivationGroup($Moves,[string]$Mods) {
 function PackagePath([string]$Relative, [string]$Base) {
     $result = $Base
     foreach ($part in $Relative.Split('/')) {
-        if ($part -cnotmatch '^[a-zA-Z0-9][a-zA-Z0-9 _.-]{0,149}$' -or $part -ne $part.Trim() -or
-            $part.EndsWith('.') -or $part.Split('.')[0] -match '^(CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])$') {
+        if ($part -cnotmatch '^[a-zA-Z0-9!][a-zA-Z0-9 _.!-]{0,149}$' -or $part -ne $part.Trim() -or
+            $part.EndsWith('.') -or $part.Split('.')[0].TrimEnd(' ') -match '^(CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])$') {
             throw 'Unsafe package path.'
         }
         $result = Join-Path $result $part
@@ -199,7 +265,39 @@ function PackagePath([string]$Relative, [string]$Base) {
     return $result
 }
 
-function CheckOwnedPackage($Package, [string]$Directory, [switch]$AllowSettings) {
+function FlatMemberRole([string]$Main, [string]$Target, [string]$ResourceRoot) {
+    if ($Main -cnotmatch '^[a-zA-Z0-9!][a-zA-Z0-9 _.!-]{0,149}$' -or $Main -inotmatch '\.(dll|modcomponent)$') { return $null }
+    $parts = $Target.Split('/')
+    if ($Target -ceq $Main) { return 'EntryPoint' }
+    if ($Main -imatch '\.modcomponent$') { return $null }
+    $extension = [IO.Path]::GetExtension($Target)
+    if ($parts.Count -eq 1) {
+        if ($extension -ieq '.modcomponent') { return 'Resource' }
+        return $null
+    }
+    if ($parts[0] -ine [IO.Path]::GetFileNameWithoutExtension($Main)) {
+        if ($ResourceRoot -and $parts[0] -ceq $ResourceRoot -and
+            $extension -in @('.json','.txt','.md','.png','.jpg','.jpeg','.bundle','.unity3d')) { return 'Resource' }
+        return $null
+    }
+    if ($extension -ieq '.dll') { return 'Library' }
+    if ($extension -in @('.modcomponent','.raw','.json','.txt','.md','.png','.jpg','.jpeg','.bundle','.unity3d','')) { return 'Resource' }
+    return $null
+}
+
+function PackageUserDataNames($Package, [switch]$IncludeKnownModData) {
+    [IO.Path]::ChangeExtension($Package.Main, '.json')
+    if (!$IncludeKnownModData) { return }
+    # These mods write this user data beside their DLL after installation.
+    if ($Package.Folder -ieq 'UltrawideFixes' -and $Package.Main -ieq 'UltrawideFixes.dll') {
+        'UltrawideFixes.defaults'
+    }
+    if ($Package.Folder -ieq 'SmartEat' -and $Package.Main -ieq 'SmartEat.dll') {
+        'PreferredFoods.txt'
+    }
+}
+
+function CheckOwnedPackage($Package, [string]$Directory, [switch]$AllowSettings, [switch]$IncludeKnownModData) {
     $paths = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     $folders = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($file in $Package.Files) {
@@ -213,23 +311,25 @@ function CheckOwnedPackage($Package, [string]$Directory, [switch]$AllowSettings)
             $parent = Split-Path -LiteralPath $parent
         }
     }
-    $settings = $null
+    $userData = [Collections.Generic.List[string]]::new()
     if ($AllowSettings) {
-        $expected = PackagePath ([IO.Path]::ChangeExtension($Package.Main, '.json')) $Directory
-        if (!$paths.Contains($expected) -and (Test-Path -LiteralPath $expected -PathType Leaf)) {
-            [void]$paths.Add($expected)
-            $settings = $expected
+        foreach ($relative in @(PackageUserDataNames $Package -IncludeKnownModData:$IncludeKnownModData)) {
+            $expected = PackagePath $relative $Directory
+            if ((Test-Path -LiteralPath $expected -PathType Leaf) -and $paths.Add($expected)) {
+                $userData.Add($expected)
+            }
         }
     }
     foreach ($parent in @($Directory) + @($folders)) {
         foreach ($item in Get-ChildItem -LiteralPath $parent -Force) {
             if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
                 (!$paths.Contains($item.FullName) -and !$folders.Contains($item.FullName))) {
-                throw "The package directory contains unowned files: $($item.Name)"
+                $packageName = [IO.Path]::GetFileName($Directory)
+                throw "The $packageName package directory contains unowned files: $($item.Name)"
             }
         }
     }
-    return $settings
+    return $userData.ToArray()
 }
 
 function RemovePreparedDirectory([string]$Path, [string]$Parent) {
@@ -239,10 +339,242 @@ function RemovePreparedDirectory([string]$Path, [string]$Parent) {
     }
 }
 
+function AssertInstallManifest($job) {
+    $manifest = $job.Manifest
+    # Plans made by older builds use the same verified install path without this description.
+    if ($null -eq $manifest) { return }
+    if ($manifest.SchemaVersion -ne 1 -or $manifest.PackageId -cnotmatch '^[A-F0-9]{64}$') {
+        throw 'Preflight: invalid package manifest identity.'
+    }
+    [void](GetPublishedReleaseTag $job)
+    if ($manifest.Plugin -eq $true -and ($job.Package -or $manifest.Members.Count -ne 1 -or
+        $manifest.Members[0].Target -cnotmatch '^[a-zA-Z0-9!][a-zA-Z0-9 _.!-]{0,149}$' -or
+        $manifest.Members[0].Target -inotmatch '\.dll$' -or $manifest.Members[0].Target -ieq 'TldModManager.dll')) {
+        throw 'Preflight: invalid plugin manifest target.'
+    }
+    if (($manifest.Variant -and $manifest.Variant -cnotin @('DLC','NoDLC') -and $manifest.Variant -cnotmatch '^Folder:[A-Za-z0-9!][A-Za-z0-9 _.!-]{0,149}$') -or
+        ($job.Kind -eq 'InstallFlatPackage' -and [string]$manifest.Variant -cne [string]$job.Package.Variant)) {
+        throw 'Preflight: invalid package variant receipt.'
+    }
+    if ($manifest.ResourceRoot -or $job.Package.ResourceRoot) {
+        if ($job.Kind -ne 'InstallFlatPackage' -or [string]$manifest.ResourceRoot -cne [string]$job.Package.ResourceRoot -or
+            $manifest.ResourceRoot -cnotmatch '^[a-zA-Z0-9!][a-zA-Z0-9 _.!-]{0,149}$' -or
+            $manifest.ArchiveHash -cnotmatch '^[A-F0-9]{64}$' -or $manifest.ArchiveHash -cne $job.Package.ArchiveHash) {
+            throw 'Preflight: invalid declared resource directory.'
+        }
+    }
+    $expected = @{}
+    if ($job.Package) {
+        foreach ($file in $job.Package.Files) {
+            $target = if ($job.Kind -eq 'InstallFlatPackage') { $file.Relative } else { $job.Package.Folder + '/' + $file.Relative }
+            if ($expected.ContainsKey($target)) { throw 'Preflight: duplicate package target.' }
+            $role = if ($job.Kind -eq 'InstallFlatPackage') { FlatMemberRole $job.Package.Main $file.Relative $manifest.ResourceRoot }
+                elseif ($file.Relative -ceq $job.Package.Main) { 'EntryPoint' } else { 'Resource' }
+            if (!$role) { throw 'Preflight: unsupported package member.' }
+            $expected[$target] = @{ Role=$role; Hash=$file.Hash; Staged=$file.Staged }
+        }
+    } else {
+        $expected.Add([IO.Path]::GetFileName($job.Destination), @{ Role='EntryPoint'; Hash=$job.Hash; Staged=$job.Staged })
+    }
+    foreach ($member in $manifest.Members) {
+        $entry = $expected[$member.Target]
+        if (!$entry -or $member.Role -cne $entry.Role -or $member.Hash -cne $entry.Hash -or
+            $member.Size -ne ([IO.FileInfo]::new($entry.Staged)).Length) {
+            throw 'Preflight: package manifest member does not match the install plan.'
+        }
+        $expected.Remove($member.Target)
+    }
+    if ($expected.Count -ne 0) { throw 'Preflight: incomplete package manifest.' }
+}
+
 function PackageReceiptJson($package) {
-    [ordered]@{Folder=$package.Folder;Main=$package.Main;Version=$package.Version;ArchiveHash=$package.ArchiveHash;Files=@(foreach ($f in $package.Files) {
+    $receipt = [ordered]@{Folder=$package.Folder;Main=$package.Main;Version=$package.Version;ArchiveHash=$package.ArchiveHash;Files=@(foreach ($f in $package.Files) {
         [ordered]@{Relative=$f.Relative;Hash=$f.Hash}
-    })} | ConvertTo-Json -Depth 5
+    })}
+    if ($package.PublishedTag) { $receipt.PublishedTag = $package.PublishedTag }
+    $receipt | ConvertTo-Json -Depth 5
+}
+
+function PackageManifestPath($manifest) {
+    $directory = Join-Path $root 'PackageStore'
+    RequireChild $directory $root
+    $bytes = PackageManifestBytes $manifest
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        $entry = @($manifest.Members | Where-Object Role -CEQ 'EntryPoint')
+        if ($entry.Count -ne 1) { throw 'A package manifest needs one entry point.' }
+        $key = [Text.Encoding]::UTF8.GetBytes($entry[0].Target.ToUpperInvariant() + "`n" + $entry[0].Hash)
+        $prefix = [BitConverter]::ToString($sha.ComputeHash($key)).Replace('-','')
+        $digest = [BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-','')
+    }
+    finally { $sha.Dispose() }
+    return (Join-Path $directory ($prefix + '-' + $digest + '.json'))
+}
+
+function AssertOriginalManifest($manifest, $package, [string]$main, [string]$digest) {
+    if (!$manifest) { return }
+    $layout = $null
+    if ($package) {
+        $directory = Split-Path -Parent $main
+        $layout = @{
+            Folder=$package.Folder; Main=$package.Main
+            Files=@(foreach ($file in $package.Files) {
+                @{Relative=$file.Relative; Hash=$file.Hash; Staged=(PackagePath $file.Relative $directory)}
+            })
+        }
+    }
+    AssertInstallManifest @{ Manifest=$manifest; Package=$layout; Destination=$main; Staged=$main; Hash=$digest }
+}
+
+function FlatOwnershipPath($job) {
+    $inventory = Join-Path $root 'PackageInventory'
+    RequireChild $inventory $root
+    return (PackagePath ('flat-' + $job.Package.Main + '.json') $inventory)
+}
+
+function FlatArchiveDirectory($job) {
+    if ($job.ArchiveId -cnotmatch '^[a-f0-9]{32}$') { throw 'Invalid flat package backup identifier.' }
+    $base = Join-Path $root 'FlatBackups'
+    RequireChild $base $root
+    return (PackagePath $job.ArchiveId $base)
+}
+
+function FlatActivationMembers($job, [string]$mods) {
+    $disabled = Join-Path $root 'Disabled\Mods'
+    $from = if ($job.Enable -eq $true) { $disabled } else { $mods }
+    $to = if ($job.Enable -eq $true) { $mods } else { $disabled }
+    if ($job.Kind -in @('ActivateGeneratedPackage','ArchiveGeneratedPackage')) {
+        if ($job.Main -ieq 'TldModManager.dll' -or $job.Main -inotmatch '\.dll$' -or
+            $job.Members.Count -lt 2 -or $job.Members.Count -gt 128) { throw 'Invalid generated package.' }
+        $archive = if ($job.Kind -eq 'ArchiveGeneratedPackage') { FlatArchiveDirectory $job } else { $null }
+        $seen = @{}
+        $members = @(foreach ($member in $job.Members) {
+            $name = [IO.Path]::GetFileName($member.Source)
+            $parent = Split-Path -Parent $member.Source
+            if (($name -cne $job.Main -and $name -inotmatch '\.modcomponent$') -or $seen.ContainsKey($name) -or
+                $parent -notin @($mods,$disabled) -or $member.Source -ne (PackagePath $name $parent) -or
+                (!$archive -and $member.Destination -ne (PackagePath $name $to)) -or $member.Hash -cnotmatch '^[A-F0-9]{64}$') {
+                throw 'Invalid generated package member.'
+            }
+            $seen[$name] = $member
+            if ($archive) { @{Source=$member.Source; Destination=(PackagePath $name $archive); Hash=$member.Hash} }
+            else { $member }
+        })
+        if (!$seen.ContainsKey($job.Main)) { throw 'Generated package entry point is missing.' }
+        if ($archive) {
+            $files = @(foreach ($name in $seen.Keys) {
+                @{Relative=$name; Hash=$seen[$name].Hash; Staged=$seen[$name].Source}
+            })
+            AssertInstallManifest @{ Kind='InstallFlatPackage'; Package=@{Main=$job.Main; Files=$files}; Manifest=$job.Manifest }
+        }
+        return $members
+    }
+    if ($job.Kind -eq 'ArchiveFlatPackage') {
+        $from = if ($job.Disabled -eq $true) { $disabled } else { $mods }
+        $to = FlatArchiveDirectory $job
+    } elseif ($job.Kind -eq 'RestoreFlatPackage') {
+        $from = FlatArchiveDirectory $job
+        $to = if ($job.Disabled -eq $true) { $disabled } else { $mods }
+    }
+    if ($job.Main -ieq 'TldModManager.dll' -or $job.Main -inotmatch '\.(dll|modcomponent)$') { throw 'Invalid flat package entry point.' }
+    $owner = if ($job.Kind -eq 'RestoreFlatPackage') { PackagePath 'ownership.json' $from }
+        else { FlatOwnershipPath @{Package=@{Main=$job.Main}} }
+    if ((Digest $owner) -ne $job.OwnerHash) { throw 'Flat package ownership changed.' }
+    $manifest = Get-Content -LiteralPath $owner -Raw | ConvertFrom-Json
+    if ($manifest.SchemaVersion -ne 1 -or $manifest.PackageId -cnotmatch '^[A-F0-9]{64}$' -or
+        @($manifest.Members | Where-Object Role -CEQ 'EntryPoint').Count -ne 1 -or
+        (($job.Main -imatch '\.modcomponent$') -and ($manifest.Members.Count -ne 1 -or !$manifest.Content)) -or
+        (($job.Main -imatch '\.dll$') -and ($manifest.Members.Count -lt 2 -or $manifest.Content)) -or $manifest.Members.Count -gt 128) {
+        throw 'Invalid flat package ownership.'
+    }
+    if ($manifest.ResourceRoot -and ($manifest.ResourceRoot -cnotmatch '^[a-zA-Z0-9!][a-zA-Z0-9 _.!-]{0,149}$' -or
+        $manifest.ArchiveHash -cnotmatch '^[A-F0-9]{64}$')) { throw 'Invalid declared resource directory.' }
+    $seen = @{}
+    $publishing = $job.Kind -eq 'RestoreFlatPackage' -or ($job.Kind -eq 'ActivateFlatPackage' -and $job.Enable -eq $true)
+    foreach ($file in @($manifest.Members | Sort-Object { if (($_.Role -ceq 'EntryPoint') -eq $publishing) { 1 } else { 0 } })) {
+        $role = FlatMemberRole $job.Main $file.Target $manifest.ResourceRoot
+        if (!$role -or $file.Role -cne $role -or $seen.ContainsKey($file.Target) -or
+            $file.Hash -cnotmatch '^[A-F0-9]{64}$') { throw 'Invalid flat package member.' }
+        $seen[$file.Target] = $true
+        @{Relative=$file.Target; Source=(PackagePath $file.Target $from); Destination=(PackagePath $file.Target $to); Hash=$file.Hash}
+    }
+}
+
+function PackageManifestBytes($manifest) {
+    return ,(RecoveryTextBytes (ConvertTo-Json -InputObject $manifest -Depth 6 -Compress))
+}
+
+function PluginOwnershipPath($manifest) {
+    $folder = Join-Path $root 'PackageInventory'
+    RequireChild $folder $root
+    $prefix = if ($manifest.Plugin -eq $true) { 'plugin-' } else { 'single-' }
+    return (PackagePath ($prefix + $manifest.Members[0].Target + '.json') $folder)
+}
+
+function HasStandaloneOwnership($manifest) {
+    return ($manifest -and $manifest.Members.Count -eq 1 -and $manifest.Members[0].Role -ceq 'EntryPoint' -and
+        $manifest.Members[0].Target -inotmatch '[/\\]' -and $manifest.Members[0].Target -imatch '\.dll$' -and
+        $manifest.Members[0].Target -ine 'TldModManager.dll')
+}
+
+function CapturePluginOwnership($manifest) {
+    $owner = PluginOwnershipPath $manifest
+    $record = PackageManifestPath $manifest
+    $hash = Digest $record
+    $capture = Join-Path $recoveryDirectory ([Guid]::NewGuid().ToString('N') + '.plugin-owner')
+    CaptureSource $owner $capture $hash
+}
+
+function PublishStandaloneOwnership($manifest, $original) {
+    if (!(HasStandaloneOwnership $manifest)) { return }
+    $owner = PluginOwnershipPath $manifest
+    $record = PackageManifestPath $manifest
+    $hash = Digest $record
+    if ((Test-Path -LiteralPath $owner -PathType Leaf) -and (Digest $owner) -eq $hash) { return }
+    $folder = Split-Path -Parent $owner
+    New-Item -ItemType Directory -Force -Path $folder | Out-Null
+    $temporary = Join-Path $folder ([Guid]::NewGuid().ToString('N') + '.draft')
+    try {
+        CopyDurable $record $temporary
+        if ((Digest $temporary) -ne $hash) { throw 'Standalone ownership copy verification failed.' }
+        if ($original.Plugin -eq $true) { CapturePluginOwnership $original }
+        Record 'StandaloneOwnershipPublishStarted' $temporary $owner $hash
+        AssertGameStopped
+        if ($manifest.Plugin -ne $true -and (Test-Path -LiteralPath $owner -PathType Leaf)) {
+            $capture = Join-Path $recoveryDirectory ([Guid]::NewGuid().ToString('N') + '.single-owner')
+            [IO.File]::Replace($temporary, $owner, $capture)
+        } else { [IO.File]::Move($temporary, $owner) }
+        if ((Digest $owner) -ne $hash) { throw 'Standalone ownership verification failed.' }
+        Record 'StandaloneOwnershipVerified' '' $owner $hash
+    } finally {
+        if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary }
+    }
+}
+
+function PublishPackageManifest($manifest) {
+    if (!$manifest) { return }
+    $path = PackageManifestPath $manifest
+    $directory = Split-Path -Parent $path
+    RequireChild $path $directory
+    $expected = [IO.Path]::GetFileNameWithoutExtension($path).Split('-')[1]
+    if (!(Test-Path -LiteralPath $path)) {
+        New-Item -ItemType Directory -Force -Path $directory | Out-Null
+        $draft = Join-Path $directory ([Guid]::NewGuid().ToString('N') + '.tmp')
+        try {
+            $bytes = PackageManifestBytes $manifest
+            $stream = [IO.File]::Open($draft,'CreateNew','Write','None')
+            try { $stream.Write($bytes,0,$bytes.Length); $stream.Flush($true) }
+            finally { $stream.Dispose() }
+            if ((Digest $draft) -ne $expected) { throw 'Package manifest staging verification failed.' }
+            Record 'PackageManifestPublishStarted' $draft $path $expected
+            AssertGameStopped
+            [IO.File]::Move($draft,$path)
+        } finally {
+            if (Test-Path -LiteralPath $draft) { Remove-Item -LiteralPath $draft }
+        }
+    }
+    if ((Digest $path) -ne $expected) { throw 'Package manifest verification failed.' }
+    Record 'PackageManifestVerified' '' $path $expected
 }
 
 function InstallPackageDirectory($job, [string]$Mods, [string]$currentSettings, [string]$currentSettingsHash) {
@@ -298,7 +630,7 @@ function InstallPackageDirectory($job, [string]$Mods, [string]$currentSettings, 
     }
 }
 
-function RemovePackageDirectory($job, [string]$Mods, [string]$backupRoot) {
+function RemovePackageDirectory($job, [string]$Mods, [string]$backupRoot, [switch]$IncludeKnownModData) {
     $package = $job.Package
     $source = PackagePath $package.Folder $Mods
     if ((PackagePath $package.Main $source) -ne $job.Source) {
@@ -306,7 +638,7 @@ function RemovePackageDirectory($job, [string]$Mods, [string]$backupRoot) {
     }
     if ($package.Folder.Contains('/') -or (PackagePath $package.Main $source) -ne $job.Source) { throw 'Invalid owned package location.' }
     if ((Digest $job.Source) -ne $job.Original) { throw 'The installed mod changed before removal.' }
-    $settings = CheckOwnedPackage $package $source -AllowSettings
+    $userData = @(CheckOwnedPackage $package $source -AllowSettings -IncludeKnownModData:$IncludeKnownModData)
     $inventory = Join-Path $root 'PackageInventory'
     RequireChild $inventory $root
     $receipt = PackagePath ($package.Folder + '.json') $inventory
@@ -314,7 +646,18 @@ function RemovePackageDirectory($job, [string]$Mods, [string]$backupRoot) {
     New-Item -ItemType Directory -Path $backup -Force | Out-Null
     $backupReceipt = Get-Content -LiteralPath $receipt -Raw | ConvertFrom-Json
     $receiptHash = Digest $receipt
-    if ($settings) { $backupReceipt | Add-Member -NotePropertyName SettingsHash -NotePropertyValue (Digest $settings) -Force }
+    $settingsName = [IO.Path]::ChangeExtension($package.Main, '.json')
+    $userDataHashes = @{}
+    foreach ($path in $userData) {
+        $name = [IO.Path]::GetFileName($path)
+        $userDataHashes[$name] = Digest $path
+    }
+    if ($userDataHashes.ContainsKey($settingsName)) {
+        $backupReceipt | Add-Member -NotePropertyName SettingsHash -NotePropertyValue $userDataHashes[$settingsName] -Force
+    }
+    if ($IncludeKnownModData -and $userDataHashes.Count) {
+        $backupReceipt | Add-Member -NotePropertyName UserDataHashes -NotePropertyValue $userDataHashes -Force
+    }
     $backupReceipt | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $backup 'package.json') -Encoding UTF8
     Set-Content -LiteralPath (Join-Path $backup 'sha256.txt') -Value $job.Original -Encoding Ascii
     $archived = Join-Path $backup $package.Folder
@@ -322,10 +665,13 @@ function RemovePackageDirectory($job, [string]$Mods, [string]$backupRoot) {
     AssertGameStopped
     [IO.Directory]::Move($source, $archived)
     try {
-        [void](CheckOwnedPackage $package $archived -AllowSettings)
+        $archivedData = @(CheckOwnedPackage $package $archived -AllowSettings -IncludeKnownModData:$IncludeKnownModData)
         if ((Digest (PackagePath $package.Main $archived)) -ne $job.Original) { throw 'Archived package DLL changed.' }
-        if ($settings -and (Digest (PackagePath ([IO.Path]::GetFileName($settings)) $archived)) -ne $backupReceipt.SettingsHash) {
-            throw 'Archived package settings changed.'
+        if ($archivedData.Count -ne $userDataHashes.Count) { throw 'Archived package user data changed.' }
+        foreach ($path in $archivedData) {
+            if ((Digest $path) -ne $userDataHashes[[IO.Path]::GetFileName($path)]) {
+                throw 'Archived package user data changed.'
+            }
         }
         Record 'PackageArchiveVerified' $source $archived $job.Original
         CaptureSource $receipt (Join-Path $backup 'ownership.original') $receiptHash
@@ -379,47 +725,62 @@ function DiscardInstallPayload($job) {
         if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path }
     }
 }
+function PublishSourceReceipt($job) {
+    if ($job.Repository -match '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$') {
+        try {
+            $sources = Join-Path $root 'InstallSources'
+            RequireChild $sources $root
+            New-Item -ItemType Directory -Force -Path $sources | Out-Null
+            $receipt = Join-Path $sources ($job.Hash + '.txt')
+            RequireChild $receipt $sources
+            if (Test-Path -LiteralPath $receipt) {
+                AssertEquivalentSourceReceipt $receipt $job
+                Record 'SourceReceiptVerified' '' $receipt (Digest $receipt)
+                return
+            }
+            $metadata = @(SourceReceiptLines $job)
+            $receiptDraft = Join-Path $sources ([Guid]::NewGuid().ToString('N') + '.draft')
+            Set-Content -LiteralPath $receiptDraft -Value $metadata -Encoding UTF8
+            try {
+                $receiptHash = Digest $receiptDraft
+                if (Test-Path -LiteralPath $receipt) {
+                    AssertEquivalentSourceReceipt $receipt $job
+                    $receiptHash = Digest $receipt
+                } else {
+                    Record 'SourceReceiptPublishStarted' $receiptDraft $receipt $receiptHash
+                    AssertGameStopped
+                    [IO.File]::Move($receiptDraft,$receipt)
+                }
+                if ((Digest $receipt) -ne $receiptHash) { throw 'Publisher receipt verification failed.' }
+                Record 'SourceReceiptVerified' '' $receipt $receiptHash
+            } finally {
+                if (Test-Path -LiteralPath $receiptDraft) { Remove-Item -LiteralPath $receiptDraft }
+            }
+        } catch { throw "Publisher receipt could not be committed: $_" }
+    }
+}
+
 function ApplyInstall($job, [string]$Mods, [string]$settings, [string]$settingsHash) {
     $temporary = $null
     try {
         if ($job.Package) { InstallPackageDirectory $job $Mods $settings $settingsHash } else {
-        RequireChild $job.Destination $Mods
+        $locations = StandaloneRoots $Mods $job.Manifest
+        RequireChild $job.Destination $locations.Active
+        AssertPluginInstallTarget $Mods $job.Destination $job.Manifest
         RequireChild $job.Staged (Join-Path $root 'Staging')
         if ([IO.Path]::GetFileName($job.Destination) -eq 'TldModManager.dll') { throw 'The manager cannot be installed through this operation.' }
-        if ((Test-Path -LiteralPath $job.Destination) -or (Test-Path -LiteralPath (Join-Path $root ('Disabled\Mods\' + [IO.Path]::GetFileName($job.Destination))))) { throw 'The installation destination is occupied.' }
+        if ((Test-Path -LiteralPath $job.Destination) -or (Test-Path -LiteralPath (Join-Path $locations.Disabled ([IO.Path]::GetFileName($job.Destination))))) { throw 'The installation destination is occupied.' }
         if ((Digest $job.Staged) -ne $job.Hash) { throw 'The staged DLL failed SHA-256 verification.' }
         $temporary = $job.Destination + '.' + [Guid]::NewGuid().ToString('N') + '.tmp'
-        Copy-Item -LiteralPath $job.Staged -Destination $temporary
+        New-Item -ItemType Directory -Force -Path $locations.Active | Out-Null
+        CopyDurable $job.Staged $temporary
         if ((Digest $temporary) -ne $job.Hash) { throw 'Installation copy verification failed.' }
         AssertGameStopped
         [IO.File]::Move($temporary, $job.Destination)
         }
-        if ($job.Repository -match '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$') {
-            try {
-                $sources = Join-Path $root 'InstallSources'
-                RequireChild $sources $root
-                New-Item -ItemType Directory -Force -Path $sources | Out-Null
-                $receipt = Join-Path $sources ($job.Hash + '.txt')
-                RequireChild $receipt $sources
-                $metadata = @(SourceReceiptLines $job)
-                $receiptDraft = Join-Path $sources ([Guid]::NewGuid().ToString('N') + '.draft')
-                Set-Content -LiteralPath $receiptDraft -Value $metadata -Encoding UTF8
-                try {
-                    $receiptHash = Digest $receiptDraft
-                    if (Test-Path -LiteralPath $receipt) {
-                        if ((Digest $receipt) -ne $receiptHash) { throw 'A different publisher receipt already exists.' }
-                    } else {
-                        Record 'SourceReceiptPublishStarted' $receiptDraft $receipt $receiptHash
-                        AssertGameStopped
-                        [IO.File]::Move($receiptDraft,$receipt)
-                    }
-                    if ((Digest $receipt) -ne $receiptHash) { throw 'Publisher receipt verification failed.' }
-                    Record 'SourceReceiptVerified' '' $receipt $receiptHash
-                } finally {
-                    if (Test-Path -LiteralPath $receiptDraft) { Remove-Item -LiteralPath $receiptDraft }
-                }
-            } catch { throw "Publisher receipt could not be committed: $_" }
-        }
+        PublishSourceReceipt $job
+        PublishPackageManifest $job.Manifest
+        PublishStandaloneOwnership $job.Manifest $null
         Log "Installed SHA-256 $($job.Hash) to $($job.Destination)"
 
     } finally {
@@ -448,6 +809,7 @@ function ApplyInstallGroup($job, [string]$Mods) {
                 } else {
                     $captured = Join-Path $rollback ([Guid]::NewGuid().ToString('N') + '.original')
                     CaptureSource $item.Destination $captured $item.Hash
+                    if ($item.Manifest.Plugin -eq $true) { CapturePluginOwnership $item.Manifest }
                 }
             } catch { Log "Install rollback failed for $($item.Destination): $_" }
         }
@@ -459,11 +821,13 @@ function ApplyUninstall($job, [string]$Mods) {
         if ($job.Package) {
             $packageBackups = Join-Path $root 'Uninstalled'
             RequireChild $packageBackups $root
-            [void](RemovePackageDirectory $job $Mods $packageBackups)
+            [void](RemovePackageDirectory $job $Mods $packageBackups -IncludeKnownModData)
+        PublishPackageManifest $job.OriginalManifest
             return
         }
         $parent = [IO.Path]::GetDirectoryName($job.Source)
-        $allowed = if ($parent -eq $Mods) { $Mods } else { Join-Path $root 'Disabled\Mods' }
+        $locations = StandaloneRoots $Mods $job.OriginalManifest $job.Source $job.Original
+        $allowed = if ($parent -eq $locations.Active) { $locations.Active } else { $locations.Disabled }
         RequireChild $job.Source $allowed
         if ([IO.Path]::GetFileName($job.Source) -eq 'TldModManager.dll') { throw 'The manager cannot be uninstalled.' }
         if ((Digest $job.Source) -ne $job.Original) { throw 'The installed DLL changed since uninstall was scheduled.' }
@@ -471,6 +835,8 @@ function ApplyUninstall($job, [string]$Mods) {
         RequireChild $uninstalled $root
         $archive = WriteBackup $job $uninstalled
         CaptureSource $job.Source (Join-Path $archive 'captured.original') $job.Original
+        PublishPackageManifest $job.OriginalManifest
+        if ($job.OriginalManifest.Plugin -eq $true) { CapturePluginOwnership $job.OriginalManifest }
         Log "Uninstalled $($job.Source)"
 
 }
@@ -482,7 +848,7 @@ function ApplyUninstallGroup($job, [string]$Mods) {
         $failure = $_
         if (!$script:journalFailed -and !$script:gameStartedDuringApply -and (Test-Path -LiteralPath $job.Removal.Source)) {
             $reverse = @(foreach ($move in $job.Moves) {
-                [pscustomobject]@{Source=$move.Destination;Destination=$move.Source;Original=$move.Original;Version=$move.Version;Package=$move.Package}
+                [pscustomobject]@{Source=$move.Destination;Destination=$move.Source;Original=$move.Original;Version=$move.Version;Package=$move.Package;OriginalManifest=$move.OriginalManifest}
             })
             ApplyActivationGroup $reverse $Mods
         }
@@ -559,6 +925,34 @@ function Invoke-ActivationRecovery([string]$Action) {
     Remove-Item -LiteralPath $Plan
 }
 
+function FileOperationPhases([string[]]$phases) {
+    $phases | Where-Object { $_ -cnotin @('RestartDelegated','ExplorerLauncherStarted','WaitingForSteamExit',
+        'SteamLaunchStarting','SteamLaunchRequested','GameProcessObserved','RestartFailed','ReleaseMetadataPrepared') }
+}
+
+function TestPreflightOnly([string[]]$phases) {
+    return $phases.Count -gt 0 -and @($phases | Where-Object { $_ -cne 'PreflightFailed' }).Count -eq 0
+}
+
+function RequestSteamRestart {
+    try {
+        $worker = Get-Process -Id $PID
+        $exe = Join-Path (Split-Path -LiteralPath $batch.Mods) 'tld.exe'
+        $windows = (New-Object -ComObject Shell.Application).Windows()
+        $handle = 0
+        $desktop = $windows.FindWindowSW(0, 0, 8, [ref]$handle, 1)
+        if (!$desktop -or !$desktop.Document.Application) { throw 'Explorer desktop broker is unavailable.' }
+        $arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" -Plan "{1}" -Mode Launch -WorkerPid {2} -WorkerStarted {3} -GameExe "{4}"' -f $PSCommandPath,$Plan,$PID,$worker.StartTime.ToUniversalTime().Ticks,$exe
+        Record 'RestartDelegated'
+        $desktop.Document.Application.ShellExecute("$PSHOME\powershell.exe", $arguments, $root, 'open', 0)
+    } catch {
+        if ($script:journalFailed) { throw }
+        Record 'RestartFailed' -Detail $_.Exception.Message
+        Log "Could not delegate Steam restart: $_"
+        exit 2
+    }
+}
+
 function Wait-SteamReady {
     $steam = Get-Process steam -ErrorAction SilentlyContinue | Where-Object Path | Select-Object -First 1
     if (!$steam) { throw 'Steam is not running. Start the game from the Steam Library.' }
@@ -584,13 +978,17 @@ if ($Mode -eq 'Launch') {
         if ($worker -and $worker.StartTime.ToUniversalTime().Ticks -eq $WorkerStarted -and
             !$worker.WaitForExit(30000)) { throw 'Transaction helper did not exit.' }
         RequireChild $Plan $root
-        if ((Test-Path -LiteralPath $Plan) -or !(Test-Path -LiteralPath $journal)) {
-            throw 'The transaction has not been closed.'
-        }
+        RequireChild $journal $root
         $phases = @(Get-Content -LiteralPath $journal | ForEach-Object {
-            try { (ConvertFrom-Json -InputObject $_).Phase } catch {}
+            $phase = (ConvertFrom-Json -InputObject $_ -ErrorAction Stop).Phase
+            if ($phase -isnot [string] -or !$phase) { throw 'The transaction journal contains an invalid phase.' }
+            $phase
         })
-        if ($phases -notcontains 'FilesVerified' -or $phases[-1] -ne 'RestartDelegated') {
+        $filePhases = @(FileOperationPhases $phases)
+        $verified = $filePhases.Count -gt 0 -and $filePhases[-1] -ceq 'FilesVerified' -and !(Test-Path -LiteralPath $Plan)
+        $deferred = (TestPreflightOnly $filePhases) -and (Test-Path -LiteralPath $Plan -PathType Leaf) -and
+            !(Test-Path -LiteralPath (Join-Path $root ($id + '.recovery')))
+        if ($phases[-1] -cne 'RestartDelegated' -or !($verified -or $deferred)) {
             throw 'The transaction did not authorize restart.'
         }
         $parent = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId = $PID"
@@ -611,17 +1009,134 @@ if ($Mode -eq 'Launch') {
         Record 'GameProcessObserved' "$($restarted.Id)"
         exit 0
     } catch {
-        Record 'RestartFailed'
-        Log "Restart failed after verified file operations: $_"
+        if ($script:journalFailed) { throw }
+        Record 'RestartFailed' -Detail $_.Exception.Message
+        Log "Steam restart failed: $_"
         exit 2
     }
 }
 
-if ($WaitForGamePid -gt 0 -and $Mode -in @('Complete','Rollback')) {
+if ($WaitForGamePid -gt 0 -and $Mode -in @('Complete','Rollback','Retry','Cancel')) {
     $previousGame = Get-Process -Id $WaitForGamePid -ErrorAction SilentlyContinue
     if ($previousGame -and ($previousGame.Name -ne 'tld' -or !$previousGame.WaitForExit(120000))) {
         throw 'Recovery stopped while waiting for the game to exit.'
     }
+}
+
+function FlatRepairOriginals($job) {
+    $owner = FlatOwnershipPath $job
+    if ($job.RepairOwnerHash -cnotmatch '^[A-F0-9]{64}$' -or (Digest $owner) -ne $job.RepairOwnerHash) {
+        throw 'The installed package ownership changed before repair.'
+    }
+    $record = Get-Content -LiteralPath $owner -Raw | ConvertFrom-Json
+    AssertInstallManifest @{ Kind='InstallFlatPackage'; Package=$job.Package; Manifest=$record }
+    if ($record.PackageId -cne $job.Manifest.PackageId -or $record.Version -cne $job.Package.Version -or
+        @($job.RepairOriginals).Count -ne $job.Package.Files.Count) {
+        throw 'The backup does not match the managed package being repaired.'
+    }
+    $originals = @{}
+    foreach ($original in $job.RepairOriginals) {
+        if (!$original.Relative -or $originals.ContainsKey($original.Relative) -or
+            ($original.Hash -ne '' -and $original.Hash -cnotmatch '^[A-F0-9]{64}$')) {
+            throw 'Invalid package repair snapshot.'
+        }
+        $originals.Add($original.Relative, [string]$original.Hash)
+    }
+    return $originals
+}
+
+function ReadRepairOwnership([string]$path, [string]$ownership) {
+    RequireChild $path $ownership
+    if ((Get-Item -LiteralPath $path -Force).Length -gt 256KB) { throw 'Package ownership record is too large.' }
+    $record = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
+    $name = [IO.Path]::GetFileNameWithoutExtension($path)
+    $members = @{}
+    if ($record.Members) {
+        $entry = @($record.Members | Where-Object Role -CEQ 'EntryPoint')
+        if ($record.SchemaVersion -ne 1 -or $record.PackageId -cnotmatch '^[A-F0-9]{64}$' -or $entry.Count -ne 1) {
+            throw 'Invalid managed package ownership.'
+        }
+        $main = $entry[0].Target
+        $plugin = $record.Plugin -eq $true
+        $prefix = if ($plugin) { 'plugin-' } elseif ($name -ieq ('flat-' + $main)) { 'flat-' } else { 'single-' }
+        if ($name -ine ($prefix + $main) -or ($prefix -ne 'flat-' -and $record.Members.Count -ne 1)) {
+            throw 'Invalid package ownership filename.'
+        }
+        $files = $record.Members
+    } else {
+        if (!$record.Folder -or $record.Folder -ine $name -or !$record.Main -or $record.Main.Contains('/') -or !$record.Files) {
+            throw 'Invalid folder package ownership.'
+        }
+        $main = $record.Folder + '/' + $record.Main
+        $plugin = $false
+        $files = @($record.Files | ForEach-Object { @{ Target=($record.Folder + '/' + $_.Relative); Hash=$_.Hash } })
+    }
+    if ($files.Count -lt 1 -or $files.Count -gt 128 -or [IO.Path]::GetFileName($main) -ieq 'TldModManager.dll') {
+        throw 'Invalid repair ownership scope.'
+    }
+    foreach ($file in $files) {
+        if (!$file.Target -or $members.ContainsKey($file.Target) -or $file.Hash -cnotmatch '^[A-F0-9]{64}$') {
+            throw 'Invalid package ownership member.'
+        }
+        $members.Add($file.Target, $file.Hash)
+    }
+    if (!$members.ContainsKey($main)) { throw 'Package ownership has no entry point.' }
+    return @{ Main=$main; Plugin=$plugin; Members=$members }
+}
+
+function ReadPackageRepair($job, [string]$mods) {
+    $ownership = Join-Path $root 'PackageInventory'
+    RequireChild $ownership $root
+    $name = [string]$job.RepairReceipt
+    if (!$name -or $name.Contains('/') -or $name -inotmatch '\.json$') { throw 'Invalid package ownership reference.' }
+    $receipt = PackagePath $name $ownership
+    if ($job.RepairOwnerHash -cnotmatch '^[A-F0-9]{64}$' -or (Digest $receipt) -cne $job.RepairOwnerHash) {
+        throw 'Package ownership changed before repair.'
+    }
+    $owned = ReadRepairOwnership $receipt $ownership
+    $locations = StandaloneRoots $mods @{Plugin=$owned.Plugin}
+    if ($owned.Main -ine $job.Package.Main -or $job.Package.Files.Count -lt 1 -or
+        $job.Package.Files.Count -gt $owned.Members.Count -or @($job.RepairOriginals).Count -ne $job.Package.Files.Count) {
+        throw 'Invalid package repair scope.'
+    }
+    $originals = @{}
+    foreach ($original in $job.RepairOriginals) {
+        if (!$original.Relative -or $originals.ContainsKey($original.Relative) -or
+            ($original.Hash -ne '' -and $original.Hash -cnotmatch '^[A-F0-9]{64}$')) {
+            throw 'Invalid package repair snapshot.'
+        }
+        $originals.Add($original.Relative, [string]$original.Hash)
+    }
+    $targets = @{}
+    foreach ($file in $job.Package.Files) {
+        $relative = [string]$file.Relative
+        $fileName = [IO.Path]::GetFileName($relative)
+        $mainSettings = [IO.Path]::GetFileNameWithoutExtension($owned.Main) + '.json'
+        if ($relative -ine $owned.Main -and ($relative -imatch '(^|/)(userdata|config|settings|saves|savegames)/' -or
+            $fileName -imatch '\.(cfg|ini|toml|yaml|yml|sav|save|savegame|defaults)$' -or $fileName -ieq $mainSettings -or
+            $fileName -imatch '(^|\.)(config|settings)\.json$')) {
+            throw 'A package repair cannot modify a user data file.'
+        }
+        if (!$owned.Members.ContainsKey($relative) -or $file.Hash -cne $owned.Members[$relative] -or
+            !$originals.ContainsKey($relative) -or $originals[$relative] -ceq $file.Hash -or $targets.ContainsKey($relative)) {
+            throw 'The staged file is outside the required package repair scope.'
+        }
+        $target = PackagePath $relative $locations.Active
+        if ((Test-Path -LiteralPath $target -PathType Container) -or
+            (Test-Path -LiteralPath (PackagePath $relative $locations.Disabled))) {
+            throw 'A package repair target is occupied or disabled.'
+        }
+        $targets.Add($relative, $target)
+    }
+    foreach ($otherPath in @(Get-ChildItem -LiteralPath $ownership -Filter '*.json' -File -ErrorAction Stop)) {
+        if ($otherPath.FullName -ieq $receipt) { continue }
+        $other = ReadRepairOwnership $otherPath.FullName $ownership
+        if ($other.Plugin -ne $owned.Plugin) { continue }
+        foreach ($relative in $targets.Keys) {
+            if ($other.Members.ContainsKey($relative)) { throw 'A required repair target is also owned by another package.' }
+        }
+    }
+    return @{ Originals=$originals; Targets=$targets }
 }
 
 function TestBatchPreflight {
@@ -633,13 +1148,61 @@ function TestBatchPreflight {
         if (Test-Path -LiteralPath $path -PathType Leaf) { return (Digest $path) }
         return $null
     }
-    function CheckStage([string]$path, [string]$hash) {
+    function AssertNoFlatOwnership([string]$path) {
+        if (!$path) { return }
+        $file = [IO.Path]::GetFileName($path)
+        $owner = Join-Path (Join-Path $root 'PackageInventory') ('flat-' + $file + '.json')
+        if (Test-Path -LiteralPath $owner) { throw 'Preflight: use a package-wide operation for this managed multi-file package.' }
+    }
+    function CheckStage([string]$path, [string]$hash, [string]$originalName) {
         RequireChild $path (Join-Path $root 'Staging')
+        $size = (Get-Item -LiteralPath $path -Force).Length
+        $limit = switch ([IO.Path]::GetExtension($originalName).ToLowerInvariant()) {
+            '.dll' { $packageSizePolicy.dllBytes; break }
+            '.modcomponent' { $packageSizePolicy.archiveBytes; break }
+            default { $packageSizePolicy.expandedBytes }
+        }
+        if ($size -le 0 -or $size -gt $limit) {
+            throw "Preflight: staged package member '$originalName' exceeds the size policy (maximum $limit bytes)."
+        }
         if ((Digest $path) -ne $hash) { throw 'Preflight: staged SHA-256 mismatch.' }
+        return [long]$size
     }
     function CheckJob($job) {
         switch ($job.Kind) {
             'ActivationGroup' { foreach ($move in $job.Moves) { CheckMove $move }; return }
+            { $_ -in 'ActivateFlatPackage','ActivateGeneratedPackage','ArchiveGeneratedPackage','ArchiveFlatPackage','RestoreFlatPackage' } {
+                $owner = FlatOwnershipPath @{Package=@{Main=$job.Main}}
+                if ($job.Kind -in @('ArchiveFlatPackage','ArchiveGeneratedPackage') -and (Test-Path -LiteralPath (FlatArchiveDirectory $job))) {
+                    throw 'Flat backup destination is occupied.'
+                }
+                if ($job.Kind -eq 'RestoreFlatPackage' -and ((Test-Path -LiteralPath $owner) -or (ReadState $owner))) {
+                    throw 'Flat package ownership is already present.'
+                }
+                foreach ($member in @(FlatActivationMembers $job $mods)) {
+                    if ((ReadState $member.Source) -ne $member.Hash) { throw 'Package source changed.' }
+                    if ($job.Kind -eq 'ActivateGeneratedPackage' -and $member.Source -eq $member.Destination) {
+                        $other = if ($job.Enable -eq $true) { $disabled } else { $mods }
+                        if (Test-Path -LiteralPath (PackagePath ([IO.Path]::GetFileName($member.Source)) $other)) {
+                            throw 'Generated component has an occupied alternate location.'
+                        }
+                        continue
+                    }
+                    if ((ReadState $member.Destination) -or (Test-Path -LiteralPath $member.Destination)) {
+                        throw 'Package destination is occupied.'
+                    }
+                    if ($job.Kind -eq 'RestoreFlatPackage') {
+                        $other = if ($job.Disabled -eq $true) { $mods } else { $disabled }
+                        if (Test-Path -LiteralPath (PackagePath $member.Relative $other)) {
+                            throw 'The opposite activation location is occupied.'
+                        }
+                    }
+                    if ($job.Kind -ne 'RestoreFlatPackage') { $state[$member.Source] = $null }
+                    $state[$member.Destination] = $member.Hash
+                }
+                if ($job.Kind -eq 'ArchiveFlatPackage') { $state[$owner] = $null }
+                return
+            }
             'InstallGroup' {
                 foreach ($item in $job.Installs) { CheckJob $item }
                 foreach ($move in $job.Moves) { CheckMove $move }
@@ -651,30 +1214,128 @@ function TestBatchPreflight {
                 return
             }
         }
+        if ($job.Kind -eq 'RepairPackage') {
+            $repair = ReadPackageRepair $job $mods
+            $total = 0L
+            foreach ($file in $job.Package.Files) {
+                $total += CheckStage $file.Staged $file.Hash $file.Relative
+                if ($total -gt $packageSizePolicy.expandedBytes) { throw 'Preflight: repair exceeds the expanded package size limit.' }
+                $target = $repair.Targets[$file.Relative]
+                if ($state.ContainsKey($target) -or [string](ReadState $target) -cne $repair.Originals[$file.Relative]) {
+                    throw 'Preflight: a package repair target changed after review.'
+                }
+                $state[$target] = $file.Hash
+            }
+            return
+        }
         if ($job.Package -and $job.Kind -ne 'Uninstall') {
-            foreach ($file in $job.Package.Files) { CheckStage $file.Staged $file.Hash }
-            if ($job.Package.Settings) { CheckStage $job.Package.Settings.Staged $job.Package.Settings.Hash }
-        } elseif ($job.Staged) { CheckStage $job.Staged $job.Hash }
+            $total = 0L
+            foreach ($file in $job.Package.Files) { $total += CheckStage $file.Staged $file.Hash $file.Relative }
+            if ($job.Package.Settings) {
+                $total += CheckStage $job.Package.Settings.Staged $job.Package.Settings.Hash $job.Package.Settings.Relative
+            }
+            $maximum = if ($job.Package.SplitRelease -eq $true) { $packageSizePolicy.archiveBytes } else { $packageSizePolicy.expandedBytes }
+            if ($total -gt $maximum) { throw 'Preflight: package members exceed the combined size limit.' }
+        } elseif ($job.Staged) { [void](CheckStage $job.Staged $job.Hash ([IO.Path]::GetFileName($job.Destination))) }
+        AssertInstallManifest $job
+        if ($job.Kind -eq 'InstallFlatPackage') {
+            if (!$job.Manifest -or (($job.Package.Main -imatch '\.modcomponent$') -and ($job.Package.Files.Count -ne 1 -or !$job.Manifest.Content)) -or
+                (($job.Package.Main -imatch '\.dll$') -and ($job.Package.Files.Count -lt 2 -or $job.Manifest.Content)) -or
+                $job.Package.Files.Count -gt 128 -or $job.Package.Settings -or
+                $job.Package.Main -ieq 'TldModManager.dll' -or $job.Package.Main -inotmatch '\.(dll|modcomponent)$' -or
+                @($job.Package.Files | Where-Object Relative -CEQ $job.Package.Main).Count -ne 1) {
+                throw 'Preflight: malformed flat package.'
+            }
+            $owner = FlatOwnershipPath $job
+            if ($job.RepairOwnerHash) {
+                $originals = FlatRepairOriginals $job
+                foreach ($file in $job.Package.Files) {
+                    $target = PackagePath $file.Relative $mods
+                    if (!$originals.ContainsKey($file.Relative) -or [string](ReadState $target) -cne $originals[$file.Relative] -or
+                        (Test-Path -LiteralPath $target -PathType Container) -or
+                        (Test-Path -LiteralPath (PackagePath $file.Relative $disabled))) {
+                        throw 'Preflight: a package repair target changed or is occupied.'
+                    }
+                    $state[$target] = $file.Hash
+                }
+                return
+            }
+            if (ReadState $owner) { throw 'Preflight: flat package ownership already exists.' }
+            if ((Test-Path -LiteralPath $owner) -and !$state.ContainsKey($owner)) {
+                throw 'Preflight: flat ownership destination is occupied.'
+            }
+            $state[$owner] = $job.Package.Main
+            if ($job.Package.AdoptExistingPath) {
+                $activePath = PackagePath $job.Package.Main $mods
+                $disabledPath = PackagePath $job.Package.Main $disabled
+                $target = $job.Package.AdoptExistingPath
+                $other = if ($target -ieq $activePath) { $disabledPath } else { $activePath }
+                if (!$job.Manifest.Content -or $job.Package.Files.Count -ne 1 -or
+                    $target -ine $job.Destination -or $target -notin @($activePath,$disabledPath) -or
+                    (ReadState $target) -cne $job.Hash -or (Test-Path -LiteralPath $other)) {
+                    throw 'Preflight: the manual ModComponent or its destination changed.'
+                }
+                return
+            }
+            foreach ($file in $job.Package.Files) {
+                $target = PackagePath $file.Relative $mods
+                if ((ReadState $target) -or ((Test-Path -LiteralPath $target) -and !$state.ContainsKey($target)) -or
+                    (Test-Path -LiteralPath (PackagePath $file.Relative $disabled))) {
+                    throw 'Preflight: flat package destination is occupied.'
+                }
+                $state[$target] = $file.Hash
+            }
+            return
+        }
         if ($job.Kind -eq 'Install') {
-            RequireChild $job.Destination $mods
-            if ((Test-Path -LiteralPath $job.Destination) -or $state.ContainsKey($job.Destination)) {
+            $locations = StandaloneRoots $mods $job.Manifest
+            RequireChild $job.Destination $locations.Active
+            AssertPluginInstallTarget $mods $job.Destination $job.Manifest
+            if ($job.Manifest.Plugin -eq $true -and (Test-Path -LiteralPath (Join-Path $locations.Disabled ([IO.Path]::GetFileName($job.Destination))))) {
+                throw 'Preflight: disabled plugin destination is occupied.'
+            }
+            if ($job.Manifest.Plugin -eq $true) {
+                $owner = PluginOwnershipPath $job.Manifest
+                if ((ReadState $owner) -or (Test-Path -LiteralPath $owner)) { throw 'Plugin ownership destination is occupied.' }
+                $state[$owner] = $job.Hash
+            }
+            if ((ReadState $job.Destination) -or
+                ((Test-Path -LiteralPath $job.Destination) -and !$state.ContainsKey($job.Destination))) {
                 throw 'Preflight: install destination is occupied.'
             }
             $state[$job.Destination] = $job.Hash
             return
         }
+        AssertNoFlatOwnership $job.Source
+        $previous = $null
         if ($job.Package) {
             $folder = Split-Path -Parent $job.Source
             $previous = if ($job.Previous) { $job.Previous } else { $job.Package }
             $originalFolder = if ($state.ContainsKey($job.Source)) { $state[$job.Source + '|origin'] } else { $folder }
             if (!$originalFolder) { throw 'Preflight: package source missing.' }
-            [void](CheckOwnedPackage $previous $originalFolder -AllowSettings)
+            [void](CheckOwnedPackage $previous $originalFolder -AllowSettings -IncludeKnownModData:($job.Kind -eq 'Uninstall'))
         } else {
-            RequireChild $job.Source $(if ((Split-Path -Parent $job.Source) -eq $mods) { $mods } else { $disabled })
+            $locations = StandaloneRoots $mods $job.OriginalManifest $job.Source $job.Original
+            RequireChild $job.Source $(if ((Split-Path -Parent $job.Source) -eq $locations.Active) { $locations.Active } else { $locations.Disabled })
         }
         if ((ReadState $job.Source) -ne $job.Original) { throw 'Preflight: installed SHA-256 mismatch.' }
+        $actualSource = if ($state.ContainsKey($job.Source + '|origin')) { $state[$job.Source + '|origin'] } else { $job.Source }
+        if ($job.Package -and $state.ContainsKey($job.Source + '|origin')) {
+            $actualSource = PackagePath $previous.Main $actualSource
+        }
+        AssertOriginalManifest $job.OriginalManifest $previous $actualSource $job.Original
+        if ($job.Kind -eq 'Uninstall' -and $job.OriginalManifest.Plugin -eq $true) {
+            $state[(PluginOwnershipPath $job.OriginalManifest)] = $null
+        }
         if ($job.Kind -ne 'Uninstall') {
-            RequireChild $job.Destination $(if ((Split-Path -Parent $job.Destination) -eq $mods) { $mods } else { $disabled })
+            if ($job.Package) { $locations = StandaloneRoots $mods $null }
+            if ($job.Staged -and ($job.Manifest.Plugin -eq $true) -ne ($job.OriginalManifest.Plugin -eq $true)) {
+                throw 'A standalone replacement cannot change the plugin role.'
+            }
+            RequireChild $job.Destination $(if ((Split-Path -Parent $job.Destination) -eq $locations.Active) { $locations.Active } else { $locations.Disabled })
+            if ($job.OriginalManifest.Plugin -eq $true -and [IO.Path]::GetFileName($job.Source) -ne [IO.Path]::GetFileName($job.Destination)) {
+                throw 'A plugin replacement cannot change its installed filename.'
+            }
             if ($job.Destination -ne $job.Source -and (ReadState $job.Destination)) { throw 'Preflight: destination occupied.' }
             $state[$job.Destination] = $job.Hash
         }
@@ -683,9 +1344,11 @@ function TestBatchPreflight {
         } elseif ($job.Destination -ne $job.Source) { $state[$job.Source] = $null }
     }
     function CheckMove($move) {
+        AssertNoFlatOwnership $move.Source
+        $locations = StandaloneRoots $mods $move.OriginalManifest $move.Source $move.Original
         $from = Split-Path -Parent $move.Source
-        $to = if ($from -eq $mods) { $disabled } else { $mods }
-        RequireChild $move.Source $(if ($from -eq $mods) { $mods } else { $disabled })
+        $to = if ($from -eq $locations.Active) { $locations.Disabled } else { $locations.Active }
+        RequireChild $move.Source $(if ($from -eq $locations.Active) { $locations.Active } else { $locations.Disabled })
         RequireChild $move.Destination $to
         $source = $move.Source
         $destination = $move.Destination
@@ -698,6 +1361,8 @@ function TestBatchPreflight {
         if ((ReadState $source) -ne $move.Original -or (Test-Path -LiteralPath $move.Destination) -or (ReadState $destination)) {
             throw 'Preflight: activation source or destination changed.'
         }
+        AssertOriginalManifest $move.OriginalManifest $move.Package $source $move.Original
+        if (!$move.Package) { $state[$destination + '|origin'] = $source }
         $state[$source] = $null
         $state[$destination] = $move.Original
     }
@@ -725,8 +1390,34 @@ function GetRecoveryLeaves($jobs) {
 
 function RequireRecoveryPath([string]$path, [string]$mods) {
     $parent = Split-Path -Parent $path
+    if ($parent -in @((Join-Path (Split-Path -Parent $mods) 'Plugins'),(Join-Path $root 'Disabled\Plugins'))) {
+        $pluginLocations = StandaloneRoots $mods @{Plugin=$true}
+        if ([IO.Path]::GetFileName($path) -inotmatch '\.dll$' -or [IO.Path]::GetFileName($path) -ieq 'TldModManager.dll') {
+            throw 'Invalid recovery plugin file.'
+        }
+        RequireChild $path $parent
+        return
+    }
     $disabled = Join-Path $root 'Disabled\Mods'
     $ownership = Join-Path $root 'PackageInventory'
+    $store = Join-Path $root 'PackageStore'
+    $flatBackup = Join-Path $root 'FlatBackups'
+    $backupPrefix = $flatBackup.TrimEnd('\') + '\'
+    if ($path.StartsWith($backupPrefix,[StringComparison]::OrdinalIgnoreCase)) {
+        RequireChild $flatBackup $root
+        $parts = $path.Substring($backupPrefix.Length).Split('\',2)
+        if ($parts.Count -ne 2 -or $parts[0] -cnotmatch '^[a-f0-9]{32}$') { throw 'Invalid flat backup path.' }
+        $backup = Join-Path $flatBackup $parts[0]
+        RequireChild $backup $flatBackup
+        if ((PackagePath ($parts[1].Replace('\','/')) $backup) -ne $path) { throw 'Invalid backup member path.' }
+        return
+    }
+    if ($parent -eq $store) {
+        RequireChild $store $root
+        if ([IO.Path]::GetFileName($path) -cnotmatch '^[A-F0-9]{64}-[A-F0-9]{64}\.json$') { throw 'Invalid package manifest path.' }
+        RequireChild $path $store
+        return
+    }
     if ($parent -notin @($mods,$disabled,(Join-Path $root 'InstallSources'),$ownership)) {
         foreach ($base in @($mods,$disabled)) {
             $prefix = $base.TrimEnd('\') + '\'
@@ -747,9 +1438,50 @@ function RecoveryTextBytes([string]$text) {
     return ,([byte[]]($encoding.GetPreamble() + $encoding.GetBytes($text + [Environment]::NewLine)))
 }
 
+function GetPublishedReleaseTag($job) {
+    $tags = @($job.PublishedTag, $job.Manifest.PublishedTag, $job.Package.PublishedTag | Where-Object { $_ } |
+        Sort-Object -Unique -CaseSensitive)
+    if ($tags.Count -gt 1 -or ($tags.Count -eq 1 -and
+        ($tags[0] -isnot [string] -or $tags[0].Length -gt 200 -or $tags[0] -match '[\x00-\x20\x7f]'))) {
+        throw 'The transaction and package manifest identify different or invalid release tags.'
+    }
+    if ($tags.Count -eq 1) { return $tags[0] }
+}
+
 function SourceReceiptLines($job) {
     $job.Repository
-    if ($job.ReleaseAsset) { $job.ReleaseAsset; [string]$job.TagPrefix; [string]$job.Prereleases; [string]$job.AliasTag }
+    if ($job.ReleaseAsset) {
+        $job.ReleaseAsset; [string]$job.TagPrefix; [string]$job.Prereleases; [string]$job.AliasTag
+        $tag = GetPublishedReleaseTag $job
+        if ($tag) { $tag }
+    }
+}
+
+function AssertEquivalentSourceReceipt([string]$path, $job) {
+    RequireChild $path (Join-Path $root 'InstallSources')
+    if ((Get-Item -LiteralPath $path).Length -gt 4096) { throw 'Publisher receipt is too large.' }
+    $existing = @([IO.File]::ReadAllLines($path))
+    $planned = @(SourceReceiptLines $job)
+    # A legacy repository-only receipt can only match a repository-only plan.
+    if ($existing.Count -eq 4) { $existing += '' }
+    $conflict = "A different publisher receipt already exists for $($job.ReleaseAsset)."
+    if ($existing[0] -ine $planned[0]) { throw $conflict }
+    if ($planned.Count -eq 1 -and $existing.Count -eq 1) { return }
+    if ($planned.Count -notin @(5,6) -or $existing.Count -notin @(5,6) -or
+        $existing[1] -cne $planned[1] -or $existing[2] -cne $planned[2] -or $existing[3] -cne $planned[3]) { throw $conflict }
+    $oldTag = [string]$existing[5]
+    $newTag = [string]$planned[5]
+    if ($oldTag -and $newTag -and $oldTag -cne $newTag) { throw $conflict }
+    if (!$oldTag -and $existing[4] -and $newTag -and $existing[4] -cne $newTag) { throw $conflict }
+    if ($existing[4] -ceq $planned[4]) { return }
+    if (!$planned[4] -and $existing[4] -ceq $newTag) { return }
+    if (!$existing[4] -and $planned[4] -ceq $oldTag -and (!$newTag -or $newTag -ceq $oldTag)) { return }
+    if ($existing[4] -and !$planned[4] -and !$newTag) {
+        $failure = [IO.IOException]::new($conflict + ' The transaction needs verified release metadata.')
+        $failure.Data['NeedsReleaseEvidence'] = $true
+        throw $failure
+    }
+    throw $conflict
 }
 
 function GetRecoveryStates($leaves) {
@@ -777,10 +1509,16 @@ function GetRecoveryStates($leaves) {
         $receipt.Payload = $bytes
         $receipt.PayloadHash = $hash
     }
-    function PackageMembers($package, [string]$directory) {
+    function PlanPackageManifest($manifest) {
+        if (!$manifest) { return }
+        $record = GetState (PackageManifestPath $manifest)
+        SetReceipt $record (PackageManifestBytes $manifest) -RejectConflict
+    }
+    function PackageMembers($package, [string]$directory, [switch]$IncludeKnownModData) {
         foreach ($file in $package.Files) { GetState (PackagePath $file.Relative $directory) }
-        $settings = [IO.Path]::ChangeExtension($package.Main,'.json')
-        if (!($package.Files | Where-Object Relative -eq $settings)) { GetState (PackagePath $settings $directory) }
+        foreach ($relative in @(PackageUserDataNames $package -IncludeKnownModData:$IncludeKnownModData)) {
+            if (!($package.Files | Where-Object Relative -eq $relative)) { GetState (PackagePath $relative $directory) }
+        }
     }
     function Ownership($package) {
         GetState (PackagePath ($package.Folder + '.json') (Join-Path $root 'PackageInventory'))
@@ -800,6 +1538,7 @@ function GetRecoveryStates($leaves) {
     foreach ($job in $leaves) {
         if ($job.Kind -eq 'ActivationGroup') {
             foreach ($move in $job.Moves) {
+                PlanPackageManifest $move.OriginalManifest
                 if ($move.Package) {
                     $owner = Ownership $move.Package
                     if (!$owner.After) { throw 'Managed activation has no ownership receipt.' }
@@ -817,9 +1556,55 @@ function GetRecoveryStates($leaves) {
             }
         } elseif ($job.Kind -eq 'Uninstall') {
             if ($job.Package) {
-                foreach ($member in @(PackageMembers $job.Package (Split-Path -Parent $job.Source))) { SetState $member '' }
+                foreach ($member in @(PackageMembers $job.Package (Split-Path -Parent $job.Source) -IncludeKnownModData)) {
+                    SetState $member ''
+                }
                 SetState (Ownership $job.Package) ''
             } else { SetState (GetState $job.Source) '' }
+        } elseif ($job.Kind -eq 'ArchiveGeneratedPackage') {
+            $archived = GetState (PackagePath 'ownership.json' (FlatArchiveDirectory $job))
+            SetReceipt $archived (PackageManifestBytes $job.Manifest) -RejectConflict
+            foreach ($file in @(FlatActivationMembers $job $mods)) {
+                SetState (GetState $file.Source) ''
+                SetState (GetState $file.Destination) $file.Hash
+            }
+        } elseif ($job.Kind -eq 'ActivateGeneratedPackage') {
+            foreach ($file in @(FlatActivationMembers $job $mods)) {
+                if ($file.Source -ne $file.Destination) {
+                    SetState (GetState $file.Source) ''
+                    SetState (GetState $file.Destination) $file.Hash
+                } else { [void](GetState $file.Source) }
+            }
+        } elseif ($job.Kind -in @('ActivateFlatPackage','ArchiveFlatPackage','RestoreFlatPackage')) {
+            $owner = GetState (FlatOwnershipPath @{Package=@{Main=$job.Main}})
+            if ($job.Kind -ne 'ActivateFlatPackage') {
+                $archived = GetState (PackagePath 'ownership.json' (FlatArchiveDirectory $job))
+                if ($job.Kind -eq 'ArchiveFlatPackage') {
+                    SetState $archived $job.OwnerHash
+                    SetState $owner ''
+                } else { SetState $owner $job.OwnerHash }
+            }
+            foreach ($file in @(FlatActivationMembers $job $mods)) {
+                $original = GetState $file.Source
+                if ($job.Kind -ne 'RestoreFlatPackage') { SetState $original '' }
+                SetState (GetState $file.Destination) $file.Hash
+            }
+        } elseif ($job.Kind -eq 'RepairPackage') {
+            $repair = ReadPackageRepair $job $mods
+            foreach ($file in $job.Package.Files) {
+                $entry = GetState ($repair.Targets[$file.Relative])
+                if ($entry.Before -cne $repair.Originals[$file.Relative]) { throw 'A repair target changed before the recovery snapshot.' }
+                SetState $entry $file.Hash
+            }
+        } elseif ($job.Kind -eq 'InstallFlatPackage') {
+            if (!$job.RepairOwnerHash) {
+                SetReceipt (GetState (FlatOwnershipPath $job)) (PackageManifestBytes $job.Manifest) -RejectConflict
+            }
+            foreach ($file in $job.Package.Files) {
+                $target = if ($job.Package.AdoptExistingPath) { $job.Package.AdoptExistingPath }
+                    else { PackagePath $file.Relative $mods }
+                SetState (GetState $target) $file.Hash
+            }
         } elseif ($job.Kind -in @('Install','ReplacePackage')) {
             if ($job.Package) {
                 $settings = ''
@@ -834,16 +1619,27 @@ function GetRecoveryStates($leaves) {
                 }
                 AddPackage $job $settings
             } else { SetState (GetState $job.Destination) $job.Hash }
-            if ($job.Repository -match '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$') {
-                if ($job.Hash -cnotmatch '^[A-F0-9]{64}$') { throw 'Invalid install digest.' }
-                $receipt = GetState (Join-Path (Join-Path $root 'InstallSources') ($job.Hash + '.txt'))
-                $lines = @(SourceReceiptLines $job)
-                SetReceipt $receipt (RecoveryTextBytes ($lines -join [Environment]::NewLine)) -RejectConflict
-            }
         } elseif ($job.Staged) {
             if ($job.Source -ne $job.Destination) { SetState (GetState $job.Source) '' }
             SetState (GetState $job.Destination) $job.Hash
         } else { return }
+        if ($job.Repository -match '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$') {
+            if ($job.Hash -cnotmatch '^[A-F0-9]{64}$') { throw 'Invalid install digest.' }
+            $receipt = GetState (Join-Path (Join-Path $root 'InstallSources') ($job.Hash + '.txt'))
+            $lines = @(SourceReceiptLines $job)
+            if ($receipt.Before) {
+                AssertEquivalentSourceReceipt $receipt.Path $job
+            } else {
+                SetReceipt $receipt (RecoveryTextBytes ($lines -join [Environment]::NewLine)) -RejectConflict
+            }
+        }
+        PlanPackageManifest $job.OriginalManifest
+        PlanPackageManifest $job.Manifest
+        if ($job.Kind -eq 'Uninstall' -and $job.OriginalManifest.Plugin -eq $true) {
+            SetState (GetState (PluginOwnershipPath $job.OriginalManifest)) ''
+        } elseif (HasStandaloneOwnership $job.Manifest) {
+            SetReceipt (GetState (PluginOwnershipPath $job.Manifest)) (PackageManifestBytes $job.Manifest)
+        }
     }
     return $states.Values
 }
@@ -851,7 +1647,10 @@ function GetRecoveryStates($leaves) {
 function SaveRecoveryManifest {
     if ($id -cnotmatch '^[0-9a-f]{32}$') { return }
     $leaves = @(GetRecoveryLeaves $batch.Operations)
-    if ($leaves.Count -lt 2 -and !$batch.Operations[0].Package -and $batch.Operations[0].Kind -notin @('InstallGroup','UninstallGroup')) { return }
+    $first = $batch.Operations[0]
+    $migration = $first.OriginalManifest -or @($first.Moves | Where-Object OriginalManifest).Count -gt 0
+    if ($leaves.Count -lt 2 -and !$first.Package -and !$first.Manifest -and !$migration -and
+        $batch.Operations[0].Kind -notin @('InstallGroup','UninstallGroup','ActivateFlatPackage','ActivateGeneratedPackage','ArchiveGeneratedPackage','ArchiveFlatPackage','RestoreFlatPackage')) { return }
     $states = @(GetRecoveryStates $leaves)
     if (!$states.Count) { return }
     RequireChild $recoveryDirectory $root
@@ -902,6 +1701,11 @@ function Invoke-MixedRecovery([string]$action) {
     } | Where-Object { $_.Phase -eq 'RecoverySnapshotVerified' -and $_.Hash -eq $snapshotHash } | Select-Object -First 1
     if (!$sealed) { throw 'Recovery snapshot has no verified journal record.' }
     $mods = [IO.Path]::GetFullPath($batch.Mods)
+    $repairTargets = @{}
+    foreach ($job in @(GetRecoveryLeaves $batch.Operations | Where-Object Kind -EQ 'RepairPackage')) {
+        $repair = ReadPackageRepair $job $mods
+        foreach ($target in $repair.Targets.Values) { $repairTargets[$target] = $true }
+    }
     $disabled = Join-Path $root 'Disabled\Mods'
     $changes = @()
     $knownPaths = @{}
@@ -909,6 +1713,8 @@ function Invoke-MixedRecovery([string]$action) {
     foreach ($file in $manifest.Files) {
         RequireRecoveryPath $file.Path $mods
         $knownPaths[$file.Path] = $true
+        # Repair snapshots cover the changed files only. Recovery never replaces their directory.
+        if ($repairTargets.ContainsKey($file.Path)) { continue }
         foreach ($base in @($mods,$disabled)) {
             $prefix = $base.TrimEnd('\') + '\'
             if (!$file.Path.StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase)) { continue }
@@ -981,6 +1787,125 @@ function Invoke-MixedRecovery([string]$action) {
     Remove-Item -LiteralPath $Plan
 }
 
+function AssertRecoveryPlan {
+    RequireChild $Plan $root
+    RequireChild $journal $root
+    RequireChild $recoveryDirectory $root
+    $game = Split-Path -Parent (Split-Path -Parent $root)
+    if ($id -cnotmatch '^[0-9a-f]{32}$' -or $batch.Id -cne $id -or
+        $root -ine (Join-Path $game 'UserData\TldModManager') -or
+        [IO.Path]::GetFullPath($batch.Mods) -ine (Join-Path $game 'Mods') -or
+        !$batch.Operations.Count) { throw 'Invalid transaction plan or game root.' }
+}
+
+function ReadTransactionReport([switch]$CancellationOnly) {
+    $result = [ordered]@{ Status='RecoveryRequired'; CanRetry=$false; CanCancel=$false; CanRecover=$false; NeedsReleaseEvidence=$false; Detail='' }
+    try {
+        AssertRecoveryPlan
+        if (!(Test-Path -LiteralPath $journal -PathType Leaf)) { throw 'The transaction journal is missing.' }
+        if ((Get-Item -LiteralPath $journal).Length -gt 16MB) { throw 'The transaction journal exceeds the inspection limit.' }
+        $events = @(Get-Content -LiteralPath $journal | ForEach-Object {
+            $event = ConvertFrom-Json -InputObject $_ -ErrorAction Stop
+            if ($event.Phase -isnot [string] -or !$event.Phase) { throw 'The transaction journal contains an invalid phase.' }
+            $event
+        })
+        if (!$events.Count) { throw 'The transaction journal is empty.' }
+        $phases = @(FileOperationPhases @($events | ForEach-Object Phase))
+        if (!$phases.Count) { throw 'The journal does not establish a safe transaction state.' }
+        if ($phases[-1] -in @('FilesVerified','RecoveryVerified:Complete','MixedRecoveryVerified:Complete',
+            'RecoveryVerified:Rollback','MixedRecoveryVerified:Rollback')) {
+            $result.Status = 'Completed'
+            $result.Detail = if ($phases[-1].EndsWith(':Rollback')) { 'Rollback finished and the final file state was verified.' }
+                else { 'The helper recorded successful file verification.' }
+            return $result
+        }
+        if (TestPreflightOnly $phases) {
+            if (Test-Path -LiteralPath $recoveryDirectory) { throw 'A recovery directory already exists. The plan requires manual review.' }
+            $result.Status = 'PreflightFailed'
+            # Archiving a plan that never began does not require the invalid package to pass preflight.
+            $result.CanCancel = $true
+            if ($CancellationOnly) { return $result }
+            TestBatchPreflight
+            [void](GetRecoveryStates @(GetRecoveryLeaves $batch.Operations))
+            $result.CanRetry = $true
+            $result.Detail = 'The current destinations, staging files and receipts passed validation.'
+            return $result
+        }
+        if ($phases -contains 'BatchStarted' -or @($phases | Where-Object { $_ -match '^(Mixed)?RecoveryStarted:' }).Count) {
+            if (Test-Path -LiteralPath $recoveryManifest -PathType Leaf) {
+                [void](Invoke-MixedRecovery 'Inspect')
+            } else {
+                $activation = @(Invoke-ActivationRecovery 'Inspect')
+                if (!$activation.Count -or @($activation | Where-Object { $_.SourcePresent -eq $_.DestinationPresent }).Count) {
+                    throw 'Activation paths have missing or duplicate files.'
+                }
+            }
+            $result.Status = 'InterruptedOperation'
+            $result.CanRecover = $true
+            return $result
+        }
+        throw 'The journal does not establish a safe transaction state.'
+    } catch {
+        $result.NeedsReleaseEvidence = $result.Status -eq 'PreflightFailed' -and $_.Exception.Data['NeedsReleaseEvidence'] -eq $true
+        $result.Detail = $_.Exception.Message
+        return $result
+    }
+}
+
+function PrepareRetryReleaseMetadata([string]$evidencePath) {
+    $status = ReadTransactionReport
+    if ($status.Status -ne 'PreflightFailed' -or !$status.NeedsReleaseEvidence) { return $status }
+    if (!$evidencePath -or (Get-Item -LiteralPath $evidencePath).Length -gt 256KB) { throw 'Invalid release evidence file.' }
+    $evidence = Get-Content -LiteralPath $evidencePath -Raw | ConvertFrom-Json
+    $originalHash = Digest $Plan
+    if ($evidence.PlanHash -cne $originalHash -or !$evidence.Releases -or $evidence.Releases.Count -gt 128) {
+        throw 'Release evidence does not match the pending transaction.'
+    }
+    $changed = 0
+    foreach ($job in @(GetRecoveryLeaves $batch.Operations)) {
+        if (!$job.Repository -or !$job.ReleaseAsset -or !$job.Manifest -or $job.AliasTag -or (GetPublishedReleaseTag $job)) { continue }
+        $hash = if ($job.ReleaseAsset -imatch '\.(zip|rar|7z)$') { $job.Package.ArchiveHash } else { $job.Hash }
+        if ($hash -cnotmatch '^[A-F0-9]{64}$') { continue }
+        $receipt = Join-Path (Join-Path $root 'InstallSources') ($job.Hash + '.txt')
+        if (!(Test-Path -LiteralPath $receipt -PathType Leaf)) { continue }
+        try { AssertEquivalentSourceReceipt $receipt $job; continue }
+        catch { if (!$_.Exception.Data['NeedsReleaseEvidence']) { throw } }
+        $matches = @($evidence.Releases | Where-Object {
+            $_.Repository -ieq $job.Repository -and $_.Asset -ceq $job.ReleaseAsset -and $_.Hash -ceq $hash -and
+            $_.Version -ceq $job.Manifest.Version -and $_.Prerelease -eq ($job.Prereleases -eq $true)
+        })
+        if ($matches.Count -ne 1 -or !$matches[0].Tag) { continue }
+        $job | Add-Member -NotePropertyName PublishedTag -NotePropertyValue $matches[0].Tag -Force
+        $job.Manifest | Add-Member -NotePropertyName PublishedTag -NotePropertyValue $matches[0].Tag -Force
+        AssertEquivalentSourceReceipt $receipt $job
+        $changed++
+    }
+    if (!$changed) { return $status }
+    TestBatchPreflight
+    [void](GetRecoveryStates @(GetRecoveryLeaves $batch.Operations))
+    if ((Digest $Plan) -cne $originalHash) { throw 'The pending transaction changed during preparation.' }
+    $draft = Join-Path $root ($id + '.' + [Guid]::NewGuid().ToString('N') + '.draft')
+    $backup = Join-Path $root ($id + '.before-release-metadata.' + [Guid]::NewGuid().ToString('N') + '.bak')
+    RequireChild $draft $root
+    RequireChild $backup $root
+    try {
+        $bytes = RecoveryTextBytes (ConvertTo-Json -InputObject $batch -Depth 40)
+        $file = [IO.File]::Open($draft,'CreateNew','Write','None')
+        try { $file.Write($bytes,0,$bytes.Length); $file.Flush($true) } finally { $file.Dispose() }
+        [IO.File]::Replace($draft, $Plan, $backup)
+        if ((Digest $backup) -cne $originalHash) { throw 'The original transaction backup failed verification.' }
+        Record 'ReleaseMetadataPrepared' $backup $Plan (Digest $Plan) ('Original SHA-256 ' + $originalHash)
+        return (ReadTransactionReport)
+    } finally {
+        if (Test-Path -LiteralPath $draft) { Remove-Item -LiteralPath $draft }
+    }
+}
+
+if ($Mode -eq 'InspectTransaction') {
+    ConvertTo-Json -Compress -InputObject (ReadTransactionReport)
+    exit 0
+}
+
 if ($Mode -eq 'Inspect') {
     if (Test-Path -LiteralPath $recoveryManifest) { Invoke-MixedRecovery $Mode }
     else { Invoke-ActivationRecovery $Mode }
@@ -993,7 +1918,25 @@ try {
     exit 1
 }
 try {
-if ($Mode -ne 'Apply') {
+if ($Mode -eq 'PrepareRetry') {
+    ConvertTo-Json -Compress -InputObject (PrepareRetryReleaseMetadata $ReleaseEvidence)
+    exit 0
+}
+if ($Mode -in @('Retry','Cancel')) {
+    AssertGameStopped
+    $report = ReadTransactionReport -CancellationOnly:($Mode -eq 'Cancel')
+    if ($Mode -eq 'Cancel') {
+        if (!$report.CanCancel) { throw "This transaction cannot be cancelled safely. $($report.Detail)" }
+        $archive = Join-Path $root ($id + '.cancelled.json')
+        RequireChild $archive $root
+        [IO.File]::Move($Plan, $archive)
+        Record 'Cancelled' $Plan $archive
+        Log "Cancelled transaction $id before applying files. Staging and backups were retained."
+        exit 0
+    }
+    if (!$report.CanRetry) { throw "This transaction cannot be retried safely. $($report.Detail)" }
+}
+if ($Mode -in @('Complete','Rollback')) {
     if (Test-Path -LiteralPath $recoveryManifest) { Invoke-MixedRecovery $Mode }
     else { Invoke-ActivationRecovery $Mode }
     exit 0
@@ -1003,8 +1946,15 @@ if ($Mode -ne 'Apply') {
         if (-not $game.WaitForExit(120000)) { throw 'Timed out waiting for the game to exit.' }
     }
     if (Get-Process tld -ErrorAction SilentlyContinue) { throw 'The game is still running.' }
-try { TestBatchPreflight; SaveRecoveryManifest }
-catch { Record 'PreflightFailed'; Log "Preflight failed: $_"; exit 1 }
+try { TestBatchPreflight }
+catch {
+    Record 'PreflightFailed' -Detail $_.Exception.Message
+    Log "Preflight failed: $_"
+    if ($batch.Restart -and !(Test-Path -LiteralPath $recoveryDirectory)) { RequestSteamRestart }
+    exit 1
+}
+try { SaveRecoveryManifest }
+catch { Record 'PreflightFailed' -Detail $_.Exception.Message; Log "Preflight failed: $_"; exit 1 }
 Record 'BatchStarted'
 foreach ($job in $batch.Operations) {
 $backup = $null
@@ -1019,8 +1969,144 @@ try {
         Record ("OperationVerified:" + $job.Kind) $job.Source $job.Destination $job.Original
         continue
     }
+    if ($job.Kind -in @('ArchiveFlatPackage','ArchiveGeneratedPackage','RestoreFlatPackage')) {
+        $archive = FlatArchiveDirectory $job
+        $receipt = FlatOwnershipPath @{Package=@{Main=$job.Main}}
+        $archived = PackagePath 'ownership.json' $archive
+        $uninstall = $job.Kind -ne 'RestoreFlatPackage'
+        $generated = $job.Kind -eq 'ArchiveGeneratedPackage'
+        $members = @(FlatActivationMembers $job $batch.Mods)
+        if (!$generated) {
+            $members += if ($uninstall) { @{Source=$receipt; Destination=$archived; Hash=$job.OwnerHash} }
+                else { @{Source=$archived; Destination=$receipt; Hash=$job.OwnerHash} }
+        }
+        foreach ($member in $members) {
+            if ((Digest $member.Source) -ne $member.Hash) { throw 'Flat package source SHA-256 changed.' }
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $member.Destination) | Out-Null
+            $temporary = $member.Destination + '.' + [Guid]::NewGuid().ToString('N') + '.tmp'
+            try {
+                CopyDurable $member.Source $temporary
+                if ((Digest $temporary) -ne $member.Hash) { throw 'Flat package copy verification failed.' }
+                Record 'FlatArchivePublishStarted' $temporary $member.Destination $member.Hash
+                AssertGameStopped
+                [IO.File]::Move($temporary,$member.Destination)
+                if ((Digest $member.Destination) -ne $member.Hash) { throw 'Flat package destination SHA-256 mismatch.' }
+                Record 'FlatArchiveCopyVerified' $member.Source $member.Destination $member.Hash
+            } finally {
+                if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary }
+            }
+        }
+        if ($generated) {
+            $manifest = Get-Content -LiteralPath $recoveryManifest -Raw | ConvertFrom-Json
+            $saved = @($manifest.Files | Where-Object Path -EQ $archived)
+            if ($saved.Count -ne 1 -or $saved[0].After -cnotmatch '^[A-F0-9]{64}$') { throw 'Generated backup ownership snapshot is invalid.' }
+            $payload = Join-Path $recoveryDirectory ($saved[0].After + '.payload')
+            $temporary = $archived + '.' + [Guid]::NewGuid().ToString('N') + '.tmp'
+            try {
+                CopyDurable $payload $temporary
+                if ((Digest $temporary) -ne $saved[0].After) { throw 'Generated backup ownership verification failed.' }
+                AssertGameStopped
+                [IO.File]::Move($temporary,$archived)
+            } finally {
+                if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary }
+            }
+            if ((Digest $archived) -ne $saved[0].After) { throw 'Generated backup ownership verification failed.' }
+            Record 'FlatArchiveReceiptVerified' '' $archived $saved[0].After
+        }
+        if ($uninstall) {
+            foreach ($member in $members) {
+                if ((Digest $member.Destination) -ne $member.Hash) { throw 'Flat backup changed before original capture.' }
+                $capture = Join-Path $recoveryDirectory ([Guid]::NewGuid().ToString('N') + '.original')
+                CaptureSource $member.Source $capture $member.Hash
+            }
+        }
+        Record ("OperationVerified:" + $job.Kind)
+        continue
+    }
+    if ($job.Kind -in @('ActivateFlatPackage','ActivateGeneratedPackage')) {
+        foreach ($member in @(FlatActivationMembers $job $batch.Mods)) {
+            if ($member.Source -eq $member.Destination) {
+                if ((Digest $member.Source) -ne $member.Hash) { throw 'An existing package member changed.' }
+                continue
+            }
+            if ((Digest $member.Source) -ne $member.Hash) { throw 'Flat activation source SHA-256 changed.' }
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $member.Destination) | Out-Null
+            Record 'FlatActivationStarted' $member.Source $member.Destination $member.Hash
+            AssertGameStopped
+            [IO.File]::Move($member.Source,$member.Destination)
+            if ((Digest $member.Destination) -ne $member.Hash) { throw 'Flat activation destination SHA-256 mismatch.' }
+            Record 'FlatActivationVerified' $member.Source $member.Destination $member.Hash
+        }
+        Record ("OperationVerified:" + $job.Kind)
+        continue
+    }
+    if ($job.Kind -in @('InstallFlatPackage','RepairPackage')) {
+        $repair = if ($job.Kind -eq 'RepairPackage') { ReadPackageRepair $job $batch.Mods }
+        $repairOriginals = if ($repair) { $repair.Originals } elseif ($job.RepairOwnerHash) { FlatRepairOriginals $job }
+        foreach ($file in @($job.Package.Files | Sort-Object { if ($_.Relative -ceq $job.Package.Main) { 1 } else { 0 } })) {
+            if ($job.Package.AdoptExistingPath) {
+                AssertGameStopped
+                if ((Digest $job.Package.AdoptExistingPath) -ne $file.Hash) { throw 'Manual ModComponent changed before import.' }
+                Record 'FlatPackageMemberVerified' '' $job.Package.AdoptExistingPath $file.Hash
+                continue
+            }
+            $target = if ($repair) { $repair.Targets[$file.Relative] } else { PackagePath $file.Relative $batch.Mods }
+            $temporary = $target + '.' + [Guid]::NewGuid().ToString('N') + '.tmp'
+            try {
+                if ((Digest $file.Staged) -ne $file.Hash) { throw 'Flat package staging SHA-256 mismatch.' }
+                New-Item -ItemType Directory -Force -Path (Split-Path -Parent $target) | Out-Null
+                CopyDurable $file.Staged $temporary
+                if ((Digest $temporary) -ne $file.Hash) { throw 'Flat package copy verification failed.' }
+                if ($repairOriginals) {
+                    $original = $repairOriginals[$file.Relative]
+                    if ($original -eq $file.Hash) {
+                        if ((Digest $target) -ne $original) { throw 'The package repair target changed.' }
+                        continue
+                    }
+                    if ($original) {
+                        $captured = Join-Path $recoveryDirectory ([Guid]::NewGuid().ToString('N') + '.original')
+                        CaptureSource $target $captured $original
+                    }
+                }
+                Record 'FlatPackagePublishStarted' $temporary $target $file.Hash
+                AssertGameStopped
+                [IO.File]::Move($temporary, $target)
+                if ((Digest $target) -ne $file.Hash) { throw 'Flat package final verification failed.' }
+                Record 'FlatPackageMemberVerified' '' $target $file.Hash
+            } finally {
+                if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary }
+            }
+        }
+        if ($repairOriginals) {
+            Record ("OperationVerified:" + $job.Kind)
+            continue
+        }
+        PublishPackageManifest $job.Manifest
+        PublishSourceReceipt $job
+        $owner = FlatOwnershipPath $job
+        $ownerFolder = Split-Path -Parent $owner
+        New-Item -ItemType Directory -Force -Path $ownerFolder | Out-Null
+        $temporary = Join-Path $ownerFolder ([Guid]::NewGuid().ToString('N') + '.draft')
+        try {
+            $bytes = PackageManifestBytes $job.Manifest
+            $stream = [IO.File]::Open($temporary, 'CreateNew', 'Write', 'None')
+            try { $stream.Write($bytes, 0, $bytes.Length); $stream.Flush($true) } finally { $stream.Dispose() }
+            $ownerHash = Digest $temporary
+            Record 'FlatOwnershipPublishStarted' $temporary $owner $ownerHash
+            AssertGameStopped
+            [IO.File]::Move($temporary, $owner)
+            if ((Digest $owner) -ne $ownerHash) { throw 'Flat package ownership verification failed.' }
+            Record 'FlatOwnershipVerified' '' $owner $ownerHash
+        } finally {
+            if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary }
+        }
+        Record 'OperationVerified:InstallFlatPackage'
+        continue
+    }
     if ($job.Kind -eq 'ReplacePackage') {
         ReplacePackageDirectory $job $batch.Mods
+        PublishPackageManifest $job.OriginalManifest
+        PublishPackageManifest $job.Manifest
         Record ("OperationVerified:" + $job.Kind) $job.Source $job.Destination $job.Original
         continue
     }
@@ -1068,7 +2154,7 @@ try {
         New-Item -ItemType Directory -Force -Path (Split-Path -LiteralPath $job.Destination) | Out-Null
         $temporary = $job.Destination + '.' + [Guid]::NewGuid().ToString('N') + '.tmp'
         $candidate = if ($job.Staged) { $job.Staged } else { $backup }
-        Copy-Item -LiteralPath $candidate -Destination $temporary
+        CopyDurable $candidate $temporary
         if ((Digest $temporary) -ne (Digest $candidate)) { throw 'Destination copy verification failed.' }
         $captured = Join-Path $folder ([Guid]::NewGuid().ToString('N') + '.original')
         CaptureSource $job.Source $captured $job.Original
@@ -1079,6 +2165,10 @@ try {
     $installedHash = Digest $job.Destination
     $expectedHash = if ($job.Staged) { $job.Hash } else { $job.Original }
     if ($installedHash -ne $expectedHash) { throw 'Installed DLL failed final SHA-256 verification.' }
+    PublishPackageManifest $job.OriginalManifest
+    PublishPackageManifest $job.Manifest
+    PublishStandaloneOwnership $job.Manifest $job.OriginalManifest
+    if ($job.Staged) { PublishSourceReceipt $job }
     Record ("OperationVerified:" + $job.Kind) $job.Source $job.Destination $installedHash
     Log "Applied SHA-256 $installedHash to $($job.Destination)"
 } catch {
@@ -1104,27 +2194,11 @@ foreach ($job in $batch.Operations) {
     try {
         if ($job.Kind -eq 'InstallGroup') {
             foreach ($item in $job.Installs) { DiscardInstallPayload $item }
-        } elseif ($job.Staged -or $job.Kind -in @('Install','ReplacePackage')) {
+        } elseif ($job.Staged -or $job.Kind -in @('Install','ReplacePackage','InstallFlatPackage','RepairPackage')) {
             DiscardInstallPayload $job
         }
     } catch { Log "Verified transaction staging cleanup failed: $_" }
 }
 Remove-Item -LiteralPath $Plan
-if ($batch.Restart) {
-    try {
-        $worker = Get-Process -Id $PID
-        $exe = Join-Path (Split-Path -LiteralPath $batch.Mods) 'tld.exe'
-        $windows = (New-Object -ComObject Shell.Application).Windows()
-        $handle = 0
-        $desktop = $windows.FindWindowSW(0, 0, 8, [ref]$handle, 1)
-        if (!$desktop -or !$desktop.Document.Application) { throw 'Explorer desktop broker is unavailable.' }
-        $arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" -Plan "{1}" -Mode Launch -WorkerPid {2} -WorkerStarted {3} -GameExe "{4}"' -f $PSCommandPath,$Plan,$PID,$worker.StartTime.ToUniversalTime().Ticks,$exe
-        Record 'RestartDelegated'
-        $desktop.Document.Application.ShellExecute("$PSHOME\powershell.exe", $arguments, $root, 'open', 0)
-    } catch {
-        Record 'RestartFailed'
-        Log "Could not delegate restart after verified file operations: $_"
-        exit 2
-    }
-}
+if ($batch.Restart) { RequestSteamRestart }
 } finally { $lock.Dispose() }

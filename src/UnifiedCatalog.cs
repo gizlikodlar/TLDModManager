@@ -1,0 +1,619 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+using System.Threading;
+
+namespace TldModManager
+{
+    internal static partial class ReleaseChecks
+    {
+        private static bool UnifiedEquals(string left, string right) =>
+            string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
+
+        internal readonly record struct UnifiedMod(string Id, string Repository, string Name, string Asset, IReadOnlyList<string> Dependencies)
+        {
+            internal string Author { get; init; } = null;
+            internal bool Community { get; init; } = false;
+            internal string Source { get; init; } = null;
+            internal string SourceName { get; init; } = null;
+            internal string Stable { get; init; } = null;
+            internal string Prerelease { get; init; } = null;
+            internal string StableTag { get; init; } = null;
+            internal string PrereleaseTag { get; init; } = null;
+            internal string TestedVersion { get; init; } = null;
+            internal string TestedGame { get; init; } = null;
+            internal string TestedLoader { get; init; } = null;
+            internal string TestedStatus { get; init; } = null;
+            internal string[] Aliases { get; init; } = null;
+        }
+
+        internal static List<Entry> ReadUnifiedEntries(JsonElement root) => ReadUnifiedSnapshot(root, null);
+
+        internal static List<Entry> ReadUnifiedSnapshot(JsonElement root, List<UnifiedMod> identities)
+        {
+            if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("schemaVersion", out var schema) ||
+                schema.ValueKind != JsonValueKind.Number || !schema.TryGetInt32(out int version) || version != 1 ||
+                !root.TryGetProperty("mods", out var mods) || mods.ValueKind != JsonValueKind.Array ||
+                mods.GetArrayLength() is 0 or > 5000)
+                throw new IOException("Invalid unified catalog schema.");
+            var entries = new List<Entry>();
+            var ids = new HashSet<Guid>();
+            foreach (var row in mods.EnumerateArray())
+            {
+                string id = UnifiedField(row, "id"), repo = UnifiedField(row, "repository"), name = UnifiedField(row, "name");
+                if (!Guid.TryParse(id, out var key) || !ids.Add(key) || Repository("https://github.com/" + repo) == null ||
+                    string.IsNullOrWhiteSpace(name))
+                    throw new IOException("Invalid or duplicate unified catalog identity.");
+                string selector = UnifiedField(row, "asset");
+                string[] catalogAliases = null;
+                if (row.TryGetProperty("aliases", out var aliasList) && aliasList.ValueKind == JsonValueKind.Array &&
+                    aliasList.GetArrayLength() <= 64)
+                {
+                    var aliases = new List<string>();
+                    foreach (var alias in aliasList.EnumerateArray())
+                        if (alias.ValueKind == JsonValueKind.String && alias.GetString() is string text &&
+                            text.Length is > 0 and <= 240) aliases.Add(text);
+                    catalogAliases = aliases.ToArray();
+                }
+                var dependencies = new List<string>();
+                if (row.TryGetProperty("dependencies", out var dep) && dep.ValueKind == JsonValueKind.Array &&
+                    dep.GetArrayLength() <= 64)
+                    foreach (var item in dep.EnumerateArray())
+                        if (item.ValueKind == JsonValueKind.String && item.GetString() is string text &&
+                            text.Length is > 0 and <= 100) dependencies.Add(text);
+                string[] declaredDependencies = dependencies.Count == 0 ? Array.Empty<string>() : dependencies.ToArray();
+                row.TryGetProperty("compatibility", out var evidence);
+                var listing = new UnifiedMod(id, repo, name, selector, declaredDependencies)
+                {
+                    Author = UnifiedField(row, "author"),
+                    Aliases = catalogAliases,
+                    Community = row.TryGetProperty("origins", out var origins) && origins.ValueKind == JsonValueKind.Array &&
+                        ContainsCommunity(origins),
+                    Source = UnifiedField(row, "metadataSource"),
+                    SourceName = UnifiedField(row, "metadataName"),
+                    TestedVersion = UnifiedField(evidence, "version"),
+                    TestedGame = UnifiedField(evidence, "game"),
+                    TestedLoader = UnifiedField(evidence, "loader"),
+                    TestedStatus = UnifiedTestStatus(evidence)
+                };
+                int listingIndex = identities?.Count ?? -1;
+                identities?.Add(listing);
+                if (!string.IsNullOrEmpty(selector) && listing.TestedVersion is string tested && ModVersion.Parse(tested) is ModVersion testedVersion)
+                {
+                    var (testedGame, testedLoader, testedStatus, _) = UnifiedCompatibility(row, testedVersion);
+                    entries.Add(new Entry(repo, selector, name, tested, testedGame, testedLoader, false,
+                        testedStatus == "Not Working", UnifiedField(row, "author"), Array.Empty<string>(), false, testedStatus)
+                        { CatalogAliases = catalogAliases });
+                }
+                if (UnifiedField(row, "status") != "matched" || !row.TryGetProperty("channels", out var channels) ||
+                    channels.ValueKind != JsonValueKind.Object) continue;
+                foreach (string channel in new[] { "stable", "prerelease" })
+                {
+                    if (!channels.TryGetProperty(channel, out var release) || release.ValueKind != JsonValueKind.Object ||
+                        !release.TryGetProperty("asset", out var asset)) continue;
+                    string tag = UnifiedField(release, "tag"), file = UnifiedField(asset, "name");
+                    string modVersion = UnifiedField(release, "version");
+                    bool beta = channel == "prerelease";
+                    if (ModVersion.Parse(modVersion) is not ModVersion parsed || (!beta && parsed.IsPrerelease) ||
+                        !ValidUnifiedAsset(repo, tag, file, asset)) continue;
+                    if (identities != null)
+                    {
+                        listing = beta ? listing with { Prerelease = modVersion, PrereleaseTag = tag } : listing with { Stable = modVersion, StableTag = tag };
+                        identities[listingIndex] = listing;
+                    }
+                    var (game, loader, status, recordedStatus) = UnifiedCompatibility(row, parsed, release);
+                    bool blocked = status == "Not Working";
+                    bool companion = release.TryGetProperty("otherAssets", out var members) &&
+                        members.ValueKind == JsonValueKind.Array && members.GetArrayLength() > 0;
+                    string membership = UnifiedField(release, "packageMembership");
+                    bool oversized = !DllPackage.IsSupportedAssetSize(file, asset.GetProperty("size").GetInt64());
+                    bool hasBlockers = release.TryGetProperty("installationBlockers", out var blockers) &&
+                        blockers.ValueKind == JsonValueKind.Array && blockers.GetArrayLength() > 0;
+                    if (membership == "manualOversizeDll" && !oversized && !companion && !hasBlockers &&
+                        file.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
+                        membership = "singleReleaseAsset";
+                    bool unsupported = oversized || membership == "manualOversizeDll" || hasBlockers;
+                    release.TryGetProperty("identity", out var identity);
+                    release.TryGetProperty("packageMetadata", out var packageMetadata);
+                    var optionalDependencies = new List<string>();
+                    if (release.TryGetProperty("optionalDependencies", out var optional) &&
+                        optional.ValueKind == JsonValueKind.Array && optional.GetArrayLength() <= 64)
+                        foreach (var dependency in optional.EnumerateArray())
+                            if (dependency.ValueKind == JsonValueKind.String && dependency.GetString() is string label &&
+                                label.Length is > 0 and <= 100) optionalDependencies.Add(label);
+                    string inspectedDigest = UnifiedField(packageMetadata, "assetSha256");
+                    string expectedDigest = UnifiedField(asset, "sha256") ?? UnifiedField(asset, "expectedSha256");
+                    bool verifiedPackageMetadata = IsUnifiedDigest(inspectedDigest) &&
+                        (expectedDigest == null || UnifiedEquals(expectedDigest, inspectedDigest)) &&
+                        (UnifiedField(identity, "assembly") is not string reviewedAssembly ||
+                            UnifiedEquals(reviewedAssembly, UnifiedField(packageMetadata, "assembly")));
+                    string author = UnifiedField(identity, "author") ?? UnifiedField(row, "author");
+                    string declaredName = UnifiedField(identity, "name");
+                    var package = ReadUnifiedPackageAsset(repo, tag, file, modVersion, asset, release, blocked, beta);
+                    entries.Add(new Entry(repo, file, name, modVersion, game, loader, !unsupported, blocked,
+                        author, declaredDependencies, !companion && file.EndsWith(".dll", StringComparison.OrdinalIgnoreCase),
+                        status, tag, companion, Beta: beta)
+                    {
+                        UnifiedId = id, UnifiedAssembly = UnifiedField(identity, "assembly") ??
+                            (verifiedPackageMetadata ? UnifiedField(packageMetadata, "assembly") : null),
+                        InspectedAssetAssembly = verifiedPackageMetadata ? UnifiedField(packageMetadata, "assembly") : null,
+                        UnifiedReleaseAsset = package,
+                        PackageMembership = membership,
+                        PackagePlanError = oversized
+                            ? $"Package size is outside the supported range (maximum {DllPackage.MaxAssetBytes(file):N0} bytes)."
+                            : package.Digest == null && expectedDigest != null
+                            ? "The catalog package has conflicting or invalid SHA-256 evidence."
+                            : membership == "publisherDeclaredMembers" && package.Companion == null
+                                ? "The catalog does not provide a verified complete set of required package files."
+                                : companion && membership is "singleReleaseAsset" or "publisherDeclaredIndependent"
+                                    ? "The catalog declares both a standalone package and required companion files." : null,
+                        RequiresDlc = release.TryGetProperty("requiresDlc", out var dlc) && dlc.ValueKind == JsonValueKind.True,
+                        MinimumGame = UnifiedField(release, "minimumGame"),
+                        MaximumGame = UnifiedField(release, "maximumGame"),
+                        ResourceRoot = IsUnifiedDigest(package.Digest) && UnifiedField(release, "versionSource") == "melonInfo"
+                            ? UnifiedField(release, "resourceRoot") : null,
+                        GameVariants = ReadGamePackageVariants(repo, tag, release, blocked, beta),
+                        OptionalDependencies = optionalDependencies.Count == 0 ? null : optionalDependencies.ToArray(),
+                        UnifiedSelector = selector,
+                        IdentityAliases = declaredName == null ? null : new[] { declaredName },
+                        CatalogAliases = ManagerMod.MergeCatalogAliases(name, catalogAliases,
+                            verifiedPackageMetadata ? new[] { declaredName, UnifiedField(packageMetadata, "assembly") } : null),
+                        GitHubTag = tag, GitHubAsset = file, GitHubStable = beta ? null : modVersion,
+                        GitHubDigest = UnifiedField(asset, "sha256"),
+                        RecordedTestStatus = recordedStatus,
+                        BuiltWithLoader = CatalogCompatibility.ParseVersion(verifiedPackageMetadata
+                            ? UnifiedField(packageMetadata, "publisherBuildVersion") : UnifiedField(identity, "builtWithMelonLoader"))?.ToString(),
+                        LoaderReference = verifiedPackageMetadata
+                            ? CatalogCompatibility.ParseVersion(UnifiedField(packageMetadata, "assemblyReference"))?.ToString() : null
+                    });
+                }
+            }
+            if (!entries.Exists(entry => entry.UnifiedId != null))
+                throw new IOException("The unified catalog has no usable published versions.");
+            return entries;
+        }
+
+        private static DllPackage.Asset ReadUnifiedPackageAsset(string repo, string tag, string file, string version,
+            JsonElement asset, JsonElement release, bool blocked, bool beta)
+        {
+            string digest = UnifiedAssetDigest(asset, out string provenance)?.ToUpperInvariant();
+            string membership = UnifiedField(release, "packageMembership");
+            var result = new DllPackage.Asset(version, digest, new Uri(UnifiedField(asset, "url")),
+                asset.GetProperty("size").GetInt64(), null, CatalogBlocked: blocked, Prerelease: beta,
+                HasCompanionAssets: membership is "publisherDeclaredMembers" or "requiresReview", MissingPublishedChecksum: digest == null)
+                { HashSource = provenance, GitHubPrerelease = beta };
+            if (membership == "publisherDeclaredMembers" && digest != null &&
+                release.TryGetProperty("otherAssets", out var members))
+                return result with { Companion = DllPackage.CatalogReleaseCompanion(repo, tag, file, digest, members) };
+            return result;
+        }
+
+        internal static string UnifiedAssetDigest(JsonElement asset, out string provenance)
+        {
+            string github = UnifiedField(asset, "sha256");
+            string expected = UnifiedField(asset, "expectedSha256");
+            provenance = UnifiedField(asset, "hashSource");
+            if (github != null)
+            {
+                if (!IsUnifiedDigest(github) || (expected != null && !UnifiedEquals(github, expected))) return null;
+                provenance = "githubAssetDigest";
+                return github;
+            }
+            if (provenance is not ("catalogSha256" or "publisherSha256") || !IsUnifiedDigest(expected) ||
+                !asset.TryGetProperty("hashes", out var sources) || !UnifiedEquals(UnifiedField(sources, provenance), expected))
+                return null;
+            if (provenance == "catalogSha256" &&
+                (!asset.TryGetProperty("communityCatalogHash", out var reviewed) || reviewed.ValueKind != JsonValueKind.True))
+                return null;
+            return expected;
+        }
+
+        internal static bool HasUnifiedPackagePlan(Entry entry) =>
+            !IsManagerEntry(entry) && entry.UnifiedId != null && entry.Eligible && !entry.Blocked && entry.PackagePlanError == null &&
+            entry.PackageMembership is "singleReleaseAsset" or "publisherDeclaredIndependent" or "publisherDeclaredMembers" &&
+            entry.UnifiedReleaseAsset.Url != null && IsUnifiedDigest(entry.UnifiedReleaseAsset.Digest) &&
+            (!entry.UnifiedReleaseAsset.HasCompanionAssets || entry.UnifiedReleaseAsset.Companion != null);
+
+        internal static string PreserveUnifiedPackageRestrictions(string json, List<Entry> entries, List<Entry> previous)
+        {
+            if (previous == null) return json;
+            var byChannel = new Dictionary<(string Id, bool Beta), Entry>();
+            foreach (var entry in previous)
+                if (entry.UnifiedId != null && IsUnifiedDigest(entry.UnifiedReleaseAsset.Digest))
+                    byChannel[(entry.UnifiedId, entry.Beta)] = entry;
+
+            JsonNode root = null;
+            var releases = new Dictionary<(string Id, bool Beta), JsonObject>();
+            for (int index = 0; index < entries.Count; index++)
+            {
+                var entry = entries[index];
+                var key = (entry.UnifiedId, entry.Beta);
+                if (entry.UnifiedId == null || !byChannel.TryGetValue(key, out var prior) ||
+                    !UnifiedEquals(prior.Repository, entry.Repository) || prior.Tag != entry.Tag ||
+                    prior.UnifiedReleaseAsset.Url != entry.UnifiedReleaseAsset.Url ||
+                    prior.UnifiedReleaseAsset.Size != entry.UnifiedReleaseAsset.Size ||
+                    !UnifiedEquals(prior.UnifiedReleaseAsset.Digest, entry.UnifiedReleaseAsset.Digest)) continue;
+
+                // Retain verified restrictions for the same bytes. A refresh may
+                // tighten them, but changing the asset requires fresh evidence.
+                var restricted = entry with
+                {
+                    RequiresDlc = entry.RequiresDlc || prior.RequiresDlc,
+                    MinimumGame = Stricter(entry.MinimumGame, prior.MinimumGame, minimum: true),
+                    MaximumGame = Stricter(entry.MaximumGame, prior.MaximumGame, minimum: false)
+                };
+                bool reviewedPlan = HasUnifiedPackagePlan(prior) && entry.Eligible && !entry.Blocked &&
+                    entry.PackagePlanError == null && ModVersion.Parse(entry.Version) == ModVersion.Parse(prior.Version) &&
+                    (entry.UnifiedAssembly == null || prior.UnifiedAssembly == null ||
+                     UnifiedEquals(entry.UnifiedAssembly, prior.UnifiedAssembly));
+                bool restoreVariants = reviewedPlan && entry.GameVariants == null &&
+                    prior.GameVariants is { Length: > 0 } &&
+                    prior.PackageMembership is "singleReleaseAsset" or "publisherDeclaredIndependent" &&
+                    entry.PackageMembership == "requiresReview";
+                bool restoreRoot = reviewedPlan && entry.ResourceRoot == null && prior.ResourceRoot != null &&
+                    entry.PackageMembership == prior.PackageMembership && HasUnifiedPackagePlan(entry);
+                if (restricted == entry && !restoreVariants && !restoreRoot) continue;
+                if (root == null)
+                {
+                    root = JsonNode.Parse(json);
+                    foreach (var mod in root["mods"].AsArray())
+                        if (mod["channels"] is JsonObject channels)
+                        {
+                            string id = (string)mod["id"];
+                            if (channels["stable"] is JsonObject stable) releases[(id, false)] = stable;
+                            if (channels["prerelease"] is JsonObject preview) releases[(id, true)] = preview;
+                        }
+                }
+                if (!releases.TryGetValue(key, out var release)) continue;
+                if (restoreVariants && !release.ContainsKey("gameVariants") &&
+                    MatchesReviewedAlternatives(release, entry, prior.GameVariants))
+                {
+                    release["gameVariants"] = new JsonArray(Array.ConvertAll(prior.GameVariants,
+                        variant => JsonNode.Parse(variant.Evidence.GetRawText())));
+                    release["otherAssets"] = new JsonArray();
+                    release["packageMembership"] = prior.PackageMembership;
+                    restricted = restricted with
+                    {
+                        PackageMembership = prior.PackageMembership, RequiresMultipleFiles = false,
+                        SingleDll = entry.File.EndsWith(".dll", StringComparison.OrdinalIgnoreCase),
+                        UnifiedReleaseAsset = entry.UnifiedReleaseAsset with { HasCompanionAssets = false },
+                        GameVariants = prior.GameVariants
+                    };
+                }
+                if (restoreRoot && !release.ContainsKey("resourceRoot"))
+                {
+                    release["resourceRoot"] = prior.ResourceRoot;
+                    release["versionSource"] = "melonInfo";
+                    restricted = restricted with { ResourceRoot = prior.ResourceRoot };
+                }
+                if (restricted == entry) continue;
+                if (restricted.RequiresDlc) release["requiresDlc"] = true;
+                if (restricted.MinimumGame != null) release["minimumGame"] = restricted.MinimumGame;
+                if (restricted.MaximumGame != null) release["maximumGame"] = restricted.MaximumGame;
+                entries[index] = restricted;
+            }
+            return root?.ToJsonString() ?? json;
+
+            static string Stricter(string current, string prior, bool minimum)
+            {
+                var oldBound = ModVersion.Parse(prior);
+                if (oldBound == null) return current;
+                var newBound = ModVersion.Parse(current);
+                return current == null || newBound != null && (minimum ? oldBound > newBound : oldBound < newBound)
+                    ? prior : current;
+            }
+        }
+
+        private static bool MatchesReviewedAlternatives(JsonObject release, Entry entry, GamePackageVariant[] variants)
+        {
+            if (release["otherAssets"] is not JsonArray siblings || siblings.Count != variants.Length) return false;
+            using var document = JsonDocument.Parse(siblings.ToJsonString());
+            var matched = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var asset in document.RootElement.EnumerateArray())
+            {
+                string file = UnifiedField(asset, "name");
+                if (!ValidUnifiedAsset(entry.Repository, entry.Tag, file, asset) || !matched.Add(file) ||
+                    !Array.Exists(variants, variant => UnifiedEquals(variant.File, file) &&
+                        variant.Asset.Url == new Uri(UnifiedField(asset, "url")) &&
+                        variant.Asset.Size == asset.GetProperty("size").GetInt64() &&
+                        UnifiedEquals(variant.Asset.Digest, UnifiedAssetDigest(asset, out _))))
+                    return false;
+            }
+            return true;
+        }
+
+        private static bool IsManagerEntry(Entry entry) =>
+            UnifiedEquals(entry.Repository, "gizlikodlar/TLDModManager") || UnifiedEquals(entry.File, "TldModManager.dll");
+
+        internal static void VerifyUnifiedGameTarget(Entry entry, string runningGame)
+        {
+            if (!MatchesGameRange(runningGame, entry.MinimumGame, entry.MaximumGame))
+                throw new IOException("This release asset is not verified for the running version of The Long Dark.");
+        }
+
+        private static bool MatchesGameRange(string gameVersion, string minimumGame, string maximumGame)
+        {
+            if (minimumGame == null && maximumGame == null) return true;
+            var game = ModVersion.Parse(gameVersion);
+            return game != null &&
+                (minimumGame == null || ModVersion.Parse(minimumGame) is ModVersion minimum && !(game < minimum)) &&
+                (maximumGame == null || ModVersion.Parse(maximumGame) is ModVersion maximum && !(game > maximum));
+        }
+
+        private static GamePackageVariant[] ReadGamePackageVariants(string repo, string tag, JsonElement release, bool blocked, bool beta)
+        {
+            if (!release.TryGetProperty("gameVariants", out var variants) || variants.ValueKind != JsonValueKind.Array ||
+                variants.GetArrayLength() > 16) return null;
+            var result = new List<GamePackageVariant>();
+            foreach (var variant in variants.EnumerateArray())
+            {
+                if (variant.ValueKind != JsonValueKind.Object || !variant.TryGetProperty("asset", out var asset)) continue;
+                string file = UnifiedField(asset, "name"), version = UnifiedField(variant, "version");
+                string minimum = UnifiedField(variant, "minimumGame"), maximum = UnifiedField(variant, "maximumGame");
+                if (minimum == null && maximum == null ||
+                    minimum != null && ModVersion.Parse(minimum) == null ||
+                    maximum != null && ModVersion.Parse(maximum) == null ||
+                    !ValidUnifiedAsset(repo, tag, file, asset) ||
+                    ModVersion.Parse(version) is not ModVersion actual || UnifiedAssetDigest(asset, out string provenance) is not string hash)
+                    continue;
+                variant.TryGetProperty("manualOnly", out var flag);
+                if (flag.ValueKind is not (JsonValueKind.Undefined or JsonValueKind.True or JsonValueKind.False)) continue;
+                var package = new DllPackage.Asset(version, hash.ToUpperInvariant(), new Uri(UnifiedField(asset, "url")),
+                    asset.GetProperty("size").GetInt64(), null, CatalogBlocked: blocked, Prerelease: beta)
+                    { HashSource = provenance, GitHubPrerelease = beta };
+                result.Add(new(file, minimum, maximum, package, flag.ValueKind == JsonValueKind.True || actual.IsPrerelease != beta ||
+                    !DllPackage.IsSupportedAssetSize(file, package.Size), variant.Clone()));
+            }
+            return result.ToArray();
+        }
+
+        internal static Entry SelectUnifiedGamePackage(Entry entry, string runningGame)
+        {
+            if (entry.GameVariants == null || entry.GameVariants.Length == 0)
+            {
+                VerifyUnifiedGameTarget(entry, runningGame);
+                return entry;
+            }
+            bool primary = MatchesGameRange(runningGame, entry.MinimumGame, entry.MaximumGame);
+            GamePackageVariant? selected = null;
+            foreach (var variant in entry.GameVariants)
+            {
+                if (!MatchesGameRange(runningGame, variant.MinimumGame, variant.MaximumGame)) continue;
+                if (primary || selected.HasValue) throw new IOException("Multiple release variants match the running game version.");
+                selected = variant;
+            }
+            if (primary) return entry;
+            if (selected is not GamePackageVariant alternative || alternative.ManualOnly)
+                throw new IOException("No verified automatic variant is available for this game version. See the publisher's releases.");
+            return entry with { File = alternative.File, Version = alternative.Asset.Version, UnifiedReleaseAsset = alternative.Asset,
+                MinimumGame = alternative.MinimumGame, MaximumGame = alternative.MaximumGame, ResourceRoot = null,
+                SingleDll = alternative.File.EndsWith(".dll", StringComparison.OrdinalIgnoreCase), RequiresMultipleFiles = false };
+        }
+
+        private static string UnifiedField(JsonElement value, string name) =>
+            value.ValueKind == JsonValueKind.Object && value.TryGetProperty(name, out var field) &&
+            field.ValueKind == JsonValueKind.String && field.GetString() is string text && text.Length <= 512 ? text : null;
+
+        private static bool IsUnifiedDigest(string value)
+        {
+            if (value?.Length != 64) return false;
+            foreach (char digit in value)
+                if (!Uri.IsHexDigit(digit)) return false;
+            return true;
+        }
+
+        internal static bool ValidUnifiedAsset(string repo, string tag, string file, JsonElement asset)
+        {
+            if (string.IsNullOrWhiteSpace(tag) || string.IsNullOrWhiteSpace(file) || file.IndexOfAny(new[] {'/', '\\', ':'}) >= 0 ||
+                file != Path.GetFileName(file) || !Uri.TryCreate(UnifiedField(asset, "url"), UriKind.Absolute, out var url) ||
+                url.Scheme != Uri.UriSchemeHttps || !url.IsDefaultPort || url.IdnHost != "github.com" ||
+                url.Query.Length != 0 || url.Fragment.Length != 0 || url.UserInfo.Length != 0 ||
+                !asset.TryGetProperty("size", out var size) || size.ValueKind != JsonValueKind.Number ||
+                !size.TryGetInt64(out long bytes) || bytes <= 0) return false;
+            return string.Equals(Uri.UnescapeDataString(url.AbsolutePath),
+                "/" + repo + "/releases/download/" + tag + "/" + file, StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static bool ContainsCommunity(JsonElement origins)
+        {
+            foreach (var origin in origins.EnumerateArray())
+                if (origin.ValueKind == JsonValueKind.String && origin.GetString() == "community") return true;
+            return false;
+        }
+
+        private static string UnifiedTestStatus(JsonElement evidence)
+        {
+            string status = UnifiedField(evidence, "status");
+            if (status is "Working" or "Not Working" or "Not Tested") return status;
+            if (evidence.ValueKind == JsonValueKind.Object && evidence.TryGetProperty("working", out var working))
+                return working.ValueKind switch
+                {
+                    JsonValueKind.True => "Working",
+                    JsonValueKind.False => "Not Working",
+                    _ => null
+                };
+            return null;
+        }
+
+        private static (string Game, string Loader, string Status, string RecordedStatus) UnifiedCompatibility(JsonElement row, ModVersion version,
+            JsonElement release = default)
+        {
+            if (release.ValueKind == JsonValueKind.Object)
+            {
+                var currentGame = CatalogCompatibility.ParseVersion(GameVersion);
+                if (currentGame != null && release.TryGetProperty("compatibilityHistory", out var scoped) &&
+                    scoped.ValueKind == JsonValueKind.Array)
+                {
+                    JsonElement matching = default, matchingLoader = default;
+                    foreach (var item in scoped.EnumerateArray())
+                        if (CatalogCompatibility.ParseVersion(UnifiedField(item, "game")) == currentGame)
+                        {
+                            matching = item;
+                            if (CatalogCompatibility.SameTestedLoaderRelease(UnifiedField(item, "loader"), LoaderVersion))
+                                matchingLoader = item;
+                        }
+                    if (matchingLoader.ValueKind != JsonValueKind.Undefined) return Read(matchingLoader);
+                    if (matching.ValueKind != JsonValueKind.Undefined) return Read(matching);
+                }
+                if (release.TryGetProperty("compatibility", out var published) && published.ValueKind == JsonValueKind.Object)
+                    return Read(published);
+            }
+            if (row.TryGetProperty("compatibility", out var current) && ModVersion.Parse(UnifiedField(current, "version")) == version)
+                return Read(current);
+            if (row.TryGetProperty("compatibilityHistory", out var history) && history.ValueKind == JsonValueKind.Array)
+                foreach (var item in history.EnumerateArray())
+                    if (UnifiedField(item, "source") != "developerRepository" &&
+                        ModVersion.Parse(UnifiedField(item, "version")) == version) return Read(item);
+            return (null, null, "Unknown", null);
+
+            static (string, string, string, string) Read(JsonElement item)
+            {
+                string game = UnifiedField(item, "game"), status = UnifiedTestStatus(item);
+                return (game, UnifiedField(item, "loader"), CatalogCompatibility.ClassifyTest(status, game, GameVersion), status);
+            }
+        }
+
+        private static Result ResolveUnified(ModRow row, CatalogReport snapshot, string defer)
+        {
+            var stamp = row.FileStamp;
+            long revision = SourceRevision(row);
+            string bound = IsManagerRow(row) ? "gizlikodlar/TLDModManager" : GetBinding(row) ?? row.Content?.Repository;
+            var options = Options(row, bound);
+            Result ResultFor(string repository, string error) =>
+                new(row, repository, "Unified Catalog", new(), error) { Revision = revision, ObservedFile = stamp };
+            if (defer != null) return ResultFor(bound, defer);
+            if (ModVersion.Parse(row.Version) == null) return ResultFor(bound, InstalledVersionUnsupported);
+            if (snapshot.Statistics.Stale) return ResultFor(bound, DiscoveryCatalogUnavailable);
+            if (!IsManagerRow(row) && IsDisconnected(row)) return ResultFor(null, NoDiscoverySource);
+            var installedPreview = options.Prereleases || IsManagerRow(row)
+                ? default : MatchUnified(row, options, snapshot.Entries, installedPreviewOnly: true);
+            var match = MatchUnified(row, options, snapshot.Entries, requiredId: installedPreview.UnifiedId);
+            if (installedPreview.UnifiedId != null && (match.UnifiedId == null ||
+                !(ModVersion.Parse(match.Version) > ModVersion.Parse(row.Version))))
+                return ResultFor(installedPreview.Repository, null) with
+                {
+                    CatalogVersion = installedPreview.Version,
+                    VersionSource = "Unified Catalog / verified installed prerelease",
+                    InstalledPrereleaseOnly = true
+                };
+            if (match.UnifiedId == null) return ResultFor(bound, DiscoveryVersionUnavailable);
+            if (match.PackagePlanError != null) return ResultFor(match.Repository, match.PackagePlanError);
+            if (match.Blocked || !match.Eligible) return ResultFor(match.Repository, DiscoveryPackageUnsupported);
+            bool pinned = HasUnifiedPackagePlan(match) && !row.ManagedPlugin &&
+                (bound == null ? CanUpdateDiscovered(row, match) : UnifiedEquals(bound, match.Repository));
+            return ResultFor(match.Repository, null) with
+            {
+                CatalogVersion = match.Version,
+                VersionSource = "Unified Catalog / GitHub release",
+                GitHubConfirmsCurrent = !match.Beta && row.HasGeneratedComponents &&
+                    UnifiedInstalledMatchesPublished(row, match),
+                CatalogDiscovery = bound == null ? match : null,
+                UnifiedPackage = pinned ? match : null,
+                Assets = pinned ? new List<DllPackage.Asset> { match.UnifiedReleaseAsset } : new()
+            };
+        }
+
+        private static bool UnifiedInstalledMatchesPublished(ModRow row, Entry candidate)
+        {
+            if (!candidate.SingleDll || !IsUnifiedDigest(candidate.GitHubDigest) ||
+                !UnifiedEquals(candidate.GitHubDigest, candidate.UnifiedReleaseAsset.Digest) ||
+                !UnifiedEquals(row.File, candidate.File) || !DllPackage.SupportsStandaloneLocation(row) ||
+                row.ManagedFlatPackage || row.HasUnverifiedGeneratedComponents || row.ComponentActivationMismatch ||
+                ModVersion.Parse(row.Version) != ModVersion.Parse(candidate.Version))
+                return false;
+            try { return UnifiedEquals(DllPackage.DiscoveryDigest(row.Path), candidate.GitHubDigest); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return false; }
+        }
+        private static bool UnifiedInstalledMatchesArchive(ModRow row, Entry candidate)
+        {
+            if (!DllPackage.IsPackageArchive(candidate.File) || candidate.GitHubDigest?.Length != 64 ||
+                ModVersion.Parse(row.Version) != ModVersion.Parse(candidate.Version)) return false;
+            try
+            {
+                var package = DllPackage.OwnedArchive(row) ?? DllPackage.ReadInstalledFlat(row);
+                return package != null && !package.SplitRelease && UnifiedEquals(package.Main, row.File) &&
+                    ModVersion.Parse(package.Version) == ModVersion.Parse(row.Version) &&
+                    (package.PublishedTag == null || package.PublishedTag == candidate.Tag) &&
+                    UnifiedEquals(package.ArchiveHash, candidate.GitHubDigest) &&
+                    DllPackage.VerifyOwnedArchiveMembers(row, package, CancellationToken.None);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+            { return false; }
+        }
+
+        private static string UnifiedPublisherKey(string value) =>
+            string.Concat(Array.FindAll((value ?? "").ToCharArray(), c => c != '-' && c != '_' && !char.IsWhiteSpace(c)));
+
+        private static readonly Regex AssetVersionSuffix = new(
+            @"[._ -]v?[0-9]+(?:\.[0-9]+){1,3}$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+        internal static bool IsVersionedAssetSuccessor(string prior, string candidate)
+        {
+            if (string.IsNullOrEmpty(prior) || string.IsNullOrEmpty(candidate) ||
+                UnifiedEquals(prior, candidate) || !UnifiedEquals(Path.GetExtension(prior), Path.GetExtension(candidate))) return false;
+            var oldVersion = AssetVersionSuffix.Match(Path.GetFileNameWithoutExtension(prior));
+            var newVersion = AssetVersionSuffix.Match(Path.GetFileNameWithoutExtension(candidate));
+            return oldVersion.Success && newVersion.Success && oldVersion.Index > 0 && newVersion.Index > 0 &&
+                UnifiedEquals(prior[..oldVersion.Index], candidate[..newVersion.Index]);
+        }
+
+        internal static Entry MatchUnified(ModRow row, SourceOptions options, List<Entry> entries,
+            bool installedPreviewOnly = false, string requiredId = null, bool installedVersionOnly = false)
+        {
+            Entry selected = default;
+            foreach (var candidate in entries)
+            {
+                if (candidate.UnifiedId == null || (requiredId != null && candidate.UnifiedId != requiredId) ||
+                    (options.Repository != null && !UnifiedEquals(options.Repository, candidate.Repository)) ||
+                    (installedVersionOnly ? ModVersion.Parse(candidate.Version) != ModVersion.Parse(row.Version) :
+                    installedPreviewOnly ? !candidate.Beta || candidate.Blocked ||
+                        ModVersion.Parse(candidate.Version) != ModVersion.Parse(row.Version) :
+                        candidate.Beta && (!options.Prereleases || IsManagerRow(row))) ||
+                    (!string.IsNullOrEmpty(options.TagPrefix) && !candidate.Tag.StartsWith(options.TagPrefix, StringComparison.Ordinal)) ||
+                    (options.AliasTag != null && !DllPackage.IsLatestAlias(options.AliasTag) && candidate.Tag != options.AliasTag))
+                    continue;
+                string author = row.RepositoryIdentity?.Author ?? row.Content?.Author;
+                bool name = ManagerMod.NormalizeCatalogName(row.Name ?? "") == ManagerMod.NormalizeCatalogName(candidate.Name) ||
+                    candidate.IdentityAliases != null && Array.Exists(candidate.IdentityAliases, item => UnifiedEquals(row.Name, item));
+                bool asset = UnifiedEquals(candidate.File, options.Asset) || UnifiedEquals(candidate.UnifiedSelector, options.Asset);
+                bool assembly = !string.IsNullOrEmpty(candidate.UnifiedAssembly) &&
+                    UnifiedEquals(candidate.UnifiedAssembly, row.RepositoryIdentity?.Assembly);
+                if (IsManagerRow(row))
+                {
+                    if (!UnifiedEquals(candidate.Repository, "gizlikodlar/TLDModManager") ||
+                        !UnifiedEquals(candidate.File, "TldModManager.dll")) continue;
+                }
+                else
+                {
+                    bool exactAuthor = ManagerMod.MatchesCatalogAuthor(candidate.Author, author);
+                    // The name pattern only establishes continuity after source, publisher and DLL identity agree.
+                    if (!asset && options.Repository != null && name && exactAuthor && assembly &&
+                        candidate.InspectedAssetAssembly != null &&
+                        UnifiedEquals(row.RepositoryIdentity?.Assembly, candidate.InspectedAssetAssembly) &&
+                        IsUnifiedDigest(candidate.GitHubDigest))
+                        asset = IsVersionedAssetSuccessor(options.Asset, candidate.File);
+                    if (!asset && (options.Repository != null || !assembly)) continue;
+                    string publisherKey = UnifiedPublisherKey(candidate.Author);
+                    bool equivalentPublisher = publisherKey.Length > 0 &&
+                        UnifiedEquals(publisherKey, UnifiedPublisherKey(author));
+                    bool boundAsset = options.Repository != null && asset;
+                    bool archiveProof = boundAsset && (exactAuthor || equivalentPublisher) &&
+                        (installedPreviewOnly || !name || !exactAuthor) && UnifiedInstalledMatchesArchive(row, candidate);
+                    bool alias = !name && exactAuthor && asset && assembly && candidate.MatchesCatalogName(row.Name);
+                    bool dllProof = (boundAsset && name && (installedPreviewOnly || !exactAuthor) || alias) &&
+                        UnifiedInstalledMatchesPublished(row, candidate);
+                    if (installedPreviewOnly ? !archiveProof && !dllProof :
+                        (!name || !exactAuthor) && !archiveProof && !dllProof) continue;
+                }
+                if (selected.UnifiedId != null && selected.UnifiedId != candidate.UnifiedId)
+                    return default;
+                if (selected.UnifiedId == null || ModVersion.Parse(candidate.Version) > ModVersion.Parse(selected.Version))
+                    selected = candidate;
+            }
+            return selected;
+        }
+    }
+}

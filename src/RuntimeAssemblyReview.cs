@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using MelonLoader.Utils;
 using Mono.Cecil;
+using Mono.Cecil.Cil;
 
 namespace TldModManager
 {
@@ -15,8 +16,26 @@ namespace TldModManager
                 return null;
 
             string path = Path.Combine(MelonEnvironment.GameRootDirectory, "MelonLoader", "net6", reference.Name + ".dll");
-            if (!File.Exists(path)) return null;
+            return CheckInstalledApi(consumer, reference, path);
+        }
 
+        internal static bool TryCheckLoaderRevision(AssemblyDefinition consumer, AssemblyNameReference reference,
+            out bool compatible, out Version installedVersion)
+        {
+            compatible = false;
+            installedVersion = null;
+            if (!string.Equals(reference.Name, "MelonLoader", StringComparison.OrdinalIgnoreCase)) return false;
+            var loader = typeof(MelonLoader.MelonMod).Assembly;
+            installedVersion = loader.GetName().Version;
+            if (!CatalogCompatibility.SameLoaderRelease(installedVersion, reference.Version) ||
+                Math.Max(installedVersion.Revision, 0) == Math.Max(reference.Version.Revision, 0)) return false;
+            compatible = CheckInstalledApi(consumer, reference, loader.Location) != null;
+            return true;
+        }
+
+        private static string CheckInstalledApi(AssemblyDefinition consumer, AssemblyNameReference reference, string path)
+        {
+            if (!File.Exists(path)) return null;
             using var target = AssemblyDefinition.ReadAssembly(path);
             var actual = target.Name;
             if (!string.Equals(actual.Name, reference.Name, StringComparison.OrdinalIgnoreCase) ||
@@ -48,7 +67,9 @@ namespace TldModManager
                     if (!FromAssembly(member.DeclaringType, reference)) continue;
                     bool available = member switch
                     {
-                        MethodReference method => metadata.Resolve(method)?.IsPublic == true,
+                        MethodReference method => metadata.Resolve(method) is MethodDefinition resolved &&
+                            (resolved.IsPublic || (string.Equals(reference.Name, "MelonLoader", StringComparison.OrdinalIgnoreCase) &&
+                                CallsProtectedBaseConstructor(consumer, method, resolved, reference))),
                         FieldReference field => metadata.Resolve(field)?.IsPublic == true,
                         _ => false
                     };
@@ -69,6 +90,32 @@ namespace TldModManager
 
         private static bool IsPublic(TypeDefinition type) =>
             type.IsNested ? type.IsNestedPublic && IsPublic(type.DeclaringType) : type.IsPublic;
+
+        private static bool CallsProtectedBaseConstructor(AssemblyDefinition consumer, MethodReference reference,
+            MethodDefinition target, AssemblyNameReference loader)
+        {
+            if (!target.IsConstructor || target.IsStatic || !(target.IsFamily || target.IsFamilyOrAssembly)) return false;
+            bool used = false;
+            var types = new Queue<TypeDefinition>(consumer.MainModule.Types);
+            while (types.TryDequeue(out var type))
+            {
+                foreach (var nested in type.NestedTypes) types.Enqueue(nested);
+                foreach (var method in type.Methods)
+                {
+                    if (!method.HasBody) continue;
+                    foreach (var instruction in method.Body.Instructions)
+                    {
+                        if (instruction.Operand is not MethodReference called || called.FullName != reference.FullName ||
+                            !FromAssembly(called.DeclaringType, loader)) continue;
+                        if (instruction.OpCode.Code != Code.Call || !method.IsConstructor || method.IsStatic ||
+                            type.BaseType?.FullName != reference.DeclaringType.FullName || !FromAssembly(type.BaseType, loader))
+                            return false;
+                        used = true;
+                    }
+                }
+            }
+            return used;
+        }
 
         // Only resolve against the installed bundle member. Unverified forwarding or
         // inherited members in other assemblies cannot qualify for an override.

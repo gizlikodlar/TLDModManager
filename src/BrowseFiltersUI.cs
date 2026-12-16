@@ -14,6 +14,35 @@ namespace TldModManager
         private int browseMenu = -1;
         private string browseCategory;
         private string[] browseCategories = { "All Categories" };
+        private string[][] browseChoices;
+        private readonly record struct BrowseItem(ReleaseChecks.Entry Entry, ModRow Local, bool Installed,
+            bool Pending, bool FilterInstalled, string Unavailable, string Action, string Publisher, string Releases,
+            string Summary, string Tested, string Dependencies);
+        private readonly record struct BrowseRow(BrowseItem Item, float Top, float Height, float NameWidth,
+            float NameHeight, float ActionWidth);
+        private readonly List<BrowseItem> browseItems = new();
+        private readonly List<BrowseRow> browseRows = new();
+
+        private int FirstVisibleBrowseRow(float offset)
+        {
+            int first = 0, end = browseRows.Count;
+            while (first < end)
+            {
+                int middle = first + (end - first) / 2;
+                var row = browseRows[middle];
+                if (row.Top + row.Height <= offset) first = middle + 1;
+                else end = middle;
+            }
+            return first;
+        }
+        private List<ReleaseChecks.Entry> browseIndexedCatalog;
+        private List<ModRow> browseIndexedInventory;
+        private string browseIndexedGameVersion;
+        private string browseLayoutSearch, browseLayoutCategory, browseCountText;
+        private readonly int[] browseLayoutSelections = new int[5];
+        private float browseLayoutWidth, browseListHeight;
+        private GUIStyle browseNameStyle;
+        private GUIContent browseMeasure;
 
         private void SetFilteredBrowseCatalog(List<ReleaseChecks.Entry> entries)
         {
@@ -31,13 +60,14 @@ namespace TldModManager
             choices.AddRange(categories);
             if (browseCategory != null && !categories.Contains(browseCategory)) choices.Add(browseCategory);
             browseCategories = choices.ToArray();
+            browseChoices = null;
             browseSelections[4] = browseCategory == null ? 0 :
                 Array.FindIndex(browseCategories, name => string.Equals(name, browseCategory, StringComparison.OrdinalIgnoreCase));
             browseMenu = -1;
         }
 
         private string[][] BrowseChoices() =>
-            new[] { BrowseCompatibility, BrowseInstallation, BrowseAvailability, BrowseSort, browseCategories };
+            browseChoices ??= new[] { BrowseCompatibility, BrowseInstallation, BrowseAvailability, BrowseSort, browseCategories };
 
         private void DrawBrowseFilters(float x, float y, float w, string[][] choices)
         {
@@ -92,7 +122,7 @@ namespace TldModManager
             Rounded(area, ChipColor, Border, 6);
             var viewport = new Rect(area.x + 2, area.y + 2, area.width - 4, height);
             float contentWidth = viewport.width - (height < options.Length * rowHeight ? 16 : 0);
-            browseMenuScroll = GUI.BeginScrollView(viewport, browseMenuScroll,
+            browseMenuScroll = BeginSmoothScrollView(ScrollSurface.BrowseFilters, viewport, browseMenuScroll,
                 new Rect(0, 0, contentWidth, options.Length * rowHeight));
             try
             {
@@ -106,34 +136,122 @@ namespace TldModManager
                         browseMenu = -1;
                     }
             }
-            finally { GUI.EndScrollView(); }
+            finally { EndSmoothScrollView(); }
         }
 
         private bool CatalogInstallPending(ReleaseChecks.Entry entry) =>
             newInstalls.Exists(item => string.IsNullOrEmpty(entry.File)
-                ? NormalizeCatalogName(item.Identity.Name) == NormalizeCatalogName(entry.Name)
-                : SameName(item.File, entry.File));
+                ? entry.MatchesNormalizedCatalogName(NormalizeCatalogName(item.Identity.Name))
+                : SameName(item.ReleaseAsset ?? item.File, entry.File));
 
-        private List<ReleaseChecks.Entry> BrowseResults()
+        private bool RefreshBrowseItems(string gameVersion)
         {
-            var results = new List<ReleaseChecks.Entry>();
+            if (browseIndexedCatalog == catalog && browseIndexedInventory == rows && browseIndexedGameVersion == gameVersion)
+                return false;
+            browseIndexedCatalog = catalog;
+            browseIndexedInventory = rows;
+            browseIndexedGameVersion = gameVersion;
+            browseItems.Clear();
             foreach (var entry in catalog)
             {
                 if (entry.CatalogError != null) continue;
                 var local = rows.Find(row => MatchesCatalog(row, entry));
-                bool installed = CatalogFilters.IsInstalled(local != null, CatalogInstallPending(entry),
-                    local != null && removals.Contains(local));
-                bool installable = CatalogUnavailableReason(entry) == null;
-                var availability = (CatalogFilters.Availability)browseSelections[2];
+                bool queued = CatalogInstallPending(entry);
+                bool uninstalling = local != null && IsRemovalQueued(local);
+                bool pending = local?.State == ModState.PendingRestart || queued;
+                bool installed = local != null && !pending;
+                string unavailable = CatalogUnavailable(entry);
+                string action = uninstalling ? PendingLabel("Uninstall") : pending ? PendingLabel("Install") :
+                    installed ? "Installed" : entry.Blocked ? "Not Working" : unavailable != null ? "Unavailable" : "Install";
+                string publisher = CatalogPublisherLink(entry);
+                string releases = ReleaseChecks.PublisherReleases(entry);
+                browseItems.Add(new BrowseItem(entry, local, installed, pending || uninstalling,
+                    CatalogFilters.IsInstalled(local != null, queued, uninstalling), unavailable, action, publisher, releases,
+                    BrowseSummary(entry), BrowseTestDetails(entry), "Dependencies: " +
+                    (entry.Dependencies.Length == 0 ? "None listed" : string.Join(", ", entry.Dependencies))));
+            }
+            return true;
+        }
+
+        private static string BrowseSummary(ReleaseChecks.Entry entry) =>
+            $"{entry.Author}  |  v{entry.Version}{(entry.Beta ? " (Prerelease)" : "")}  |  " +
+            "ML " + ((entry.BuiltWithLoader ?? entry.LoaderReference) is string loader
+                ? DisplayMelonLoaderVersion(loader) : "Not specified");
+
+        private static string BrowseTestDetails(ReleaseChecks.Entry entry) =>
+            CatalogCompatibility.ParseVersion(entry.Game) != null && entry.RecordedTestStatus is "Working" or "Not Working"
+                ? $"Last tested: TLD {PresentCatalogVersion(entry.Game)}  |  {CatalogCompatibility.Display(entry.Status, ReleaseChecks.GameVersion)}"
+                : entry.Status is "Not Tested" or "Not Working"
+                    ? CatalogCompatibility.Display(entry.Status, ReleaseChecks.GameVersion) : null;
+
+        private void DrawBrowseDetails(float x, float y, float width, ReleaseChecks.Entry entry,
+            string summary, string tested, string dependencies, string publisher, string releases)
+        {
+            Text(new Rect(x, y, width, 25), summary, 16, Muted);
+            if (tested != null)
+                Text(new Rect(x, y + 25, width, 25), tested, 16, CompatibilityColor(entry.Status));
+            else y -= 25;
+            Text(new Rect(x, y + 50, width, 25), dependencies, 16, Muted);
+            if (publisher == null) return;
+            if (releases == null)
+            {
+                DrawPublisherLink(new Rect(x, y + 80, 210, 24), publisher, browse: true);
+                return;
+            }
+            float readmeWidth = CatalogLinkLabelWidth("GitHub README") + 13;
+            float gap = CatalogLinkLabelWidth("M  M") - CatalogLinkLabelWidth("MM");
+            DrawPublisherLink(new Rect(x, y + 80, readmeWidth, 24), publisher, browse: true);
+            DrawPublisherLink(new Rect(x + readmeWidth + gap, y + 80, 210, 24), releases, browse: true);
+        }
+
+        private void RefreshBrowseLayout(float width)
+        {
+            bool rebuild = RefreshBrowseItems(ReleaseChecks.GameVersion) ||
+                browseLayoutWidth != width || browseLayoutSearch != catalogSearch || browseLayoutCategory != browseCategory;
+            for (int i = 0; !rebuild && i < browseSelections.Length; i++)
+                rebuild = browseSelections[i] != browseLayoutSelections[i];
+            if (!rebuild) return;
+
+            browseLayoutSamplePending = true;
+            browseLayoutWidth = width;
+            browseLayoutSearch = catalogSearch;
+            browseLayoutCategory = browseCategory;
+            browseSelections.CopyTo(browseLayoutSelections, 0);
+            browseNameStyle ??= new GUIStyle(LabelStyle(21, true, TextAnchor.MiddleLeft)) { wordWrap = true };
+            browseMeasure ??= new GUIContent();
+            var actionStyle = LabelStyle(18, false, TextAnchor.MiddleCenter);
+            browseMeasure.text = "Installed";
+            float installedTextWidth = actionStyle.CalcSize(browseMeasure).x;
+            var availability = (CatalogFilters.Availability)browseSelections[2];
+            browseRows.Clear();
+            foreach (var item in browseItems)
+            {
+                var entry = item.Entry;
                 if (availability == CatalogFilters.Availability.Manual && entry.Blocked) continue;
-                if (CatalogFilters.Matches(entry.Name, entry.Author, entry.Status, installed, installable,
+                if (!CatalogFilters.Matches(entry.Name, entry.Author, entry.Status, item.FilterInstalled, item.Unavailable == null,
                     entry.Categories, catalogSearch, browseSelections[0] == 0 ? null : BrowseCompatibility[browseSelections[0]],
-                    (CatalogFilters.Installation)browseSelections[1], availability, browseCategory))
-                    results.Add(entry);
+                    (CatalogFilters.Installation)browseSelections[1], availability, browseCategory, entry.CatalogAliases, entry.File))
+                    continue;
+                browseMeasure.text = item.Action;
+                float actionTextWidth = item.Action is "Install" or "Installed"
+                    ? installedTextWidth : actionStyle.CalcSize(browseMeasure).x;
+                float nameWidth = Mathf.Max(80, width - 60 - actionTextWidth);
+                browseMeasure.text = entry.Name;
+                float nameHeight = Mathf.Max(33, browseNameStyle.CalcHeight(browseMeasure, nameWidth));
+                browseRows.Add(new BrowseRow(item, 0, nameHeight + (item.Tested == null ? 59 : 84) + (item.Publisher != null ? 24 : 0),
+                    nameWidth, nameHeight, actionTextWidth + 26));
             }
             var sort = (CatalogFilters.Sort)browseSelections[3];
-            results.Sort((left, right) => CatalogFilters.Compare(left.Name, left.Updated, right.Name, right.Updated, sort));
-            return results;
+            browseRows.Sort((left, right) => CatalogFilters.Compare(left.Item.Entry.Name, left.Item.Entry.Updated,
+                right.Item.Entry.Name, right.Item.Entry.Updated, sort));
+            browseListHeight = 0;
+            for (int i = 0; i < browseRows.Count; i++)
+            {
+                var row = browseRows[i];
+                browseRows[i] = row with { Top = browseListHeight };
+                browseListHeight += row.Height;
+            }
+            browseCountText = $"Showing {browseRows.Count} of {catalog.Count} mods";
         }
     }
 }

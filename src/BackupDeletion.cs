@@ -9,8 +9,8 @@ namespace TldModManager
     {
         private bool CanOfferBackupDeletion(RemovedPackage item) =>
             unresolvedRecoveryPlan == null && !PreparingOperations &&
-            newInstalls.Count == 0 && staged.Count == 0 && removals.Count == 0 && activationIntent.Count == 0 &&
-            (item.Package == null || string.IsNullOrEmpty(item.Package.SettingsHash));
+            newInstalls.Count == 0 && staged.Count == 0 && removalPlans.Count == 0 && queuedPackageRepairs.Count == 0 && activationIntent.Count == 0 &&
+            (item.Package == null || (!item.Package.Flat && string.IsNullOrEmpty(item.Package.SettingsHash)));
 
         private void OpenBackupDeletion(List<RemovedPackage> items, bool all)
         {
@@ -34,7 +34,7 @@ namespace TldModManager
                     deleteBackupReview = null;
                     if (!items.TrueForAll(CanOfferBackupDeletion))
                     {
-                        addMessage = "The backup is in use or protected. Finish pending operations and try again.";
+                        addMessage = new("The backup is in use or protected. Finish pending operations and try again.", MessageKind.Warning);
                         return;
                     }
                     AddWork(token =>
@@ -60,7 +60,7 @@ namespace TldModManager
                     }, result =>
                     {
                         foreach (var item in result.deleted) removedPackages.Remove(item);
-                        addMessage = result.error == null ? "" : "Backup deletion stopped. " + result.error;
+                        addMessage = result.error == null ? default : new("Backup deletion stopped. " + result.error, MessageKind.Error);
                     });
                 });
         }

@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
 using UnityEngine;
 
 namespace TldModManager
@@ -12,12 +14,51 @@ namespace TldModManager
         private bool recoveryChecked;
         private string recoveryPlan;
         private string unresolvedRecoveryPlan;
-        private bool canRecoverActivation;
+        private sealed class TransactionReport
+        {
+            public TransactionReport() { }
+
+            public string Status { get; set; }
+            public bool CanRetry { get; set; }
+            public bool CanCancel { get; set; }
+            public bool CanRecover { get; set; }
+            public bool NeedsReleaseEvidence { get; set; }
+            public string Detail { get; set; }
+        }
+        private Task<TransactionReport> recoveryInspection;
+        private TransactionReport recoveryReport;
         private string recoveryStartError;
         private Vector2 recoveryScroll;
 
+        private bool HasPendingRecovery => unresolvedRecoveryPlan != null && File.Exists(unresolvedRecoveryPlan);
+
+        private bool TryOpenPendingRecovery()
+        {
+            if (!HasPendingRecovery) return false;
+            recoveryPlan = unresolvedRecoveryPlan;
+            return true;
+        }
+
+        private string RecoveryTitle => recoveryReport?.Status switch
+        {
+            "PreflightFailed" => "Preflight Failed",
+            "InterruptedOperation" => "Interrupted Operation",
+            "Completed" => "Completed",
+            _ => "Recovery Required"
+        };
+
         private void CheckInterruptedTransactions()
         {
+            if (recoveryInspection is { IsCompleted: true } inspection)
+            {
+                recoveryInspection = null;
+                if (inspection.IsCompletedSuccessfully) recoveryReport = inspection.Result;
+                else if (inspection.IsFaulted)
+                {
+                    recoveryStartError = "The transaction could not be safely inspected. The plan and files were retained.";
+                    LoggerInstance.Warning("Transaction inspection: " + inspection.Exception.GetBaseException().Message);
+                }
+            }
             if (recoveryChecked) return;
             recoveryChecked = true;
             try
@@ -27,12 +68,8 @@ namespace TldModManager
                 {
                     if (!Guid.TryParseExact(Path.GetFileNameWithoutExtension(path), "N", out _)) continue;
                     recoveryPlan = unresolvedRecoveryPlan = path;
-                    using var document = JsonDocument.Parse(File.ReadAllText(path));
-                    canRecoverActivation = File.Exists(Path.Combine(DllPackage.Root,
-                        Path.GetFileNameWithoutExtension(path) + ".recovery", "files.json")) ||
-                        document.RootElement.TryGetProperty("Operations", out var jobs) &&
-                        jobs.ValueKind == JsonValueKind.Array && jobs.GetArrayLength() == 1 &&
-                        jobs[0].TryGetProperty("Kind", out var kind) && kind.GetString() == "ActivationGroup";
+                    var token = shutdown.Token;
+                    recoveryInspection = Task.Run<Task<TransactionReport>>(() => InspectTransaction(path, token), token).Unwrap();
                     break;
                 }
                 if (recoveryPlan != null) SetOpen(true);
@@ -44,21 +81,131 @@ namespace TldModManager
             }
         }
 
+        private async Task<TransactionReport> InspectTransaction(string plan, CancellationToken token, bool prepare = false)
+        {
+            var helper = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".recovery.ps1");
+            var evidence = helper + ".json";
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+            timeout.CancelAfter(TimeSpan.FromSeconds(30));
+            try
+            {
+                WriteRecoveryHelper(helper);
+                if (prepare)
+                {
+                    byte[] planBytes = File.ReadAllBytes(plan);
+                    var releases = ReleaseChecks.CreateRecoveryReleaseEvidence(planBytes, ReadCachedUnifiedCatalog());
+                    if (releases == null)
+                    {
+                        var catalog = await ReadUnifiedCatalog(timeout.Token).ConfigureAwait(false);
+                        releases = ReleaseChecks.CreateRecoveryReleaseEvidence(planBytes, catalog.Entries);
+                    }
+                    if (releases == null)
+                        return new TransactionReport { Status = "PreflightFailed", CanCancel = true, NeedsReleaseEvidence = true,
+                            Detail = "The catalog could not verify the exact release in the retained transaction." };
+                    File.WriteAllBytes(evidence, releases);
+                }
+                var start = RecoveryHelperStartInfo(helper, plan, prepare ? "PrepareRetry" : "InspectTransaction");
+                if (prepare)
+                {
+                    start.ArgumentList.Add("-ReleaseEvidence");
+                    start.ArgumentList.Add(evidence);
+                }
+                start.RedirectStandardOutput = true;
+                start.RedirectStandardError = true;
+                using var process = Process.Start(start) ?? throw new IOException("Could not start the transaction inspector.");
+                var output = process.StandardOutput.ReadToEndAsync();
+                var error = process.StandardError.ReadToEndAsync();
+                try { await process.WaitForExitAsync(timeout.Token).ConfigureAwait(false); }
+                catch (OperationCanceledException)
+                {
+                    if (!process.HasExited) process.Kill();
+                    throw;
+                }
+                if (process.ExitCode != 0)
+                    throw new IOException("Transaction inspector failed: " + (await error.ConfigureAwait(false)).Trim());
+                return JsonSerializer.Deserialize<TransactionReport>(await output.ConfigureAwait(false))
+                    ?? throw new IOException("The transaction inspector did not return a result.");
+            }
+            finally
+            {
+                try { File.Delete(helper); File.Delete(evidence); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                {
+                    operationEvents.Enqueue(() => LoggerInstance.Warning("Transaction inspector cleanup: " + error.Message));
+                }
+            }
+        }
+
         private void DrawRecoveryNotice()
         {
+            var report = recoveryReport;
             var rows = new List<DialogRow>
             {
                 new("Transaction", Path.GetFileNameWithoutExtension(recoveryPlan)),
-                new(canRecoverActivation
-                    ? "The recovery helper checks the source, destination and backups before it changes any files. The game closes when recovery starts. Open it again after the helper finishes."
-                    : "Keep the transaction plan, mod files and backups. This transaction requires manual review before continuing.")
+                new(report?.Status switch
+                {
+                    "PreflightFailed" => "Validation stopped the transaction before any mod files were applied.",
+                    "InterruptedOperation" => "File changes had started. The helper will verify the recorded file state again before completing or rolling back.",
+                    "Completed" => "The transaction reached a verified final state. The retained plan is available for review.",
+                    _ => recoveryInspection != null ? "Checking the transaction journal and package files..." :
+                        "The file state could not be verified safely. Keep the transaction plan, mod files and backups for manual review."
+                })
             };
+            if (!string.IsNullOrWhiteSpace(report?.Detail)) rows.Add(new DialogRow(report.Detail));
             if (recoveryStartError != null) rows.Add(new DialogRow(recoveryStartError, Tint: ErrorColor));
-            DrawDialog("Interrupted mod operation", rows, Array.Empty<DialogNotice>(), ref recoveryScroll,
-                canRecoverActivation ? "Complete" : "Close", false,
-                canRecoverActivation ? () => StartRecovery("Rollback") : null,
-                canRecoverActivation ? () => StartRecovery("Complete") : () => recoveryPlan = null,
-                cancelLabel: "Rollback");
+            if (recoveryInspection != null)
+            {
+                DrawDialog("Inspecting transaction", rows, Array.Empty<DialogNotice>(), ref recoveryScroll, "Close", false,
+                    null, () => recoveryPlan = null);
+                return;
+            }
+            if (report?.CanRetry == true || report?.CanCancel == true)
+            {
+                rows.Add(new DialogRow("Cancel Operation archives the plan after the game closes. Staging files and backups are retained."));
+                bool canRetry = report.CanRetry;
+                bool canPrepare = report.NeedsReleaseEvidence;
+                if (canPrepare) rows.Add(new DialogRow("Prepare Retry verifies the pinned releases and preserves the original plan. Retry applies the reviewed transaction."));
+                DrawDialog(RecoveryTitle, rows, Array.Empty<DialogNotice>(), ref recoveryScroll,
+                    canRetry ? "Retry" : canPrepare ? "Prepare Retry" : "Cancel Operation", false, () => recoveryPlan = null,
+                    canPrepare ? PrepareRetry : () => StartRecovery(canRetry ? "Retry" : "Cancel"), cancelLabel: "Close",
+                    extraActions: (canRetry || canPrepare) && report.CanCancel
+                        ? new (string, Action)[] { ("Cancel Operation", () => StartRecovery("Cancel")) } : null);
+                return;
+            }
+            bool canRecover = report?.CanRecover == true;
+            if (canRecover) rows.Add(new DialogRow("The game closes when recovery starts. Open it again after the helper finishes."));
+            DrawDialog(recoveryInspection != null ? "Inspecting transaction" : RecoveryTitle, rows,
+                Array.Empty<DialogNotice>(), ref recoveryScroll, canRecover ? "Complete" : "Close", false,
+                canRecover ? () => StartRecovery("Rollback") : null,
+                canRecover ? () => StartRecovery("Complete") : () => recoveryPlan = null, cancelLabel: "Rollback");
+        }
+
+        private void PrepareRetry()
+        {
+            if (recoveryInspection != null || recoveryPlan == null) return;
+            string plan = recoveryPlan;
+            var token = shutdown.Token;
+            recoveryStartError = null;
+            recoveryInspection = Task.Run<Task<TransactionReport>>(() => InspectTransaction(plan, token, prepare: true), token).Unwrap();
+        }
+
+        private static void WriteRecoveryHelper(string path)
+        {
+            using var resource = typeof(DllPackage).Assembly.GetManifestResourceStream("ApplyPackage.ps1")
+                ?? throw new IOException("The recovery helper resource is missing.");
+            using var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            resource.CopyTo(file);
+            file.Flush(flushToDisk: true);
+        }
+
+        private static ProcessStartInfo RecoveryHelperStartInfo(string helper, string plan, string mode)
+        {
+            var start = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe"))
+                { UseShellExecute = false, CreateNoWindow = true };
+            foreach (var arg in new[] { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
+                helper, "-Plan", plan, "-Mode", mode })
+                start.ArgumentList.Add(arg);
+            return start;
         }
 
         private void StartRecovery(string mode)
@@ -67,21 +214,13 @@ namespace TldModManager
             try
             {
                 string helperPath = Path.Combine(DllPackage.Root, Guid.NewGuid().ToString("N") + ".recovery.ps1");
-                using (var resource = typeof(DllPackage).Assembly.GetManifestResourceStream("ApplyPackage.ps1")
-                    ?? throw new IOException("The recovery helper resource is missing."))
-                using (var file = new FileStream(helperPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                {
-                    resource.CopyTo(file);
-                    file.Flush(flushToDisk: true);
-                }
+                WriteRecoveryHelper(helperPath);
                 using var game = Process.GetCurrentProcess();
-                var start = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe"))
-                    { UseShellExecute = false, CreateNoWindow = true };
-                foreach (var arg in new[] { "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
-                    helperPath, "-Plan", recoveryPlan, "-Mode", mode, "-WaitForGamePid", game.Id.ToString() })
-                    start.ArgumentList.Add(arg);
+                var start = RecoveryHelperStartInfo(helperPath, recoveryPlan, mode);
+                start.ArgumentList.Add("-WaitForGamePid");
+                start.ArgumentList.Add(game.Id.ToString());
                 using var helper = Process.Start(start) ?? throw new IOException("Could not start the recovery helper.");
-                exitPlanPrepared = true;
+                exitPlanHandled = true;
                 recoveryPlan = null;
                 Application.Quit();
             }

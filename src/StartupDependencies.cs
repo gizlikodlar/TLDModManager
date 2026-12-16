@@ -9,8 +9,12 @@ namespace TldModManager
     internal static partial class DllPackage
     {
         internal const string DependencyVersionMismatch = "Dependency Version Mismatch";
+        internal const string MissingDependency = "Missing";
         internal readonly record struct DependencyNotice(string Key, string Name, string Version, string State, string Consumer,
-            string InstalledVersion = null);
+            string InstalledVersion = null)
+        {
+            internal string ConsumerPath { get; init; } = null;
+        }
 
         internal static bool TryDependencyVersionMismatch(ModRow consumer, ModRow dependency, out string detail)
         {
@@ -31,7 +35,11 @@ namespace TldModManager
             var required = new Dictionary<string, Version>(StringComparer.OrdinalIgnoreCase);
             foreach (string name in declared) required[name] = null;
             foreach (var reference in assembly.MainModule.AssemblyReferences)
-                if (!optional.Contains(reference.Name)) required[reference.Name] = reference.Version;
+            {
+                if (optional.Contains(reference.Name)) continue;
+                if (EmbeddedDependencies.Satisfies(assembly, reference)) required.Remove(reference.Name);
+                else required[reference.Name] = reference.Version;
+            }
             return new Inventory.DependencyMetadata(assembly.Name.Name, assembly.Name.Version, required, optional);
         }
 
@@ -43,11 +51,13 @@ namespace TldModManager
             var consumers = new Dictionary<ModRow, Dictionary<string, Version>>();
             var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var unreadable = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var lookup = new ReleaseChecks.CatalogPluginIndex(catalog);
             foreach (var row in inventory)
             {
                 token.ThrowIfCancellationRequested();
                 if (row.Path == null || !visited.Add(row.Path)) continue;
+                if (row.PackageIntegrity is { } integrity &&
+                    System.Linq.Enumerable.Any(integrity.Damage, item => item.Member.Role == "EntryPoint" && item.Original.Length == 0))
+                    continue;
                 try
                 {
                     var metadata = row.Dependencies ?? Inventory.ReadDependencyMetadata(row.Path);
@@ -60,15 +70,7 @@ namespace TldModManager
                     if (!identities.TryGetValue(name, out var matches)) identities[name] = matches = new();
                     matches.Add((row, metadata.Version));
                     if (row.State != ModState.Enabled) continue;
-                    var requirements = metadata.Required;
-                    var supplemental = lookup.For(row);
-                    if (supplemental != null)
-                    {
-                        requirements = new Dictionary<string, Version>(requirements, StringComparer.OrdinalIgnoreCase);
-                        foreach (var dependency in supplemental)
-                            if (!metadata.Optional.Contains(dependency)) requirements.TryAdd(dependency, null);
-                    }
-                    consumers.Add(row, requirements);
+                    consumers.Add(row, ReleaseChecks.RequiredDependencies(catalog, row, metadata));
                 }
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException or BadImageFormatException or
                     AssemblyResolutionException or InvalidOperationException or ArgumentException)
@@ -90,6 +92,16 @@ namespace TldModManager
                 {
                     string state;
                     string installedVersion = null;
+                    if (!identities.ContainsKey(required.Key) && required.Value == null)
+                    {
+                        var aliases = ReleaseChecks.ResolveDependencyAlias(catalog, inventory, required.Key);
+                        if (aliases.Count == 1)
+                        {
+                            var row = aliases[0];
+                            var version = (row.Dependencies ?? Inventory.ReadDependencyMetadata(row.Path))?.Version;
+                            identities[required.Key] = new() { (row, version) };
+                        }
+                    }
                     if (identities.TryGetValue(required.Key, out var matches))
                     {
                         if (matches.Count != 1) continue;
@@ -107,10 +119,10 @@ namespace TldModManager
                         if (!runtimeFiles.TryGetValue(required.Key, out bool present))
                             runtimeFiles[required.Key] = present = HasRuntimeAssembly(required.Key);
                         if (present) continue;
-                        state = "Missing";
+                        state = MissingDependency;
                     }
                     notices.Add(new DependencyNotice(required.Key.ToUpperInvariant() + "|" + state, required.Key,
-                        required.Value?.ToString(), state, consumer.Key.Name, installedVersion));
+                        required.Value?.ToString(), state, consumer.Key.Name, installedVersion) { ConsumerPath = consumer.Key.Path });
                 }
             }
             return notices;

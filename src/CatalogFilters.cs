@@ -14,10 +14,12 @@ namespace TldModManager
 
         internal static bool Matches(string name, string author, string status, bool installed, bool installable,
             string[] categories, string search, string compatibility, Installation installation,
-            Availability availability, string category)
+            Availability availability, string category, string[] aliases = null, string file = null)
         {
             return (name.Contains(search, StringComparison.OrdinalIgnoreCase) ||
-                    (author ?? "").Contains(search, StringComparison.OrdinalIgnoreCase)) &&
+                    (author ?? "").Contains(search, StringComparison.OrdinalIgnoreCase) ||
+                    (file ?? "").Contains(search, StringComparison.OrdinalIgnoreCase) ||
+                    (aliases != null && Array.Exists(aliases, alias => alias.Contains(search, StringComparison.OrdinalIgnoreCase)))) &&
                 (compatibility == null || compatibility == (status ?? "Unknown") ||
                     (compatibility == "Working" && status == "Still Working")) &&
                 (installation == Installation.All || installed == (installation == Installation.Installed)) &&

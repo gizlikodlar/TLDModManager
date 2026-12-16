@@ -7,7 +7,8 @@ namespace TldModManager
     public sealed partial class ManagerMod
     {
         private const int InstalledSearchField = 4;
-        private const float InstalledHeaderHeight = 208;
+        private const float InstalledTabsTopSpacing = 42;
+        private const float InstalledHeaderHeight = 208 + InstalledTabsTopSpacing;
         private const float StatusMenuPitch = 34;
         private readonly record struct InstalledItem(ModRow Row, string[] Categories, string VersionText,
             float VersionWidth, Texture2D Icon);
@@ -92,23 +93,31 @@ namespace TldModManager
         };
 
         private bool IsRowPendingRestart(ModRow row) =>
-            row.State == ModState.PendingRestart || staged.ContainsKey(row) || removals.Contains(row) ||
-            IsPendingPreview(row) || QueuedDependencyEnable(row) || QueuedRemovalDisable(row);
+            removalPlans.ContainsKey(row) || HasNonRemovalPendingRestart(row);
+
+        private bool HasNonRemovalPendingRestart(ModRow row) =>
+            row.State == ModState.PendingRestart || staged.ContainsKey(row) || HasQueuedRepair(row) ||
+            IsPendingPreview(row) || QueuedDependencyEnable(row);
 
         private void DrawPanel(Rect panel, float contentHeight)
         {
             Rounded(panel, Surface, Border, 23);
+            DrawHolidaySnow(panel, 23);
             var inner = new Rect(Inset, 0, panel.width - Inset * 2, panel.height);
             var statusAnchor = DrawInstalledHeader(inner);
-            var filters = new Rect(inner.x, 147, inner.width, 48);
+            var filters = new Rect(inner.x, 147 + InstalledTabsTopSpacing, inner.width, 48);
             var category = new Rect(filters.xMax - 199, filters.y, 199, filters.height);
             var search = new Rect(filters.x, filters.y, category.x - filters.x - 13, filters.height);
             DrawInstalledFilters(search, category);
 
             var list = new Rect(inner.x, InstalledHeaderHeight, inner.width, panel.height - PanelChrome);
-            if (inventoryError != null || installedView.Count == 0)
-                Text(new Rect(list.x + 12, list.y + 8, list.width - 22, 40),
-                    inventoryError ?? (rows.Count == 0 ? "No installed mods found." : "No mods match these filters."), 20, Muted);
+            if (installedView.Count == 0)
+                DrawLoadingState(list, inventoryError != null ? LoadingState.Failed :
+                    inventoryRefresh != null ? inventoryLoading : LoadingState.Complete(empty: true),
+                    "Loading installed mods...", rows.Count == 0 ? "No installed mods found." : "No mods match these filters.",
+                    inventoryError);
+            else if (inventoryError != null)
+                Text(new Rect(list.x + 12, list.y + 8, list.width - 22, 40), inventoryError, 20, ErrorColor);
             DrawInstalledRows(list, contentHeight);
             DrawInstalledFooter(panel, list.yMax);
             if (installedMenu == InstalledMenu.Status) DrawInstalledStatusMenu(statusAnchor, category);
@@ -160,25 +169,44 @@ namespace TldModManager
         private Rect DrawInstalledHeader(Rect area)
         {
             float x = area.x, right = area.xMax, w = area.width;
-            Icon(treeIcon, new Rect(x + 4, 25, 54, 54), Green);
-            Text(new Rect(x + 70, 20, w - 520, 36), "TLD Mod Manager", 32, Ink, true);
-            Text(new Rect(x + 70, 55, w - 490, 24), "The Long Dark - Mod Management", 17, Muted);
-            var version = new Rect(right - 390, 32, 136, 36);
-            Rounded(version, Palette.Row, Border, 10);
-            Text(version, versionLabel, 17, Muted, alignment: TextAnchor.MiddleCenter);
-            var news = new Rect(right - 244, 29, 142, 42);
+            const float buttonHeight = 42, gap = 8, githubWidth = 177, newsWidth = 132;
+            const float toolbarWidth = buttonHeight * 3 + gap * 4 + githubWidth + newsWidth;
+            float toolbar = right - toolbarWidth;
+            Icon(treeIcon, new Rect(x + 4, 24, 48, 48), Green);
+            float titleX = x + 62;
+            noteMeasure.text = versionLabel;
+            float versionWidth = LabelStyle(15, false, TextAnchor.MiddleLeft).CalcSize(noteMeasure).x + 4;
+            noteMeasure.text = "TLD Mod Manager";
+            float available = toolbar - titleX - versionWidth - 12;
+            int titleSize = 28;
+            float titleWidth = LabelStyle(titleSize, true, TextAnchor.MiddleLeft).CalcSize(noteMeasure).x + 5;
+            if (titleWidth > available)
+            {
+                titleSize = Math.Max(14, (int)(titleSize * available / titleWidth) - 1);
+                titleWidth = LabelStyle(titleSize, true, TextAnchor.MiddleLeft).CalcSize(noteMeasure).x + 5;
+            }
+            Text(new Rect(titleX, 23, titleWidth, 34), "TLD Mod Manager", titleSize, Ink, true,
+                alignment: TextAnchor.LowerLeft);
+            Text(new Rect(titleX + titleWidth + 6, 23, versionWidth, 34), versionLabel, 15, Muted,
+                alignment: TextAnchor.LowerLeft);
+            Text(new Rect(titleX, 56, toolbar - titleX, 24), "The Long Dark - Mod Management", 17, Muted);
+            var news = new Rect(toolbar + buttonHeight + gap, 29, newsWidth, buttonHeight);
+            var github = new Rect(news.xMax + gap, 29, githubWidth, buttonHeight);
+            var settings = new Rect(github.xMax + gap, 29, buttonHeight, buttonHeight);
+            var close = new Rect(settings.xMax + gap, 29, buttonHeight, buttonHeight);
             bool enabled = MainControlsEnabled;
-            DrawNotificationBell(new Rect(right - 438, 29, 42, 42), enabled);
+            DrawNotificationBell(new Rect(toolbar, 29, buttonHeight, buttonHeight), enabled);
             if (Control(news, "What's New", Ink, enabled, size: 17, icon: newsIcon)) OpenGlobalPage(GlobalPage.News);
             if (unreadNews) Rounded(new Rect(news.xMax - 7, news.y - 3, 10, 10), Green, Surface, 5);
-            if (enabled && HeaderIcon(new Rect(right - 92, 29, 42, 42), settingsIcon, "Global Settings"))
+            DrawGitHubHeader(github, enabled);
+            if (enabled && HeaderIcon(settings, settingsIcon, "Global Settings"))
                 OpenGlobalPage(GlobalPage.Settings);
-            else if (!enabled) DrawHeaderMark(new Rect(right - 92, 29, 42, 42), settingsIcon);
-            if (enabled && HeaderIcon(new Rect(right - 42, 29, 42, 42), addMenuClose, "Close Mod Manager"))
+            else if (!enabled) DrawHeaderMark(settings, settingsIcon);
+            if (enabled && HeaderIcon(close, addMenuClose, "Close Mod Manager"))
                 SetOpen(false);
-            else if (!enabled) DrawHeaderMark(new Rect(right - 42, 29, 42, 42), addMenuClose);
+            else if (!enabled) DrawHeaderMark(close, addMenuClose);
 
-            var tabs = new Rect(x, 90, w, 45);
+            var tabs = new Rect(x, 90 + InstalledTabsTopSpacing, w, 45);
             Rounded(tabs, Palette.Row, Border, 10);
             var active = new Rect(x + 4, tabs.y + 4, w * .49f, 37);
             bool statusHover = !ModalOpen && active.Contains(Event.current.mousePosition);
@@ -254,16 +282,21 @@ namespace TldModManager
         private void DrawInstalledRows(Rect list, float contentHeight)
         {
             float max = Mathf.Max(0, contentHeight - list.height);
-            if (max > 0 && MainControlsEnabled && Event.current.type == EventType.ScrollWheel &&
-                list.Contains(Event.current.mousePosition))
+            if (MainControlsEnabled)
             {
-                scroll.y = Mathf.Clamp(scroll.y + Event.current.delta.y * 45, 0, max);
-                Event.current.Use();
+                var evt = Event.current;
+                bool wheel = max > 0 && evt.type == EventType.ScrollWheel && list.Contains(evt.mousePosition) && evt.delta.y != 0;
+                scroll.y = StepScroll(ScrollSurface.Installed, scroll.y, max, wheel ? evt.delta.y * 45 : 0);
+                if (wheel) evt.Use();
+                if (max > 0)
+                {
+                    float animated = scroll.y;
+                    scroll.y = GUI.VerticalSlider(new Rect(list.xMax - 6, list.y + 3, 6, list.height - 6),
+                        animated, 0, max, scrollTrack, scrollThumb);
+                    if (scroll.y != animated) wheelMotion[(int)ScrollSurface.Installed] = default;
+                }
             }
-            scroll.y = Mathf.Clamp(scroll.y, 0, max);
-            if (max > 0 && MainControlsEnabled)
-                scroll.y = GUI.VerticalSlider(new Rect(list.xMax - 6, list.y + 3, 6, list.height - 6),
-                    scroll.y, 0, max, scrollTrack, scrollThumb);
+            else scroll.y = Mathf.Clamp(scroll.y, 0, max);
 
             GUI.BeginGroup(list);
             try
@@ -283,42 +316,10 @@ namespace TldModManager
         {
             var row = item.Row;
             releases.TryGetValue(row, out var release);
-            var (status, color) = ReleaseTone(release?.Status ?? ReleaseStatus.Unknown);
-            if (sources.TryGetValue(row, out var versionSource) && versionSource.CatalogVersion != null)
-                status = release?.Status == ReleaseStatus.Available ? "Update Available" :
-                    ModVersion.Parse(versionSource.CatalogVersion) == ModVersion.Parse(row.Version) && release?.Status == ReleaseStatus.Current
-                        ? "Up to date (Catalog)" : "Catalog checked";
-            else if (release?.Status == ReleaseStatus.Current && versionSource.Assets != null)
-                status = versionSource.Assets.Exists(asset => ModVersion.Parse(asset.Version) == ModVersion.Parse(row.Version))
-                    ? "Up to date (GitHub)" : "Installed version not listed";
-            if (release == null && checkedWithoutSource.Contains(row)) status = "No verified source";
-            if (release == null && sources.TryGetValue(row, out var source) && source.Repository != null) status = "GitHub connected";
-            if (sourceErrors.TryGetValue(row, out string reason))
-            {
-                status = reason switch
-                {
-                    ReleaseChecks.ChecksOff => "Checks off",
-                    ReleaseChecks.DisabledCheck => "Disabled mod not checked",
-                    ReleaseChecks.CheckDeferred => "Check deferred",
-                    ReleaseChecks.NoDiscoverySource => "No verified source",
-                    ReleaseChecks.DiscoveryMismatch => "Catalog identity not matched",
-                    ReleaseChecks.DiscoveryConflict => "Conflicting catalog sources",
-                    ReleaseChecks.DiscoveryVersionUnavailable => "Catalog version unavailable",
-                    ReleaseChecks.DiscoveryCatalogUnavailable => "Catalog unavailable",
-                    ReleaseChecks.DiscoveryPackageUnsupported => "Package verification unavailable",
-                    ReleaseChecks.InstalledVersionUnsupported => "Version cannot be compared",
-                    _ when reason.StartsWith(ReleaseChecks.QuotaDeferredPrefix, StringComparison.Ordinal) => "GitHub rate limit",
-                    _ => "Check unavailable"
-                };
-                color = status == "Check unavailable" ? ErrorColor : Muted;
-            }
-            else if (release == null && !checkedWithoutSource.Contains(row) && status == "Not checked")
-            {
-                if (!automaticUpdateChecks) status = "Checks off";
-                else if (!includeDisabledMods && row.State == ModState.Disabled) status = "Disabled mod not checked";
-            }
+            var (status, color) = InstalledVersionStatus(row);
             if (row.State == ModState.PendingRestart) status = "Awaiting installation";
             if (row.State == ModState.FailedToLoad) { status = "Failed to load"; color = ErrorColor; }
+            if (row.PackageIntegrity?.CanRepair == true) { status = row.PackageIntegrity.Label; color = Pending; }
 
             bool hover = MainControlsEnabled && area.Contains(Event.current.mousePosition);
             Rounded(area, hover ? Palette.Hover : Palette.Row, Border, 10);
@@ -331,7 +332,6 @@ namespace TldModManager
             installedTitleStyle ??= new GUIStyle(LabelStyle(23, true, TextAnchor.UpperLeft)) { wordWrap = true };
             installedTitleStyle.normal.textColor = Ink;
             GUI.Label(title, row.Name ?? row.File ?? "Unknown mod", installedTitleStyle);
-            if (title.Contains(Event.current.mousePosition) && hover) hoverExplanation = row.Name;
             var version = new Rect(title.x, area.y + 60, item.VersionWidth, 26);
             Text(version, item.VersionText, 17, Muted);
             var inline = new Rect(version.xMax + 12, version.y, textRight - version.xMax - 12, version.height);
@@ -357,7 +357,7 @@ namespace TldModManager
             Rounded(box, Surface, Border, 8);
             var view = new Rect(box.x + 3, box.y + 3, box.width - 6, box.height - 6);
             float width = view.width - (installedCategoryChoices.Length * pitch > view.height ? 16 : 0);
-            installedCategoryScroll = GUI.BeginScrollView(view, installedCategoryScroll,
+            installedCategoryScroll = BeginSmoothScrollView(ScrollSurface.InstalledCategories, view, installedCategoryScroll,
                 new Rect(0, 0, width, installedCategoryChoices.Length * pitch));
             try
             {
@@ -373,7 +373,7 @@ namespace TldModManager
                     scroll.y = 0;
                 }
             }
-            finally { GUI.EndScrollView(); }
+            finally { EndSmoothScrollView(); }
         }
 
         private void DrawInstalledFooter(Rect panel, float top)
@@ -387,7 +387,7 @@ namespace TldModManager
                 updates == 0 ? $"{installedCount} installed | {CheckedReleaseCount} checked" :
                 $"{installedCount} installed | {updates} {(updates == 1 ? "update" : "updates")} available";
             Icon(stackIcon, new Rect(Inset, top + 26, 22, 22), Green);
-            Text(new Rect(Inset + 33, top + 16, panel.width - 380, 40), summary, 19, Muted);
+            Text(new Rect(Inset + 33, top + 16, panel.width - 456, 40), summary, 19, Muted);
             var refresh = new Rect(right - 222, top + 19, 40, 37);
             if (MainControlsEnabled && HeaderIcon(refresh, refreshIcon, "Check for updates")) StartReleaseCheck();
             else if (!MainControlsEnabled) DrawHeaderMark(refresh, refreshIcon);
@@ -395,12 +395,15 @@ namespace TldModManager
             if (Control(add, "+ Add Mod", Green, MainControlsEnabled, primary: true, size: 19)) ShowAdd(AddPage.Menu);
 
             int previews = LauncherNotifications().Pending;
+            if (Control(new Rect(right - 382, top + 19, 150, 37), "Verify Packages", Ink,
+                MainControlsEnabled && inventoryRefresh == null && !PreparingOperations, size: 17))
+                RequestInventoryRefresh(fullVerification: true);
             Icon(refreshIcon, new Rect(Inset, top + 75, 22, 22), previews == 0 ? Muted : Pending);
             Text(new Rect(Inset + 33, top + 64, panel.width - 405, 42),
                 $"{previews} {(previews == 1 ? "change" : "changes")} pending restart", 18, previews == 0 ? Muted : Pending);
             if (ActionPill(new Rect(right - 316, top + 65, 143, 39), "Update All", HasUpdate())) UpdateAll();
             if (ActionPill(new Rect(right - 163, top + 65, 163, 39), "Restart Game",
-                quitGuard != null || !PreparingOperations)) RestartGame();
+                CanRequestRestart)) RestartGame();
         }
     }
 }

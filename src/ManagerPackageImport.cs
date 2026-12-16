@@ -37,7 +37,7 @@ namespace TldModManager
                     if (error != null) importMessages[row] = error;
                     else
                     {
-                        dependencyGraph = null;
+                        InvalidateDependencyDetails();
                         if (history == row) connectionRow = null;
                         RefreshInventory();
                         changedReleaseRows.Add(row);

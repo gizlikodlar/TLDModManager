@@ -19,6 +19,7 @@ namespace TldModManager
         internal sealed class CatalogStatistics
         {
             internal bool Extended;
+            internal bool Unified;
             internal int ExtendedRequests;
             internal TimeSpan PolicyTime;
             internal TimeSpan DetailsTime;

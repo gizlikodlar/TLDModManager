@@ -48,6 +48,27 @@ namespace TldModManager
             return visited;
         }
 
+        internal List<ModRow> DependentsInRemovalOrder(ModRow root)
+        {
+            var visited = new HashSet<ModRow>();
+            var pending = new Stack<(ModRow Row, bool Expanded)>();
+            var ordered = new List<ModRow>();
+            pending.Push((root, false));
+            while (pending.TryPop(out var next))
+            {
+                if (next.Expanded)
+                {
+                    if (next.Row != root) ordered.Add(next.Row);
+                }
+                else if (visited.Add(next.Row))
+                {
+                    pending.Push((next.Row, true));
+                    foreach (var dependent in requiredBy[next.Row]) pending.Push((dependent, false));
+                }
+            }
+            return ordered;
+        }
+
         internal Dictionary<ModRow, bool> Plan(IReadOnlyDictionary<ModRow, bool> intent,
             Func<ModRow, bool> active, Func<ModRow, bool> canMove, Func<ModRow, bool> pendingRemoval)
         {

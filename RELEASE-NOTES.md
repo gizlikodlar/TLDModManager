@@ -1,17 +1,41 @@
-# TLD Mod Manager v1.3.2
+# TLD Mod Manager v1.4.0
 
-## Repository tracking and package review
+Manage more package types, check installed files and review changes before they apply.
 
-- Select a DLL when a repository has several eligible assets and no clear match. Manage Mod includes Change Asset. Connections retain their selected file and tag settings, and shared release tags no longer imply that every DLL changed.
-- Recognize verified catalog aliases, including catalog links that resolve to a concrete latest release. Separate release tags, mod versions and explicit beta selections remain distinct.
-- Package Verification shows the expected and actual DLL versions. For eligible verified packages, Install, Update and Update All require approval when those versions differ. Approval applies to the reviewed package, and the installed mod retains its real DLL version.
-- Distinguish an undeclared target game from an incompatible target. Supported catalog evidence and The Long Dark assembly references are required for automatic handling of a package without a game declaration.
-- The Mods launcher spinner reflects active operations and clears when the manager is waiting for user approval or a restart.
+### Multi-file Package Support
 
-- Use a short temporary filename when capturing the verified original DLL to avoid an extra Windows path-length failure.
+Install and manage supported packages with companion files, including eligible ZIP, 7z and ModComponent releases. Backups and removal cover the managed package.
 
-## Limits and recovery
+### Package Verification & Repair
 
-Checksum mismatches, incorrect identities, incompatible game declarations, unmet mandatory dependencies and unsafe package structures remain blocking. Unsupported layouts such as the original Long Largo, Architect, Personality and AutumnComforts packages still require the publisher's manual installation instructions.
+Verify installed packages from the main menu and review missing or changed files. Repair restores verified files from the installed release and preserves player settings.
 
-Close the game before manual replacement. During a managed change, wait for the helper to finish before selecting Play in Steam. The ZIP includes recovery instructions and the offline recovery script. SHA256SUMS.txt can be used to verify the downloads.
+### GitHub Integration & Developer Tools
+
+Sign in with your own GitHub account. Developer Tools shows your eligible releases, publisher compatibility controls and the next scheduled sync in local time.
+
+### Improved Dependency Management
+
+Review missing requirements and the mods affected by removal. Related removals already in the queue can be reviewed and applied together.
+
+### Large Package Support
+
+Install supported DLLs up to 512 MiB and archives up to 1 GiB, with up to 2 GiB of expanded contents.
+
+### Improved Stability & Performance
+
+Package checks run in the background. Failed file operations can be reviewed in recovery, and an invalid package operation can be deferred on normal exit.
+
+### UI Improvements
+
+Read package verification results and notifications, open Manage Mod from a result and reach recovery directly when a pending transaction blocks restart.
+
+### Holiday Snow Animation
+
+Snowfall uses varied flakes and gentle wind. Turn it off under Settings → Effects.
+
+## Install or update
+
+Use the official in-game self-update when v1.4.0 is offered, or close the game and replace `Mods/TldModManager.dll` with the verified download. Keep `UserData/TldModManager` to retain settings and backups. GitHub sign-in remains associated with your Windows user.
+
+Use `SHA256SUMS.txt` to verify the DLL or ZIP. The ZIP includes the DLL, licenses and offline recovery instructions. Resolve pending recovery before switching versions and wait for the file helper to finish before manually launching from Steam.

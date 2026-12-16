@@ -39,12 +39,29 @@ namespace TldModManager
                 (http.StatusCode.HasValue && (int)http.StatusCode.Value < 500 &&
                  http.StatusCode.Value is not (HttpStatusCode.RequestTimeout or HttpStatusCode.TooManyRequests)));
 
-        private void DrawMessage(Rect area, string message, Color color)
+        private enum MessageKind { Information, Success, Warning, Error }
+
+        private readonly record struct OperationMessage(string Text, MessageKind Kind = MessageKind.Information);
+
+        private static OperationMessage OperationError(Exception error) =>
+            new(FriendlyError(error), CountsAsOperationFailure(error) ? MessageKind.Error : MessageKind.Warning);
+
+        private Color MessageColor(MessageKind kind) => kind switch
         {
-            if (string.IsNullOrWhiteSpace(message)) return;
+            MessageKind.Success => SuccessColor,
+            MessageKind.Warning => Pending,
+            MessageKind.Error => ErrorColor,
+            _ => Muted
+        };
+
+        private void DrawMessage(Rect area, string text, MessageKind kind) => DrawMessage(area, new OperationMessage(text, kind));
+
+        private void DrawMessage(Rect area, OperationMessage message)
+        {
+            if (string.IsNullOrWhiteSpace(message.Text)) return;
             messageStyle ??= new GUIStyle(LabelStyle(16, false, TextAnchor.UpperLeft)) { wordWrap = true };
-            messageStyle.normal.textColor = color;
-            GUI.Label(area, new GUIContent(message, message), messageStyle);
+            messageStyle.normal.textColor = MessageColor(message.Kind);
+            GUI.Label(area, new GUIContent(message.Text, message.Text), messageStyle);
         }
 
         private static string FriendlyError(Exception error) => error switch

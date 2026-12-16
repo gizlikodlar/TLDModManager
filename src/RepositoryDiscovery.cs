@@ -31,12 +31,62 @@ namespace TldModManager
             {
                 foreach (var entry in source)
                 {
-                    string name = entry.Name?.Trim().TrimEnd('!');
-                    if (string.IsNullOrEmpty(name)) continue;
-                    if (!index.TryGetValue(name, out var list)) index[name] = list = new();
-                    list.Add(entry);
+                    AddName(entry.Name, entry);
+                    if (entry.CatalogAliases != null)
+                        foreach (var alias in entry.CatalogAliases) AddName(alias, entry);
                 }
             }
+
+            void AddName(string name, Entry entry)
+            {
+                name = name?.Trim().TrimEnd('!');
+                if (string.IsNullOrEmpty(name)) return;
+                if (!index.TryGetValue(name, out var list)) index[name] = list = new();
+                if (!list.Contains(entry)) list.Add(entry);
+            }
+        }
+
+        internal static bool CanUpdateDiscovered(ModRow row, Entry entry) =>
+            !IsManagerRow(row) && (DllPackage.Supports(row) ||
+                (row.HasGeneratedComponents && !row.HasUnverifiedGeneratedComponents && !row.ComponentActivationMismatch &&
+                 DllPackage.SupportsStandaloneLocation(row))) && entry.SingleDll && !entry.Plugin &&
+            !entry.Blocked && !entry.RequiresMultipleFiles && entry.File?.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) == true;
+
+        internal static async System.Threading.Tasks.Task<DllPackage.Asset> VerifyDiscoveredUpdate(
+            ModRow row, Entry expected, string version, List<Entry> entries, List<Entry> collection,
+            long revision, System.Threading.CancellationToken token)
+        {
+            var match = expected.UnifiedId == null
+                ? DiscoverCatalogSource(row, IndexDiscoveryEntries(entries, collection))
+                : FindUnifiedUpdate(row, entries);
+            var entry = match.Entry;
+            if (revision != SourceRevision(row) || IsDisconnected(row) || Options(row).Repository != null ||
+                match.Error != null || !CanUpdateDiscovered(row, entry) ||
+                !string.Equals(expected.Repository, entry.Repository, StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(expected.File, entry.File, StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(expected.Tag, entry.Tag, StringComparison.Ordinal) || expected.UnifiedId != entry.UnifiedId ||
+                ModVersion.Parse(version) != ModVersion.Parse(match.Version) ||
+                !(ModVersion.Parse(version) > ModVersion.Parse(row.Version)))
+                throw new IOException("The catalog update source changed. Refresh and review the update again.");
+
+            bool component = DllPackage.CanUseCatalogComponentRelease(entry);
+            string exactTag = component || ModVersion.Parse(entry.Version) == ModVersion.Parse(version) ? entry.Tag : null;
+            var assets = component ? new List<DllPackage.Asset> { await DllPackage.CatalogComponentRelease(entry, token).ConfigureAwait(false) } :
+                await DllPackage.History(entry.Repository, entry.File, token,
+                    tagPrefix: DllPackage.ReleasePrefix(entry, ModVersion.Parse(entry.Version)), exactTag: exactTag,
+                    catalogAliasVersion: version, checkCompanionAssets: true).ConfigureAwait(false);
+            var matches = assets.FindAll(item => item.Url != null && item.Digest != null && !item.MissingPublishedChecksum &&
+                !item.Prerelease && !item.HasCompanionAssets && !item.CatalogBlocked &&
+                ModVersion.Parse(item.Version) == ModVersion.Parse(version));
+            if (matches.Count != 1 || revision != SourceRevision(row) || IsDisconnected(row))
+                throw new IOException("GitHub has no unique stable asset with a published SHA-256 for this catalog update.");
+            return matches[0];
+        }
+
+        private static DiscoveredSource FindUnifiedUpdate(ModRow row, List<Entry> entries)
+        {
+            var entry = MatchUnified(row, Options(row), entries);
+            return new(entry, entry.Version, "Unified Catalog", entry.UnifiedId == null ? DiscoveryVersionUnavailable : null);
         }
 
         private static DiscoveredSource DiscoverCatalogSource(ModRow row, Dictionary<string, List<Entry>> index)

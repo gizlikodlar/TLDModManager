@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
@@ -21,7 +21,7 @@ namespace TldModManager
             var managedMods = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var row in inventory)
             {
-                if (row.Path == null) continue;
+                if (row.Path == null || row.ContentOnly) continue;
                 var name = AssemblyName.GetAssemblyName(row.Path);
                 managedMods.Add(name.Name);
                 if (row.State == ModState.Enabled) Add(name);

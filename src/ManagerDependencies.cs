@@ -27,8 +27,9 @@ namespace TldModManager
         }
 
         private bool MainControlsEnabled => !ModalOpen && installedMenu == InstalledMenu.Closed;
-        private bool CanMoveActivation(ModRow row) => !IsManager(row) &&
-            (DllPackage.Supports(row) || DllPackage.OwnedArchive(row) != null);
+        private bool CanMoveActivation(ModRow row) => !IsManager(row) && !HasQueuedRepair(row) && !IsPreparingRepair(row) &&
+            ((row.HasGeneratedComponents && !row.HasUnverifiedGeneratedComponents) || (!row.ComponentActivationMismatch &&
+                (row.ManagedFlatPackage || DllPackage.Supports(row) || DllPackage.OwnedArchive(row) != null)));
         private bool PlannedEnabled(ModRow row) =>
             toggles.TryGetValue(row, out var motion) ? motion.Target : IsEnabled(row);
 
@@ -53,8 +54,7 @@ namespace TldModManager
         {
             foreach (var entry in transferDependencyPlans)
                 if (entry.Value.Enable.Contains(row)) { CancelTransfer(entry.Key); return; }
-            foreach (var entry in removalDependents)
-                if (entry.Value.Contains(row)) { CancelRemoval(entry.Key); return; }
+            if (QueuedRemovalDisable(row)) { CancelRemoval(row); return; }
             foreach (var entry in queuedPlans)
                 if (entry.Value.Enable.Contains(row)) { CancelInstall(entry.Key); return; }
             PlanActivation(row);
@@ -62,10 +62,10 @@ namespace TldModManager
 
         private void PlanActivation(ModRow row)
         {
-            if (!CanMoveActivation(row) || removals.Contains(row) || QueuedDependencyEnable(row) || QueuedRemovalDisable(row) || activationProposal != null) return;
+            if (!CanMoveActivation(row) || removalPlans.ContainsKey(row) || QueuedDependencyEnable(row) || activationProposal != null) return;
             try
             {
-                dependencyGraph ??= DllPackage.ReadDependencies(rows, compatibilityEntries);
+                dependencyGraph ??= DllPackage.ReadDependencies(rows, DependencyEntries);
                 var intent = new Dictionary<ModRow, bool>(activationIntent);
                 if (!intent.Remove(row))
                 {
@@ -83,14 +83,14 @@ namespace TldModManager
                     var entries = new List<ReleaseChecks.Entry>(compatibilityEntries);
                     const bool extended = true;
                     var inventory = new List<ModRow>(rows);
-                    var unavailable = rows.FindAll(item => !PlannedEnabled(item) || removals.Contains(item));
+                    var unavailable = rows.FindAll(item => !PlannedEnabled(item) || IsRemovalQueued(item));
                     ShowAdd(AddPage.Menu);
                     AddWork(async token => await PlanCatalogInstall(default, inventory,
                         await DependencyCatalogEntries(entries, token, extended), unavailable, token, row),
                         AcceptInstallPlan, DiscardInstallPlan);
                     return;
                 }
-                var targets = dependencyGraph.Plan(intent, IsEnabled, CanMoveActivation, removals.Contains);
+                var targets = dependencyGraph.Plan(intent, IsEnabled, CanMoveActivation, IsRemovalQueued);
                 var changes = DescribeActivation(targets);
                 foreach (var change in changes)
                     if (QueuedDependencyEnable(change.Row) || QueuedRemovalDisable(change.Row))
@@ -126,6 +126,7 @@ namespace TldModManager
                 rowMessages.Remove(row);
             }
             activationProposal = null;
+            InvalidateExitPlan();
         }
 
         private void DrawActivationConfirmation()
@@ -213,19 +214,41 @@ namespace TldModManager
             if (activationIntent.Count == 0) return new Dictionary<ModRow, bool>();
             try
             {
-                var graph = DllPackage.ReadDependencies(rows, compatibilityEntries);
-                var plan = graph.Plan(activationIntent, IsEnabled, CanMoveActivation, removals.Contains);
+                var graph = DllPackage.ReadDependencies(rows, DependencyEntries);
+                var plan = graph.Plan(activationIntent, IsEnabled, CanMoveActivation, IsRemovalQueued);
                 var moves = new List<object>();
                 foreach (var entry in plan)
-                    if (IsEnabled(entry.Key) != entry.Value)
-                        moves.Add(DllPackage.CreateOperation(entry.Key, IsEnabled(entry.Key), entry.Value, null, null));
-                if (moves.Count > 0) operations.Add(new { Kind = "ActivationGroup", Moves = moves });
+                {
+                    if (IsEnabled(entry.Key) == entry.Value) continue;
+                    CollectActivationMove(operations, moves, entry.Key, entry.Value);
+                }
+                FlushActivationMoves(operations, moves);
                 return plan;
             }
             catch (Exception error)
             {
                 throw new IOException("Dependency changes could not be prepared: " + error.Message, error);
             }
+        }
+
+        private void CollectActivationMove(List<object> operations, List<object> moves, ModRow row, bool target)
+        {
+            if (!row.ManagedFlatPackage && !row.HasGeneratedComponents)
+            {
+                moves.Add(DllPackage.CreateOperation(row, IsEnabled(row), target, null, null));
+                return;
+            }
+            FlushActivationMoves(operations, moves);
+            operations.Add(row.HasGeneratedComponents
+                ? DllPackage.GeneratedActivationOperation(row, target)
+                : DllPackage.FlatActivationOperation(row, target));
+        }
+
+        private static void FlushActivationMoves(List<object> operations, List<object> moves)
+        {
+            if (moves.Count == 0) return;
+            operations.Add(new { Kind = "ActivationGroup", Moves = moves.ToArray() });
+            moves.Clear();
         }
     }
 }

@@ -7,6 +7,9 @@ namespace TldModManager
 {
     internal enum NotificationLevel { Error, Warning, Information, Success }
 
+    internal readonly record struct ManualDependencyNotice(string Name, string File, string MinimumAssemblyVersion,
+        bool Plugin, string Repository);
+
     internal sealed class ManagerNotification
     {
         public string Key { get; set; }
@@ -20,10 +23,12 @@ namespace TldModManager
         public bool Resolved { get; set; }
         public bool ToastPending { get; set; }
         public HashSet<string> Targets { get; set; }
+        public ManualDependencyNotice? Dependency { get; set; }
     }
 
     internal sealed class NotificationStore
     {
+        internal const string DeferredExitKey = "exit-deferred";
         private const int HistoryLimit = 60;
         private const int FileLimit = 4 * 1024 * 1024;
         private readonly string path;
@@ -52,7 +57,11 @@ namespace TldModManager
                     if (item?.Key is { Length: > 0 and <= 512 } && item.Title is { Length: > 0 and <= 240 } &&
                         item.Detail is { Length: <= 3800 } && keys.Add(item.Key))
                     {
-                        if (item.Key.StartsWith("install:", StringComparison.Ordinal)) item.Resolved = true;
+                        if (!item.Resolved && IsAttemptHistoryKey(item.Key))
+                        {
+                            item.Resolved = true;
+                            Dirty = true;
+                        }
                         if (item.Resolved && item.Key.StartsWith("transaction:", StringComparison.Ordinal)) continue;
                         Items.Add(item);
                     }
@@ -61,8 +70,11 @@ namespace TldModManager
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException) { }
         }
 
+        private static bool IsAttemptHistoryKey(string key) =>
+            key == DeferredExitKey || key.StartsWith("install:", StringComparison.Ordinal);
+
         internal bool Set(string key, string title, string detail, NotificationLevel level, string mod = null, string action = null,
-            HashSet<string> targets = null)
+            HashSet<string> targets = null, ManualDependencyNotice? dependency = null)
         {
             var existing = Items.Find(item => item.Key == key);
             if (detail == null)
@@ -82,7 +94,7 @@ namespace TldModManager
                 Items.Insert(0, existing);
             }
             else if (!fresh && existing.Title == title && existing.Detail == detail && existing.Mod == mod &&
-                existing.Action == action && existing.Level == level &&
+                existing.Action == action && existing.Level == level && existing.Dependency == dependency &&
                 (targets == null || existing.Targets != null && targets.SetEquals(existing.Targets))) return false;
             if (fresh)
             {
@@ -99,7 +111,8 @@ namespace TldModManager
             existing.Mod = mod;
             existing.Action = action;
             existing.Targets = targets;
-            if (key.StartsWith("install:", StringComparison.Ordinal)) existing.Resolved = true;
+            existing.Dependency = dependency;
+            if (IsAttemptHistoryKey(key)) existing.Resolved = true;
             Dirty = true;
             TrimHistory();
             return fresh;
@@ -120,6 +133,14 @@ namespace TldModManager
         internal void ClearResolved() => Dirty |= Items.RemoveAll(item => item.Resolved) != 0;
 
         internal void Remove(string key) => Dirty |= Items.RemoveAll(item => item.Key == key) != 0;
+
+        internal void SuppressToast(string key)
+        {
+            var item = Items.Find(entry => entry.Key == key);
+            if (item?.ToastPending != true) return;
+            item.ToastPending = false;
+            Dirty = true;
+        }
 
         internal void Dismiss(ManagerNotification item)
         {

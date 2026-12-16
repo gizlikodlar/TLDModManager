@@ -37,8 +37,8 @@ namespace TldModManager
 
     public sealed partial class ManagerMod
     {
-        private enum GlobalPage { Closed, Settings, News, Notifications }
-        private enum SettingsSection { UpdateChecks, GitHubQuota, ColorTheme, Notifications }
+        private enum GlobalPage { Closed, Settings, News, Notifications, GitHub }
+        private enum SettingsSection { UpdateChecks, GitHubQuota, ColorTheme, Notifications, Effects }
         private GlobalPage globalPage;
         private SettingsSection settingsSection;
         private Texture2D treeIcon, newsIcon, categoryChevron;
@@ -78,6 +78,7 @@ namespace TldModManager
             installedMenu = InstalledMenu.Closed;
             globalScroll = default;
             if (page == GlobalPage.Notifications) { notificationScroll = default; return; }
+            if (page == GlobalPage.GitHub) { RefreshGitHubAccountQuota(); return; }
             if (page == GlobalPage.Settings)
             {
                 settingsSection = SettingsSection.UpdateChecks;
@@ -110,6 +111,7 @@ namespace TldModManager
         private void DrawGlobalPage()
         {
             if (globalPage == GlobalPage.Notifications) { DrawNotifications(); return; }
+            if (globalPage == GlobalPage.GitHub) { DrawGitHubAccount(); return; }
             drawingSettings = globalPage == GlobalPage.Settings;
             try { DrawGlobalPageContents(); }
             finally { drawingSettings = false; }
@@ -150,6 +152,7 @@ namespace TldModManager
             SettingsSectionButton(new Rect(x, top + 48, sidebarWidth, 40), "GitHub API Quota", SettingsSection.GitHubQuota);
             SettingsSectionButton(new Rect(x, top + 96, sidebarWidth, 40), "Color Theme", SettingsSection.ColorTheme);
             SettingsSectionButton(new Rect(x, top + 144, sidebarWidth, 40), "Notifications", SettingsSection.Notifications);
+            SettingsSectionButton(new Rect(x, top + 192, sidebarWidth, 40), "Effects", SettingsSection.Effects);
             Rounded(new Rect(x + sidebarWidth + gap / 2, top, 1, height), Border, radius: 0);
             var view = new Rect(x + sidebarWidth + gap, top, width - sidebarWidth - gap, height);
             if (settingsSection == SettingsSection.UpdateChecks) DrawUpdateSettings(view);
@@ -168,6 +171,16 @@ namespace TldModManager
                         SaveNotifications();
                     }
                 }
+            }
+            else if (settingsSection == SettingsSection.Effects)
+            {
+                Text(new Rect(view.x, view.y, view.width, 40), "Holiday Snow Effect", 21, Ink, true);
+                Note(new Rect(view.x, view.y + 45, view.width, 54), "Show light snowfall behind the Mods panel controls.", Muted);
+                var track = new Rect(view.x, view.y + 108, 60, 33);
+                DrawSwitch(track, settingsDraft.HolidaySnowEffect ? 1 : 0);
+                string hint = settingsDraft.HolidaySnowEffect ? "Turn holiday snow off" : "Turn holiday snow on";
+                if (Click(track, hint))
+                    settingsDraft = settingsDraft with { HolidaySnowEffect = !settingsDraft.HolidaySnowEffect };
             }
             else DrawThemeSettings(view);
 
@@ -248,7 +261,7 @@ namespace TldModManager
             float disabledNote = disabledTop + disabledTitleHeight + textGap;
             float disabledHeight = NoteHeight(disabledHelp, toggleTextWidth);
 
-            globalScroll = GUI.BeginScrollView(view, globalScroll,
+            globalScroll = BeginSmoothScrollView(ScrollSurface.Global, view, globalScroll,
                 new Rect(0, 0, width, disabledNote + disabledHeight + 12));
             try
             {
@@ -278,7 +291,7 @@ namespace TldModManager
                     settingsDraft = settingsDraft with { IncludeDisabled = !settingsDraft.IncludeDisabled };
                 Note(new Rect(0, disabledNote, toggleTextWidth, disabledHeight), disabledHelp, Muted);
             }
-            finally { GUI.EndScrollView(); }
+            finally { EndSmoothScrollView(); }
         }
 
         private void DrawGitHubQuota(Rect view)
@@ -292,6 +305,7 @@ namespace TldModManager
             QuotaRow(141, "Rate Limit Reset", quota.Reset?.ToLocalTime().ToString("g") ?? "Unknown", Ink);
             QuotaRow(181, "Cooldown", quota.WaitUntil is DateTimeOffset until
                 ? $"Waiting until {until.ToLocalTime():g}" : "No active cooldown", quota.WaitUntil.HasValue ? Pending : Ink);
+            QuotaRow(221, "Used Requests", quota.Used?.ToString() ?? "Unknown", Ink);
 
             void QuotaRow(float offset, string label, string value, Color color)
             {
@@ -324,14 +338,14 @@ namespace TldModManager
             float contentHeight = NewsHeight(changelog.Current, innerWidth);
             if (previousNews)
                 foreach (var entry in changelog.Previous) contentHeight += NewsHeight(entry, innerWidth);
-            globalScroll = GUI.BeginScrollView(view, globalScroll, new Rect(0, 0, innerWidth, contentHeight));
+            globalScroll = BeginSmoothScrollView(ScrollSurface.Global, view, globalScroll, new Rect(0, 0, innerWidth, contentHeight));
             try
             {
                 float top = DrawNewsRelease(changelog.Current, versionLabel, 0, innerWidth);
                 if (previousNews)
                     foreach (var entry in changelog.Previous) top = DrawNewsRelease(entry, entry.Version, top, innerWidth);
             }
-            finally { GUI.EndScrollView(); }
+            finally { EndSmoothScrollView(); }
             Rule(x, popup.yMax - 64, width);
             if (Control(new Rect(x, popup.yMax - 54, width, 38),
                 previousNews ? "Hide previous releases" : "View previous releases", Ink))
