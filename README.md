@@ -14,7 +14,7 @@ Manage The Long Dark mods from the game's main menu. Review installed mods, find
 
 ## Getting started
 
-TLD Mod Manager runs on Windows with the Steam version of [The Long Dark](https://store.steampowered.com/app/305620/The_Long_Dark/). v1.4.0 was tested on The Long Dark 2.61 and [MelonLoader 0.7.2](https://github.com/LavaGang/MelonLoader/releases/tag/v0.7.2). ModSettings integration is optional. Individual mods may require DLC or other mods. Other storefronts, operating systems and loader versions are outside the verified setup.
+TLD Mod Manager runs on Windows with the Steam version of [The Long Dark](https://store.steampowered.com/app/305620/The_Long_Dark/). v1.4.1 was tested on The Long Dark 2.61 and [MelonLoader 0.7.2](https://github.com/LavaGang/MelonLoader/releases/tag/v0.7.2). ModSettings integration is optional. Individual mods may require DLC or other mods. Other storefronts, operating systems and loader versions are outside the verified setup.
 
 1. In Steam, open **The Long Dark > Manage > Browse local files**. Install MelonLoader for that copy of the game, launch once to let it initialize, then close the game.
 2. Download `TldModManager.dll` from the [latest stable release](https://github.com/gizlikodlar/TLDModManager/releases/latest). The optional ZIP includes the same DLL and an offline recovery guide and script.
@@ -23,7 +23,9 @@ TLD Mod Manager runs on Windows with the Steam version of [The Long Dark](https:
 
 ### Update an existing installation
 
-**Use a manual update when upgrading from v1.3.2 to v1.4.0.** The v1.3.2 in-game updater treats the archive library embedded in v1.4.0 as a missing dependency.
+**v1.3.2 and v1.4.0 can update directly to v1.4.1 in-game.** In **Installed Mods**, select **Update** for **TLD Mod Manager**, review the verified release, and choose **Restart Game** to apply it.
+
+If you cannot use the in-game updater, follow these manual steps.
 
 1. Resolve any pending recovery, close the game and wait for the file helper to finish.
 2. Download and verify `TldModManager.dll` from the [latest stable release](https://github.com/gizlikodlar/TLDModManager/releases/latest).
@@ -95,7 +97,7 @@ Supported removal keeps a verified backup, settings and repository connection. *
 
 ### Update Mod Manager through its official channel
 
-Mod Manager checks its official GitHub release stream and requires a published SHA-256 for self-update. Its **Manage Mod** page shows the installed version, verified source and version history. For the v1.3.2 to v1.4.0 upgrade, follow [Update an existing installation](#update-an-existing-installation).
+Mod Manager checks its official GitHub release stream and requires a published SHA-256 for self-update. Its **Manage Mod** page shows the installed version, verified source and version history. See [Update an existing installation](#update-an-existing-installation) for the in-game steps and manual fallback.
 
 ## Notifications and pending changes
 
@@ -255,7 +257,7 @@ See [TESTING.md](TESTING.md) for verification scope and remaining limitations.
 - **A package is incomplete or modified.** Open it from the verification result and use **Repair Package** when available. For an unmanaged package, follow the publisher's restore instructions.
 - **Verification is deferred.** Review pending work or use **View Recovery**. Resolve the operation, then run **Verify Packages** again.
 - **A repository or release asset cannot be found.** Use the publisher's public repository URL and check the correct DLL or archive, tag prefix and release channel.
-- **SharpCompress is reported missing during the v1.3.2 upgrade.** Follow [Update an existing installation](#update-an-existing-installation). The library is included in the v1.4.0 DLL.
+- **The v1.3.2 updater reports SharpCompress as missing for v1.4.0.** Choose v1.4.1 or later through [Update an existing installation](#update-an-existing-installation). SharpCompress is included in the Manager DLL.
 - **Refresh is waiting for GitHub.** Check [GitHub API Quota](#github-api-quota) for the reset time. Cached results can remain usable, and a signed-in account has its own quota.
 - **The game stops before the main menu.** Close the game and check `MelonLoader/Latest.log`. If the issue followed a Manager update, use [Offline Recovery](RECOVERY.md).
 
