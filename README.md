@@ -23,9 +23,11 @@ TLD Mod Manager runs on Windows with the Steam version of [The Long Dark](https:
 
 ### Update an existing installation
 
-**v1.3.2 and v1.4.0 can update directly to v1.4.1 in-game.** In **Installed Mods**, select **Update** for **TLD Mod Manager**, review the verified release, and choose **Restart Game** to apply it.
+**Automatic update (recommended).** In **Installed Mods**, select **Update** on the **TLD Mod Manager** row. Review the verified release and choose **Restart Game** once the update is queued. Direct updates to v1.4.1 from both v1.3.2 and v1.4.0 have been verified.
 
-If you cannot use the in-game updater, follow these manual steps.
+SharpCompress is bundled with Mod Manager and needs no separate installation.
+
+**Manual update (alternative).** Use these steps if you cannot use the in-game updater.
 
 1. Resolve any pending recovery, close the game and wait for the file helper to finish.
 2. Download and verify `TldModManager.dll` from the [latest stable release](https://github.com/gizlikodlar/TLDModManager/releases/latest).
@@ -257,7 +259,6 @@ See [TESTING.md](TESTING.md) for verification scope and remaining limitations.
 - **A package is incomplete or modified.** Open it from the verification result and use **Repair Package** when available. For an unmanaged package, follow the publisher's restore instructions.
 - **Verification is deferred.** Review pending work or use **View Recovery**. Resolve the operation, then run **Verify Packages** again.
 - **A repository or release asset cannot be found.** Use the publisher's public repository URL and check the correct DLL or archive, tag prefix and release channel.
-- **The v1.3.2 updater reports SharpCompress as missing for v1.4.0.** Choose v1.4.1 or later through [Update an existing installation](#update-an-existing-installation). SharpCompress is included in the Manager DLL.
 - **Refresh is waiting for GitHub.** Check [GitHub API Quota](#github-api-quota) for the reset time. Cached results can remain usable, and a signed-in account has its own quota.
 - **The game stops before the main menu.** Close the game and check `MelonLoader/Latest.log`. If the issue followed a Manager update, use [Offline Recovery](RECOVERY.md).
 
