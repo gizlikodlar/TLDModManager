@@ -52,11 +52,13 @@ namespace TldModManager
             internal readonly ReleaseChecks.Entry Entry;
 
             internal readonly string Variant, VariantDigest;
-            internal CatalogDownloadProgress(ReleaseChecks.Entry entry, string variant, string variantDigest)
+            internal readonly bool VersionSelected;
+            internal CatalogDownloadProgress(ReleaseChecks.Entry entry, string variant, string variantDigest, bool versionSelected)
             {
                 Entry = entry;
                 Variant = variant;
                 VariantDigest = variantDigest;
+                VersionSelected = versionSelected || variant != null;
             }
             internal bool Matches(ReleaseChecks.Entry entry) =>
                 Entry.Custom == entry.Custom && SameName(Entry.Repository, entry.Repository) &&

@@ -26,7 +26,7 @@ namespace TldModManager
         private OperationMessage connectionMessage;
         private int connections;
         private string assetInput = "", prefixInput = "";
-        private bool prereleaseInput, editing, picking;
+        private bool connectionPrereleases, editing, picking;
         private ReleaseChecks.SourceOptions displayedOptions;
         private Dictionary<string, string> assetChoices;
         private bool assetSelected;
@@ -168,6 +168,9 @@ namespace TldModManager
                 if (package.Dependencies == null) continue;
                 foreach (var item in package.Dependencies.Items)
                 {
+                    if (item.ReplacedDependency is ModRow replaced)
+                        details.Add(new DialogRow(item.Identity.Name,
+                            $"Update v{replaced.Version} → v{item.Identity.Version}", Green));
                     review |= AddPackageVerification(item.Identity.Name, item.Identity.Version, item.Origin, item.Hash,
                         item.MissingPublishedChecksum, item.TestedLoader, details, warnings,
                         includeVerified: true, remote: item.ReleaseAsset != null, archive: item.RemoteArchive);
@@ -195,8 +198,11 @@ namespace TldModManager
                             if (package.Dependencies == null) continue;
                             EnsureCatalogAllowsPlan(package.Dependencies);
                             foreach (var item in package.Dependencies.Items)
+                            {
+                                VerifyNoPendingReplacementConflict(item);
                                 if (!IsPreparedStagingFile(item.Path, item.StagingStamp))
                                     throw new IOException("A prepared dependency changed. Cancel and prepare the operation again.");
+                            }
                         }
                         foreach (var package in packages)
                         {
@@ -227,6 +233,7 @@ namespace TldModManager
                 EnsureCatalogAllowsPlan(plan);
                 foreach (var item in plan.Items)
                 {
+                    VerifyNoPendingReplacementConflict(item, activation);
                     var existing = combined.Items.Find(other => SameName(item.File, other.File) ||
                         SameName(item.Identity.Assembly, other.Identity.Assembly));
                     if (existing.Path != null && SameName(existing.File, item.File) &&
@@ -251,9 +258,11 @@ namespace TldModManager
             ValidateInstallPlan(combined, inventory, activation, DependencyEntries);
             var projected = DependencyPlanInventory(combined, inventory);
             foreach (var entry in activation)
-                for (int index = 0; index < inventory.Count; index++)
-                    if (inventory[index] == entry.Key)
-                        projected[index] = WithDependencyState(entry.Key, entry.Value ? ModState.Enabled : ModState.Disabled);
+            {
+                int index = projected.FindIndex(row => SameName(row.Path, entry.Key.Path));
+                if (index >= 0)
+                    projected[index] = WithDependencyState(projected[index], entry.Value ? ModState.Enabled : ModState.Disabled);
+            }
             foreach (var entry in transferDependencyPlans)
             {
                 var row = entry.Key;
@@ -262,7 +271,8 @@ namespace TldModManager
                 else DllPackage.VerifyTransfer(row, staged[row].Path, version, projected, false);
             }
             foreach (var item in combined.Items)
-                operations.Add(DllPackage.InstallOperation(item.File, item.Path, item.Hash, item.Origin,
+                if (item.ReplacedDependency != null) AddDependencyReplacementOperations(operations, item);
+                else operations.Add(DllPackage.InstallOperation(item.File, item.Path, item.Hash, item.Origin,
                     item.ReleaseAsset, item.TagPrefix, item.Prereleases, item.Package, item.AliasTag,
                     item.Identity, item.OriginalReleaseTag));
             foreach (var row in combined.Enable)
@@ -325,7 +335,7 @@ namespace TldModManager
                 installedSourcesChanged = true;
             if (!result.CatalogDiscovery.HasValue && !result.UnifiedPackage.HasValue && result.CatalogVersion != null && priorSource.Repository == result.Repository &&
                 priorSource.Revision == result.Revision && priorSource.ObservedFile == result.ObservedFile &&
-                priorSource.Assets != null)
+                priorSource.Assets != null && result.Assets.Count == 0)
                 result = result with { Assets = priorSource.Assets, InstalledDigest = priorSource.InstalledDigest };
             sources[row] = result;
             if (result.CatalogVersion != null)
@@ -349,9 +359,9 @@ namespace TldModManager
             ModVersion latest = installed;
             string available = row.Version;
             foreach (var item in result.Assets)
-                if (ModVersion.Parse(item.Version) > latest)
+                if (!item.Prerelease && ModVersion.Parse(item.Version) is ModVersion version && !version.IsPrerelease && version > latest)
                 {
-                    latest = ModVersion.Parse(item.Version);
+                    latest = version;
                     available = item.Version;
                 }
             var versions = latest > installed ? new[]
@@ -439,7 +449,7 @@ namespace TldModManager
                 if (settings.AliasTag != null) connectionInput += "/releases/tag/" + Uri.EscapeDataString(settings.AliasTag);
                 assetInput = settings.Asset;
                 prefixInput = settings.TagPrefix;
-                prereleaseInput = settings.Prereleases;
+                connectionPrereleases = settings.Prereleases;
                 editing = changeAsset || !editing; repositoryField = 0; assetChoices = null; suggestAt = 0;
                 assetSelected = linked && !changeAsset;
                 connectionMessage = default;
@@ -470,7 +480,6 @@ namespace TldModManager
             y += 40;
             Text(new Rect(x, y, 150, 33), "GitHub URL", 18, Muted);
             string previousUrl = connectionInput, previousPrefix = prefixInput;
-            bool previousPrereleases = prereleaseInput;
             connectionInput = RepositoryField(1, new Rect(x + 150, y, width - 150, 33), connectionInput, 200);
             y += 37;
             Text(new Rect(x, y, 150, 33), "Release Asset", 18, Muted);
@@ -485,8 +494,7 @@ namespace TldModManager
             Text(new Rect(x, y, 150, 33), "Tag prefix", 18, Muted);
             prefixInput = RepositoryField(3, new Rect(x + 150, y, width - 150, 33), prefixInput, 80);
             y += 37;
-            prereleaseInput = GUI.Toggle(new Rect(x, y, width / 2, 36), prereleaseInput, "Include pre-releases");
-            if (connectionInput != previousUrl || prefixInput != previousPrefix || prereleaseInput != previousPrereleases)
+            if (connectionInput != previousUrl || prefixInput != previousPrefix)
             {
                 assetChoices = null;
                 if (connectionInput != previousUrl) assetSelected = false;
@@ -499,7 +507,7 @@ namespace TldModManager
             if (Control(save, connections > 0 && !findingAssets ? "Verifying..." : "Verify & Save", Green,
                 connections == 0 && releaseCheck == null && suggestAt == 0 && assetChoices == null, primary: true))
             {
-                if (assetSelected) Connect(row, connectionInput, assetInput, prefixInput, prereleaseInput);
+                if (assetSelected) Connect(row, connectionInput, assetInput, prefixInput, connectionPrereleases);
                 else SelectAsset(saveAfterMatch: true);
             }
             if (ConnectionLoading(row))
@@ -541,8 +549,8 @@ namespace TldModManager
             var (repo, tag) = ReleaseChecks.ParseReleaseAddress(connectionInput);
             if (repo == null) { connectionMessage = new("Enter a GitHub repository or release URL first.", MessageKind.Warning); return; }
             string prefix = prefixInput.Trim();
-            bool prereleases = prereleaseInput;
             var row = connectionRow;
+            bool includeInstalledPreview = ModVersion.Parse(row.Version)?.IsPrerelease == true;
             var token = shutdown.Token;
             string input = connectionInput;
             string currentAsset = assetInput;
@@ -556,7 +564,7 @@ namespace TldModManager
                 try
                 {
                     var suggestion = tag == null ? default : await DllPackage.SuggestRelease(row, repo, tag, token);
-                    var choices = tag == null ? await DllPackage.ConnectionAssets(row, repo, allPrefixes ? "" : prefix, prereleases, token) :
+                    var choices = tag == null ? await DllPackage.ConnectionAssets(row, repo, allPrefixes ? "" : prefix, includeInstalledPreview, token) :
                         new Dictionary<string, string>(StringComparer.Ordinal);
                     if (tag != null)
                         foreach (string file in suggestion.Assets) choices[file] = suggestion.Prefix;
@@ -566,12 +574,11 @@ namespace TldModManager
                         connections--;
                         findingAssets = false;
                         if (row != connectionRow || !editing || input != connectionInput ||
-                            prefix != prefixInput.Trim() || prereleases != prereleaseInput || currentAsset != assetInput) return;
+                            prefix != prefixInput.Trim() || currentAsset != assetInput) return;
                         if (tag != null)
                         {
                             connectionInput = DllPackage.IsLatestAlias(tag) ? input : "https://github.com/" + repo;
                             prefixInput = suggestion.Prefix;
-                            prereleaseInput = suggestion.Prerelease;
                         }
                         if (choices.Count == 0)
                         {
@@ -585,7 +592,7 @@ namespace TldModManager
                             prefixInput = matchedPrefix;
                             assetSelected = true;
                             connectionMessage = new("Release asset found. Select Verify & Save to connect.", MessageKind.Success);
-                            if (saveAfterMatch) Connect(row, connectionInput, assetInput, prefixInput, prereleaseInput);
+                            if (saveAfterMatch) Connect(row, connectionInput, assetInput, prefixInput, connectionPrereleases);
                             return;
                         }
                         assetChoices = choices;
@@ -758,6 +765,8 @@ namespace TldModManager
             if (connectionRow == row)
             {
                 connectionMessage = new("Repository verified and saved.", MessageKind.Success);
+                if (result.UnifiedPackage.HasValue && ModVersion.Parse(result.CatalogVersion) > ModVersion.Parse(row.Version))
+                    connectionMessage = new($"Installed release verified. Update v{result.CatalogVersion} is available.", MessageKind.Success);
             }
             if (history == row) LoadHistory(row);
         }
@@ -776,7 +785,10 @@ namespace TldModManager
                 try
                 {
                     ReleaseChecks.ConnectionReview? review = null;
-                    if (entries.Count == 0)
+                    var unified = await ReadUnifiedCatalog(token).ConfigureAwait(false);
+                    if (!unified.Statistics.Stale)
+                        entries.InsertRange(0, unified.Entries);
+                    else if (entries.Count == 0)
                         entries = (await ReadSelectedCatalogReport(extended, token).ConfigureAwait(false)).Entries;
                     var result = await ReleaseChecks.Connect(row, address, asset, prefix, prereleases,
                         entries, candidate => review = candidate, token);
@@ -953,10 +965,13 @@ namespace TldModManager
             version != null && CanManage(row) && sources.TryGetValue(row, out var source) && source.Assets.Exists(asset =>
                 !asset.CatalogBlocked && ModVersion.Parse(asset.Version) == ModVersion.Parse(version));
 
-        private bool CanUpdateAll(ModRow row) =>
-            CanManage(row) && !sourceErrors.ContainsKey(row) && !IsRowPendingRestart(row) && !Busy(row) &&
-            UpdateCandidate(row, Latest(row)).Version != null &&
-            (!IsManager(row) || !IsCatalogCandidate(UpdateCandidate(row, Latest(row))));
+        private bool CanUpdateAll(ModRow row)
+        {
+            if (!CanManage(row) || sourceErrors.ContainsKey(row) || IsRowPendingRestart(row) || Busy(row)) return false;
+            var candidate = UpdateCandidate(row, Latest(row));
+            return !candidate.Prerelease && ModVersion.Parse(candidate.Version) is ModVersion version && !version.IsPrerelease &&
+                version > ModVersion.Parse(row.Version) && (!IsManager(row) || !IsCatalogCandidate(candidate));
+        }
 
         private static bool IsCatalogCandidate(DllPackage.Asset asset) =>
             asset.Version != null && asset.Digest == null && asset.Url == null;
@@ -1229,7 +1244,8 @@ namespace TldModManager
                         enabled ? ModState.Enabled : ModState.Disabled, planned.Path ?? item.Path)
                     {
                         ContentOnly = item.ContentOnly, Content = item.Content, ManagedPlugin = item.ManagedPlugin,
-                        RepositoryIdentity = item.RepositoryIdentity, PreparedSource = item.PreparedSource
+                        RepositoryIdentity = item.RepositoryIdentity, PreparedSource = item.PreparedSource,
+                        PendingPackageChange = planned.Path != null
                     };
             }
             if (preparedUpdateBatch != null)
@@ -1238,7 +1254,8 @@ namespace TldModManager
                     int index = inventory.FindIndex(item => item.File == prepared.Row.File);
                     if (index >= 0)
                         inventory[index] = new ModRow(prepared.Row.Name, prepared.Asset.Version, prepared.Row.File,
-                            inventory[index].State, prepared.Path) { ManagedPlugin = prepared.Row.ManagedPlugin, ContentOnly = prepared.Row.ContentOnly };
+                            inventory[index].State, prepared.Path) { ManagedPlugin = prepared.Row.ManagedPlugin,
+                                ContentOnly = prepared.Row.ContentOnly, PendingPackageChange = true };
                     if (prepared.Dependencies != null)
                         inventory = DependencyPlanInventory(prepared.Dependencies, inventory);
                 }
@@ -1271,7 +1288,7 @@ namespace TldModManager
                     if (pinnedPackage is ReleaseChecks.Entry reviewed)
                     {
                         var unified = await ReadUnifiedCatalog(token).ConfigureAwait(false);
-                        var mapping = ReleaseChecks.MatchUnified(row, boundOptions, unified.Entries);
+                        var mapping = ReleaseChecks.MatchUnified(row, boundOptions with { Prereleases = false }, unified.Entries);
                         if (unified.Statistics.Stale || revision != ReleaseChecks.SourceRevision(row) ||
                             ReleaseChecks.IsDisconnected(row) || !Equals(row.FileStamp, DllPackage.ReadFileStamp(row.Path)) ||
                             !ReleaseChecks.HasUnifiedPackagePlan(mapping) || mapping.UnifiedId != reviewed.UnifiedId ||
@@ -1447,6 +1464,8 @@ namespace TldModManager
                     string expectedVersion = canReviewVersion && newPackage?.Content == null ? VersionDifference(asset.Version, version) : null;
                     if (canReviewVersion && ModVersion.Parse(version) == null)
                         throw new IOException("The package declares an invalid DLL version.");
+                    if (asset.Url != null && newPackage?.Content == null)
+                        DllPackage.VerifyReleaseChannel(version, asset.Version, asset.Prerelease);
                     if (discoveryReceipt is { } receipt)
                     {
                         if (receipt.Original != DllPackage.Digest(row.Path) || receipt.Revision != ReleaseChecks.SourceRevision(row) ||
@@ -1468,11 +1487,26 @@ namespace TldModManager
                         VerifyPreparedPackage(inventory);
                         DllPackage.VerifySplitContentDependency(newPackage, inventory);
                     }
-                    catch (DllPackage.MissingModDependencies missing) when (kind is "Update" or "Reinstall")
+                    catch (IOException error) when ((kind is "Update" or "Reinstall") &&
+                        (error is DllPackage.MissingModDependencies || error is DllPackage.AssemblyRequirementFailure failure &&
+                            inventory.Exists(peer => peer != row && DllPackage.HasAssemblyName(peer, failure.Name))))
                     {
+                        var requirementsToResolve = new HashSet<string>(error is DllPackage.MissingModDependencies missing
+                            ? missing.Names : new[] { ((DllPackage.AssemblyRequirementFailure)error).Name }, StringComparer.OrdinalIgnoreCase);
+                        var versioned = newPackage?.Content == null ? Inventory.ReadDependencyMetadata(path) : null;
+                        if (versioned != null)
+                            foreach (var peer in inventory)
+                            {
+                                if (peer == row || peer.ContentOnly || peer.Path == null) continue;
+                                var provider = peer.Dependencies ?? Inventory.ReadDependencyMetadata(peer.Path);
+                                if (provider != null && versioned.Required.TryGetValue(provider.Name, out var required) &&
+                                    !AssemblyEnvironment.MeetsAssemblyReferenceVersion(provider.Version, required))
+                                    requirementsToResolve.Add(provider.Name);
+                            }
                         var catalogs = await DependencyCatalogEntries(currentCatalog, token, extended).ConfigureAwait(false);
                         requirements = await PlanCatalogInstall(default, inventory, catalogs, new(), token,
-                            repairRequirements: missing.Names, repairConsumer: newPackage?.Content == null ? path : null).ConfigureAwait(false);
+                            repairRequirements: new List<string>(requirementsToResolve).ToArray(),
+                            repairConsumer: newPackage?.Content == null ? path : null).ConfigureAwait(false);
                         var projected = DependencyPlanInventory(requirements, inventory);
                         VerifyPreparedPackage(projected);
                         DllPackage.VerifySplitContentDependency(newPackage, projected);

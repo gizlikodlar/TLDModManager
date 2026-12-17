@@ -23,6 +23,7 @@ namespace TldModManager
             internal string Prerelease { get; init; } = null;
             internal string StableTag { get; init; } = null;
             internal string PrereleaseTag { get; init; } = null;
+            internal string UnverifiedStable { get; init; } = null;
             internal string TestedVersion { get; init; } = null;
             internal string TestedGame { get; init; } = null;
             internal string TestedLoader { get; init; } = null;
@@ -58,13 +59,7 @@ namespace TldModManager
                             text.Length is > 0 and <= 240) aliases.Add(text);
                     catalogAliases = aliases.ToArray();
                 }
-                var dependencies = new List<string>();
-                if (row.TryGetProperty("dependencies", out var dep) && dep.ValueKind == JsonValueKind.Array &&
-                    dep.GetArrayLength() <= 64)
-                    foreach (var item in dep.EnumerateArray())
-                        if (item.ValueKind == JsonValueKind.String && item.GetString() is string text &&
-                            text.Length is > 0 and <= 100) dependencies.Add(text);
-                string[] declaredDependencies = dependencies.Count == 0 ? Array.Empty<string>() : dependencies.ToArray();
+                string[] declaredDependencies = UnifiedNames(row, "dependencies");
                 row.TryGetProperty("compatibility", out var evidence);
                 var listing = new UnifiedMod(id, repo, name, selector, declaredDependencies)
                 {
@@ -77,7 +72,7 @@ namespace TldModManager
                     TestedVersion = UnifiedField(evidence, "version"),
                     TestedGame = UnifiedField(evidence, "game"),
                     TestedLoader = UnifiedField(evidence, "loader"),
-                    TestedStatus = UnifiedTestStatus(evidence)
+                    TestedStatus = UnifiedTestStatus(evidence), UnverifiedStable = ReadUnverifiedRelease(row, "stable")
                 };
                 int listingIndex = identities?.Count ?? -1;
                 identities?.Add(listing);
@@ -97,7 +92,8 @@ namespace TldModManager
                     string tag = UnifiedField(release, "tag"), file = UnifiedField(asset, "name");
                     string modVersion = UnifiedField(release, "version");
                     bool beta = channel == "prerelease";
-                    if (ModVersion.Parse(modVersion) is not ModVersion parsed || (!beta && parsed.IsPrerelease) ||
+                    if (ModVersion.Parse(modVersion) is not ModVersion parsed ||
+                        (!beta && (parsed.IsPrerelease || DllPackage.PrereleaseLabel(tag) || DllPackage.PrereleaseLabel(file))) ||
                         !ValidUnifiedAsset(repo, tag, file, asset)) continue;
                     if (identities != null)
                     {
@@ -118,12 +114,11 @@ namespace TldModManager
                     bool unsupported = oversized || membership == "manualOversizeDll" || hasBlockers;
                     release.TryGetProperty("identity", out var identity);
                     release.TryGetProperty("packageMetadata", out var packageMetadata);
-                    var optionalDependencies = new List<string>();
-                    if (release.TryGetProperty("optionalDependencies", out var optional) &&
-                        optional.ValueKind == JsonValueKind.Array && optional.GetArrayLength() <= 64)
-                        foreach (var dependency in optional.EnumerateArray())
-                            if (dependency.ValueKind == JsonValueKind.String && dependency.GetString() is string label &&
-                                label.Length is > 0 and <= 100) optionalDependencies.Add(label);
+                    var optionalDependencies = UnifiedNames(release, "optionalDependencies");
+                    var releaseDependencies = release.TryGetProperty("dependencies", out _)
+                        ? UnifiedNames(release, "dependencies")
+                        : ModVersion.Parse(UnifiedField(row, "seedVersion")) is ModVersion seed && seed != parsed
+                            ? Array.Empty<string>() : declaredDependencies;
                     string inspectedDigest = UnifiedField(packageMetadata, "assetSha256");
                     string expectedDigest = UnifiedField(asset, "sha256") ?? UnifiedField(asset, "expectedSha256");
                     bool verifiedPackageMetadata = IsUnifiedDigest(inspectedDigest) &&
@@ -134,7 +129,7 @@ namespace TldModManager
                     string declaredName = UnifiedField(identity, "name");
                     var package = ReadUnifiedPackageAsset(repo, tag, file, modVersion, asset, release, blocked, beta);
                     entries.Add(new Entry(repo, file, name, modVersion, game, loader, !unsupported, blocked,
-                        author, declaredDependencies, !companion && file.EndsWith(".dll", StringComparison.OrdinalIgnoreCase),
+                        author, releaseDependencies, !companion && file.EndsWith(".dll", StringComparison.OrdinalIgnoreCase),
                         status, tag, companion, Beta: beta)
                     {
                         UnifiedId = id, UnifiedAssembly = UnifiedField(identity, "assembly") ??
@@ -156,8 +151,18 @@ namespace TldModManager
                         ResourceRoot = IsUnifiedDigest(package.Digest) && UnifiedField(release, "versionSource") == "melonInfo"
                             ? UnifiedField(release, "resourceRoot") : null,
                         GameVariants = ReadGamePackageVariants(repo, tag, release, blocked, beta),
-                        OptionalDependencies = optionalDependencies.Count == 0 ? null : optionalDependencies.ToArray(),
+                        OptionalDependencies = optionalDependencies.Length == 0 ? null : optionalDependencies,
                         UnifiedSelector = selector,
+                        VerifiedPredecessors = verifiedPackageMetadata && IsUnifiedDigest(package.Digest)
+                            ? ReadVerifiedPredecessors(release) : null,
+                        StableFallbackFor = !beta && verifiedPackageMetadata && IsUnifiedDigest(package.Digest) &&
+                            ModVersion.Parse(UnifiedField(release, "stableFallbackFor")) is ModVersion rejectedStable &&
+                            !rejectedStable.IsPrerelease && rejectedStable > parsed ? rejectedStable : null,
+                        VerifiedTagVersion = beta && parsed.IsPrerelease && verifiedPackageMetadata &&
+                            IsUnifiedDigest(package.Digest) && UnifiedField(release, "versionSource") == "melonInfo" &&
+                            ModVersion.Parse(UnifiedField(packageMetadata, "declaredVersion")) == parsed
+                            ? ModVersion.Parse(UnifiedField(release, "releaseVersion")) : null,
+                        UnverifiedRelease = ReadUnverifiedRelease(row, channel),
                         IdentityAliases = declaredName == null ? null : new[] { declaredName },
                         CatalogAliases = ManagerMod.MergeCatalogAliases(name, catalogAliases,
                             verifiedPackageMetadata ? new[] { declaredName, UnifiedField(packageMetadata, "assembly") } : null),
@@ -167,7 +172,16 @@ namespace TldModManager
                         BuiltWithLoader = CatalogCompatibility.ParseVersion(verifiedPackageMetadata
                             ? UnifiedField(packageMetadata, "publisherBuildVersion") : UnifiedField(identity, "builtWithMelonLoader"))?.ToString(),
                         LoaderReference = verifiedPackageMetadata
-                            ? CatalogCompatibility.ParseVersion(UnifiedField(packageMetadata, "assemblyReference"))?.ToString() : null
+                            ? CatalogCompatibility.ParseVersion(UnifiedField(packageMetadata, "assemblyReference"))?.ToString() : null,
+                        InspectedAssemblyVersion = verifiedPackageMetadata &&
+                            System.Version.TryParse(UnifiedField(packageMetadata, "assemblyVersion"), out var inspectedVersion)
+                            ? inspectedVersion : null,
+                        InspectedAssetHash = verifiedPackageMetadata ? inspectedDigest : null,
+                        RequiredAssemblyVersions = verifiedPackageMetadata ? ReadRequiredAssemblyVersions(release, releaseDependencies) : null,
+                        LoaderRequirements = verifiedPackageMetadata ? ReadLoaderRequirements(packageMetadata) : null,
+                        UnsupportedLoaderRequirement = verifiedPackageMetadata &&
+                            packageMetadata.TryGetProperty("unsupportedRequirement", out var unsupportedLoader) &&
+                            unsupportedLoader.ValueKind == JsonValueKind.True
                     });
                 }
             }
@@ -175,6 +189,73 @@ namespace TldModManager
                 throw new IOException("The unified catalog has no usable published versions.");
             return entries;
         }
+
+        private static Dictionary<string, Version> ReadRequiredAssemblyVersions(JsonElement release, string[] dependencies)
+        {
+            if (!release.TryGetProperty("requiredAssemblyVersions", out var versions) || versions.ValueKind != JsonValueKind.Object)
+                return null;
+            var result = new Dictionary<string, Version>(StringComparer.OrdinalIgnoreCase);
+            foreach (string dependency in dependencies)
+                if (versions.TryGetProperty(dependency, out var value) && value.ValueKind == JsonValueKind.String &&
+                    Version.TryParse(value.GetString(), out var version))
+                    result[dependency] = version;
+            return result;
+        }
+
+        private static (Version Version, bool Exact)[] ReadLoaderRequirements(JsonElement metadata)
+        {
+            if (!metadata.TryGetProperty("requirements", out var values) || values.ValueKind != JsonValueKind.Array ||
+                values.GetArrayLength() > 32) return null;
+            var result = new List<(Version, bool)>();
+            foreach (var value in values.EnumerateArray())
+                if (UnifiedField(value, "kind") is "minimum" or "exact" &&
+                    CatalogCompatibility.ParseVersion(UnifiedField(value, "version")) is Version version)
+                    result.Add((version, UnifiedField(value, "kind") == "exact"));
+            return result.ToArray();
+        }
+
+        private static string[] UnifiedNames(JsonElement element, string property, int maxLength = 100)
+        {
+            if (!element.TryGetProperty(property, out var list) || list.ValueKind != JsonValueKind.Array ||
+                list.GetArrayLength() is 0 or > 64) return Array.Empty<string>();
+            var names = new List<string>();
+            foreach (var item in list.EnumerateArray())
+                if (item.ValueKind == JsonValueKind.String && item.GetString() is string name &&
+                    name.Length > 0 && name.Length <= maxLength) names.Add(name);
+            return names.ToArray();
+        }
+
+        private static string ReadUnverifiedRelease(JsonElement row, string channel)
+        {
+            if (!row.TryGetProperty("unverifiedReleases", out var releases) || releases.ValueKind != JsonValueKind.Object ||
+                !releases.TryGetProperty(channel, out var candidate) || candidate.ValueKind != JsonValueKind.Object) return null;
+            string tag = UnifiedField(candidate, "tag");
+            string reason = UnifiedField(candidate, "reason");
+            return string.IsNullOrWhiteSpace(tag) || tag.Length > 120 || reason?.Length > 400 ? null :
+                $"Newer GitHub release {tag} could not be verified. {reason}";
+        }
+
+        private static VerifiedPredecessor[] ReadVerifiedPredecessors(JsonElement release)
+        {
+            if (!release.TryGetProperty("verifiedPredecessors", out var list) || list.ValueKind != JsonValueKind.Array ||
+                list.GetArrayLength() is 0 or > 16) return null;
+            var result = new List<VerifiedPredecessor>();
+            foreach (var item in list.EnumerateArray())
+            {
+                string file = UnifiedField(item, "name"), tag = UnifiedField(item, "tag");
+                string version = UnifiedField(item, "version"), digest = UnifiedField(item, "sha256");
+                if (string.IsNullOrEmpty(file) || file != System.IO.Path.GetFileName(file) ||
+                    !DllPackage.IsSupportedAssetSize(file, UnifiedLong(item, "size")) ||
+                    ModVersion.Parse(version) == null || string.IsNullOrWhiteSpace(tag) || !IsUnifiedDigest(digest) ||
+                    UnifiedLong(item, "assetId") <= 0 || UnifiedLong(item, "releaseId") <= 0) continue;
+                result.Add(new(file, tag, version, digest));
+            }
+            return result.Count == 0 ? null : result.ToArray();
+        }
+
+        private static long UnifiedLong(JsonElement value, string name) => value.ValueKind == JsonValueKind.Object &&
+            value.TryGetProperty(name, out var field) && field.ValueKind == JsonValueKind.Number &&
+            field.TryGetInt64(out long number) ? number : 0;
 
         private static DllPackage.Asset ReadUnifiedPackageAsset(string repo, string tag, string file, string version,
             JsonElement asset, JsonElement release, bool blocked, bool beta)
@@ -485,21 +566,31 @@ namespace TldModManager
             Result ResultFor(string repository, string error) =>
                 new(row, repository, "Unified Catalog", new(), error) { Revision = revision, ObservedFile = stamp };
             if (defer != null) return ResultFor(bound, defer);
-            if (ModVersion.Parse(row.Version) == null) return ResultFor(bound, InstalledVersionUnsupported);
+            if (ModVersion.Parse(row.Version) is not ModVersion current) return ResultFor(bound, InstalledVersionUnsupported);
             if (snapshot.Statistics.Stale) return ResultFor(bound, DiscoveryCatalogUnavailable);
             if (!IsManagerRow(row) && IsDisconnected(row)) return ResultFor(null, NoDiscoverySource);
-            var installedPreview = options.Prereleases || IsManagerRow(row)
-                ? default : MatchUnified(row, options, snapshot.Entries, installedPreviewOnly: true);
-            var match = MatchUnified(row, options, snapshot.Entries, requiredId: installedPreview.UnifiedId);
-            if (installedPreview.UnifiedId != null && (match.UnifiedId == null ||
-                !(ModVersion.Parse(match.Version) > ModVersion.Parse(row.Version))))
-                return ResultFor(installedPreview.Repository, null) with
+            var installedPreview = !IsManagerRow(row) && current.IsPrerelease
+                ? MatchUnified(row, options, snapshot.Entries, installedPreviewOnly: true) : default;
+            var match = MatchUnified(row, options with { Prereleases = false }, snapshot.Entries,
+                requiredId: installedPreview.UnifiedId);
+            if (!IsManagerRow(row) && current.IsPrerelease &&
+                (installedPreview.UnifiedId != null || match.UnifiedId != null) &&
+                !(ModVersion.Parse(match.Version) > current))
+                return ResultFor(installedPreview.Repository ?? match.Repository, null) with
                 {
-                    CatalogVersion = installedPreview.Version,
-                    VersionSource = "Unified Catalog / verified installed prerelease",
+                    Assets = HasUnifiedPackagePlan(installedPreview)
+                        ? new() { installedPreview.UnifiedReleaseAsset with { MatchesInstalled = true } } : new(),
+                    CatalogVersion = installedPreview.Version ?? match.Version,
+                    VersionSource = installedPreview.UnifiedId != null
+                        ? "Unified Catalog / verified installed prerelease" : "Unified Catalog / stable release",
                     InstalledPrereleaseOnly = true
                 };
             if (match.UnifiedId == null) return ResultFor(bound, DiscoveryVersionUnavailable);
+            if (match.UnverifiedRelease != null) return ResultFor(match.Repository, match.UnverifiedRelease);
+            if (!IsManagerRow(row) && ModVersion.Parse(match.Version) > ModVersion.Parse(row.Version) &&
+                !IsUnifiedDigest(match.UnifiedReleaseAsset.Digest))
+                return ResultFor(match.Repository, $"Newer GitHub release {match.Tag} could not be verified. " +
+                    "The catalog has no verified SHA-256 for this package.");
             if (match.PackagePlanError != null) return ResultFor(match.Repository, match.PackagePlanError);
             if (match.Blocked || !match.Eligible) return ResultFor(match.Repository, DiscoveryPackageUnsupported);
             bool pinned = HasUnifiedPackagePlan(match) && !row.ManagedPlugin &&
@@ -571,7 +662,7 @@ namespace TldModManager
                     (installedVersionOnly ? ModVersion.Parse(candidate.Version) != ModVersion.Parse(row.Version) :
                     installedPreviewOnly ? !candidate.Beta || candidate.Blocked ||
                         ModVersion.Parse(candidate.Version) != ModVersion.Parse(row.Version) :
-                        candidate.Beta && (!options.Prereleases || IsManagerRow(row))) ||
+                        candidate.Experimental && (!options.Prereleases || IsManagerRow(row))) ||
                     (!string.IsNullOrEmpty(options.TagPrefix) && !candidate.Tag.StartsWith(options.TagPrefix, StringComparison.Ordinal)) ||
                     (options.AliasTag != null && !DllPackage.IsLatestAlias(options.AliasTag) && candidate.Tag != options.AliasTag))
                     continue;
@@ -594,7 +685,9 @@ namespace TldModManager
                         candidate.InspectedAssetAssembly != null &&
                         UnifiedEquals(row.RepositoryIdentity?.Assembly, candidate.InspectedAssetAssembly) &&
                         IsUnifiedDigest(candidate.GitHubDigest))
-                        asset = IsVersionedAssetSuccessor(options.Asset, candidate.File);
+                        asset = (candidate.VerifiedPredecessors != null &&
+                            Array.Exists(candidate.VerifiedPredecessors, previous => UnifiedEquals(previous.File, options.Asset))) ||
+                            IsVersionedAssetSuccessor(options.Asset, candidate.File);
                     if (!asset && (options.Repository != null || !assembly)) continue;
                     string publisherKey = UnifiedPublisherKey(candidate.Author);
                     bool equivalentPublisher = publisherKey.Length > 0 &&

@@ -186,7 +186,8 @@ namespace TldModManager
                 else if (queueReleaseChecks && item.PackageIntegrity?.CanRepair != true) changedReleaseRows.Add(item);
             }
             foreach (var item in newInstalls)
-                fresh.Add(new ModRow(item.Identity.Name, item.Identity.Version, item.File, ModState.PendingRestart, null));
+                if (item.ReplacedDependency == null)
+                    fresh.Add(new ModRow(item.Identity.Name, item.Identity.Version, item.File, ModState.PendingRestart, null));
             fresh.Sort((left, right) => StringComparer.OrdinalIgnoreCase.Compare(left.Name, right.Name));
             inventoryRows = new HashSet<ModRow>(fresh);
             changedReleaseRows.IntersectWith(inventoryRows);

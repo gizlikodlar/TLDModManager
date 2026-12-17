@@ -1,7 +1,9 @@
-# TLD Mod Manager v1.4.1 Hotfix
+# TLD Mod Manager v1.4.2
 
-- Fixes the MelonLoader startup warning for SharpCompress, the archive library bundled with Mod Manager.
-- Fixes the dependency check that blocked the v1.3.2 in-game upgrade to v1.4.0.
+- Browse Mods stays open after installation and remembers your search and scroll position. Start typing in either mod list to search.
+- Catalog installs and updates use verified GitHub packages and the requirements for each release. The manager calls out newer releases that still need verification.
+- Verify & Save checks your installed package before looking for updates. Compatible dependency updates can join the same installation review.
+- The installer recommends the latest verified stable release and asks before installing an experimental version. Installed prereleases stay in place until you choose an eligible update or restore. Version History keeps long labels readable.
 
 ## Install or update
 

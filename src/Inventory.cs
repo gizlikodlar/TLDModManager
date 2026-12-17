@@ -36,6 +36,7 @@ namespace TldModManager
         internal Guid? LoadedModule;
         internal bool RegisteredAtScan { get; init; }
         internal Inventory.DependencyMetadata Dependencies;
+        internal bool PendingPackageChange;
         internal Inventory.RepositoryIdentity RepositoryIdentity;
         internal ReleaseChecks.SourceOptions? PreparedSource { get; init; }
 

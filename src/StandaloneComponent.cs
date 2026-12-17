@@ -57,22 +57,27 @@ namespace TldModManager
                 throw new IOException("The ModComponent buildinfo name, publisher or version does not match the verified release.");
             var dependencies = new HashSet<string>(source.Dependencies ?? Array.Empty<string>(), StringComparer.OrdinalIgnoreCase)
                 { SplitContentLoader };
+            dependencies.UnionWith(ReadContentRequirements(root));
+            return new ArchiveLayout { Folder = "", Main = file, Version = version, ArchiveHash = digest,
+                Content = new ContentMetadata(source.Name, source.Author, source.Repository, new List<string>(dependencies).ToArray())
+                    { ArchiveAsset = source.ArchiveAsset },
+                Files = new() { new ArchiveFile(file, path, digest) } };
+        }
+
+        private static IEnumerable<string> ReadContentRequirements(JsonElement root)
+        {
             if (root.TryGetProperty("Requires", out var required))
             {
                 if (required.ValueKind != JsonValueKind.Array || required.GetArrayLength() > 32)
                     throw UnsupportedPackage("Invalid ModComponent dependency metadata.");
                 foreach (var dependency in required.EnumerateArray())
                 {
-                    if (dependency.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(dependency.GetString()) ||
-                        dependency.GetString().Length > 150)
+                    if (dependency.ValueKind != JsonValueKind.String || dependency.GetString().Length > 150)
                         throw UnsupportedPackage("Unrecognized ModComponent dependency metadata.");
-                    dependencies.Add(dependency.GetString().Trim());
+                    string name = dependency.GetString().Trim();
+                    if (name.Length != 0) yield return name;
                 }
             }
-            return new ArchiveLayout { Folder = "", Main = file, Version = version, ArchiveHash = digest,
-                Content = new ContentMetadata(source.Name, source.Author, source.Repository, new List<string>(dependencies).ToArray())
-                    { ArchiveAsset = source.ArchiveAsset },
-                Files = new() { new ArchiveFile(file, path, digest) } };
         }
 
         private static string NormalizeContentName(string value) =>

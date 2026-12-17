@@ -1,8 +1,8 @@
 # TLD Mod Manager
 
-[![Version](docs/badges/version.svg)](https://github.com/gizlikodlar/TLDModManager/releases/tag/v1.4.1)
+[![Version](docs/badges/version.svg)](https://github.com/gizlikodlar/TLDModManager/releases/tag/v1.4.2)
 [![Total Downloads](https://img.shields.io/github/downloads/gizlikodlar/TLDModManager/TldModManager.dll?label=Total%20Downloads&displayAssetName=false&color=18743a)](https://github.com/gizlikodlar/TLDModManager/releases)
-[![Latest Downloads](https://img.shields.io/github/downloads/gizlikodlar/TLDModManager/v1.4.1/TldModManager.dll?label=Latest%20Downloads&displayAssetName=false&color=28679b)](https://github.com/gizlikodlar/TLDModManager/releases/tag/v1.4.1)
+[![Latest Downloads](https://img.shields.io/github/downloads/gizlikodlar/TLDModManager/v1.4.2/TldModManager.dll?label=Latest%20Downloads&displayAssetName=false&color=28679b)](https://github.com/gizlikodlar/TLDModManager/releases/tag/v1.4.2)
 [![Stars](https://img.shields.io/github/stars/gizlikodlar/TLDModManager.svg?style=flat&label=Stars&labelColor=41454a&color=925c00)](https://github.com/gizlikodlar/TLDModManager/stargazers)
 [![Watchers](https://img.shields.io/github/watchers/gizlikodlar/TLDModManager.svg?style=flat&label=Watchers&labelColor=41454a&color=6741a6)](https://github.com/gizlikodlar/TLDModManager/watchers)
 
@@ -14,7 +14,7 @@ Manage The Long Dark mods from the game's main menu. Review installed mods, find
 
 ## Getting started
 
-TLD Mod Manager runs on Windows with the Steam version of [The Long Dark](https://store.steampowered.com/app/305620/The_Long_Dark/). v1.4.1 was tested on The Long Dark 2.61 and [MelonLoader 0.7.2](https://github.com/LavaGang/MelonLoader/releases/tag/v0.7.2). ModSettings integration is optional. Individual mods may require DLC or other mods. Other storefronts, operating systems and loader versions are outside the verified setup.
+TLD Mod Manager runs on Windows with the Steam version of [The Long Dark](https://store.steampowered.com/app/305620/The_Long_Dark/). v1.4.2 was tested on The Long Dark 2.61 and [MelonLoader 0.7.2](https://github.com/LavaGang/MelonLoader/releases/tag/v0.7.2). ModSettings integration is optional. Individual mods may require DLC or other mods. Other storefronts, operating systems and loader versions are outside the verified setup.
 
 1. In Steam, open **The Long Dark > Manage > Browse local files**. Install MelonLoader for that copy of the game, launch once to let it initialize, then close the game.
 2. Download `TldModManager.dll` from the [latest stable release](https://github.com/gizlikodlar/TLDModManager/releases/latest). The optional ZIP includes the same DLL and an offline recovery guide and script.
@@ -23,7 +23,7 @@ TLD Mod Manager runs on Windows with the Steam version of [The Long Dark](https:
 
 ### Update an existing installation
 
-**Automatic update (recommended).** In **Installed Mods**, select **Update** on the **TLD Mod Manager** row. Review the verified release and choose **Restart Game** once the update is queued. Direct updates to v1.4.1 from both v1.3.2 and v1.4.0 have been verified.
+**Automatic update (recommended).** To upgrade from v1.4.1, select **Update** on the **TLD Mod Manager** row in **Installed Mods**. Review the verified release and choose **Restart Game** once the update is queued.
 
 SharpCompress is bundled with Mod Manager and needs no separate installation.
 
@@ -45,7 +45,7 @@ Choose **+ Add Mod** to browse the catalog, select an asset from a public GitHub
 
 ### Search and filter Community Mods
 
-**Community Mods** uses [tldmods.net](https://tldmods.net/) listings enriched with GitHub release metadata. Search by name, sort by name or recent updates, or combine compatibility, installation, availability, mod type and category filters. Publisher links open the original documentation, including installation instructions for packages that require manual setup.
+**Community Mods** uses [tldmods.net](https://tldmods.net/) to discover mods and GitHub to identify their release packages. Search by name, sort by name or recent updates, or combine compatibility, installation, availability, mod type and category filters. Start typing in **Installed Mods** or **Browse Mods** to search. Browse Mods stays open after installation and remembers your search and scroll position when you switch views. Publisher links open the original documentation, including installation instructions for packages that require manual setup.
 
 <img src="docs/images/v1.4.0/browse-mods.png" width="620" alt="Community Mods with version, compatibility and dependency details and Install buttons">
 
@@ -57,7 +57,9 @@ Switch to the publisher tab for mods by gizlikodlar. Its compatibility labels ap
 
 ### Review package identity and requirements
 
-Read **Package Verification** or **Review Installation** before confirming. Check the publisher, selected release, detected mod identity, file list, checksum evidence, game and loader requirements, and dependencies that will be added or enabled. Eligible releases without a published checksum require explicit approval. A checksum mismatch, incompatible game declaration, or unresolved mandatory requirement can block the operation. If the declared DLL version differs from the release version, the review shows both.
+Browse Mods recommends the latest verified stable release. If a newer experimental release is available, **Choose an installation version** shows **Recommended** and **Experimental** options. A mod with only an experimental release also requires an explicit choice. The choice applies to that installation. Update All and automatic dependency resolution use stable candidates, and an installed prerelease stays in place until you choose an eligible update or restore.
+
+Read **Package Verification** or **Review Installation** before confirming. Check the publisher, selected release, detected mod identity, file list, checksum evidence, game and loader requirements, and dependencies that will be added, enabled, or updated. Eligible releases without a published checksum require explicit approval. A checksum mismatch, incompatible game declaration, unresolved mandatory requirement, or prerelease DLL labeled as a stable release can block the operation. When an eligible package has a version difference, the review shows both versions.
 
 Mod Manager handles standalone mod DLLs, supported MelonLoader plugins, managed multi-file releases and eligible ModComponent content. Supported ZIP, 7z and RAR layouts can include resources and libraries. Use unencrypted archives. The limits are **512 MiB per DLL**, **1 GiB per archive**, and **2 GiB of expanded contents**. Follow the publisher's instructions when the full package cannot be verified or requires a special layout or variant.
 
@@ -67,7 +69,7 @@ Mod Manager handles standalone mod DLLs, supported MelonLoader plugins, managed 
 
 ### Versions, compatibility, and dependencies
 
-Open **Manage Mod** to see the installed and available versions, release source, dependencies, package integrity and version history. **Up to date** refers to the mod version. Compatibility is shown separately as **Working**, **Still Working**, **Not Tested**, **Not Working**, or **Unknown**. Last-tested versions reflect the publisher's record. A confirmed incompatibility for the running game version blocks installation.
+Open **Manage Mod** to see the installed and available versions, release source, dependencies, package integrity and version history. **Up to date** refers to the mod version. **Newer release unverified** means a newer release was found and needs package verification. Compatibility is shown separately as **Working**, **Still Working**, **Not Tested**, **Not Working**, or **Unknown**. Last-tested versions reflect the publisher's record. A confirmed incompatibility for the running game version blocks installation.
 
 **Dependencies** shows what a mod requires. **Required By** shows which installed mods rely on it. When a required dependency is missing, disabled or the wrong version, **Repair Dependencies** can prepare supported fixes. Enable, update and removal operations show related changes before you confirm.
 
@@ -76,6 +78,8 @@ Open **Manage Mod** to see the installed and available versions, release source,
 ### Connect a repository and reinstall a release
 
 Use **Connect Repository** to track an installed mod through a verified GitHub release stream. **Change Asset** lets you select another eligible file in the same repository. Separate DLLs in a shared repository retain independent versions, and **Disconnect** removes online tracking while keeping the installed mod and backups.
+
+**Verify & Save** checks the installed package and then looks for eligible updates.
 
 When available, **Reinstall from GitHub** prepares a verified replacement for the installed release. **Version History** can restore a local backup or prepare a verified older release. Use **Update from File** for a complete supported replacement package.
 
@@ -145,7 +149,7 @@ Use **Notifications** settings to control toasts. Open **Effects > Holiday Snow 
 
 Open **What's New** in the panel header for the in-game release summary. The full version history is in the [changelog](CHANGELOG.md).
 
-<img src="docs/images/v1.4.0/whats-new.png" width="620" alt="What's New window showing the v1.4.0 release highlights">
+<img src="docs/images/v1.4.0/whats-new.png" width="620" alt="What's New window showing the v1.4.2 release highlights">
 
 ## GitHub integration
 

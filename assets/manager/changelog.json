@@ -1,5 +1,28 @@
 {
     "Current":  {
+                    "Version": "v1.4.2",
+                    "Title": "What's New in v1.4.2",
+                    "Items": [
+                        {
+                            "Title": "Keep browsing",
+                            "Body": "Browse Mods stays open after installation. Return to your search and scroll position, or start typing in either mod list to search."
+                        },
+                        {
+                            "Title": "Verified releases",
+                            "Body": "The catalog tracks GitHub packages and their release-specific dependencies. Newer releases that need verification are shown separately."
+                        },
+                        {
+                            "Title": "Review dependency updates together",
+                            "Body": "Verify & Save verifies the installed package before checking for updates. Compatible dependency updates can be reviewed with the mod you want to install."
+                        },
+                        {
+                            "Title": "Stable and prerelease versions",
+                            "Body": "Stable releases are recommended. Experimental versions require a separate choice. Long labels fit in Version History."
+                        }
+                    ]
+                },
+    "Previous":  [
+                {
                     "Version":  "v1.4.1",
                     "Title":  "What’s New in v1.4.1",
                     "Items":  [
@@ -9,7 +32,6 @@
                                   }
                               ]
                 },
-    "Previous":  [
                      {
                            "Version":  "v1.4.0",
                            "Title":  "What’s New in v1.4.0",

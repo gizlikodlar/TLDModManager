@@ -26,7 +26,17 @@ namespace TldModManager
         private readonly record struct CatalogSync(DateTimeOffset? LastUpdate, DateTimeOffset? NextScheduled);
         private readonly record struct SourceResult(List<ReleaseChecks.Entry> Entries, DateTimeOffset RetryAt, bool Failed,
             string Origin = "network", int RawRequests = 1, List<ReleaseChecks.UnifiedMod> Identities = null,
-            List<ReleaseChecks.Entry> BrowseEntries = null, CatalogSync Sync = default);
+            List<ReleaseChecks.Entry> BrowseEntries = null, CatalogSync Sync = default, BrowseLists EmbeddedBrowse = null);
+        private sealed class BrowseLists
+        {
+            internal readonly List<ReleaseChecks.Entry> Community, Collection;
+
+            internal BrowseLists(List<ReleaseChecks.Entry> community, List<ReleaseChecks.Entry> collection)
+            {
+                Community = community;
+                Collection = collection;
+            }
+        }
 
         private static CatalogSync ReadCatalogSync(JsonElement root)
         {
@@ -84,11 +94,16 @@ namespace TldModManager
         }
         private void SelectBrowseSource(string key)
         {
-            if (selectedSource != key) catalogSearch = "";
+            if (selectedSource != key)
+            {
+                browseSourceViews[selectedSource] = (catalogSearch, catalogScroll);
+                (catalogSearch, catalogScroll) = browseSourceViews.TryGetValue(key, out var view)
+                    ? view : ("", Vector2.zero);
+                wheelMotion[(int)ScrollSurface.Browse] = default;
+            }
             selectedSource = key;
             if (key == ExtendedCommunityUrl && sourceResults.TryGetValue(key, out var current))
                 compatibilityEntries = current.Entries;
-            catalogScroll = Vector2.zero;
             LoadBrowseSource(key == CollectionUrl ? Collection : ExtendedCommunity);
             RebuildBrowseSources();
         }
@@ -103,15 +118,19 @@ namespace TldModManager
                 SourceResult result;
                 try
                 {
-                    var legacy = SharedBrowseSource(source).WaitAsync(token);
-                    var unified = SharedBrowseSource(UnifiedCatalog).WaitAsync(token);
-                    await Task.WhenAll(legacy, unified).ConfigureAwait(false);
-                    result = legacy.Result;
-                    if (!unified.Result.Failed)
+                    var unified = await SharedBrowseSource(UnifiedCatalog).WaitAsync(token).ConfigureAwait(false);
+                    if (unified.EmbeddedBrowse is BrowseLists lists)
                     {
-                        result = result with { BrowseEntries = ProjectBrowseEntries(result.Entries,
-                            unified.Result.Entries, unified.Result.Identities),
-                            RawRequests = result.RawRequests + unified.Result.RawRequests };
+                        var entries = source == Collection ? lists.Collection : lists.Community;
+                        result = unified with { Entries = entries, BrowseEntries = entries };
+                    }
+                    else
+                    {
+                        result = await SharedBrowseSource(source).WaitAsync(token).ConfigureAwait(false);
+                        if (!unified.Failed)
+                            result = result with { BrowseEntries = ProjectBrowseEntries(result.Entries,
+                                unified.Entries, unified.Identities),
+                                RawRequests = result.RawRequests + unified.RawRequests };
                     }
                 }
                 catch (OperationCanceledException) { operationEvents.Enqueue(() => loadingSources.Remove(source.Url)); return; }
@@ -143,7 +162,7 @@ namespace TldModManager
 
         internal static List<ReleaseChecks.Entry> ProjectBrowseEntries(List<ReleaseChecks.Entry> rows,
             List<ReleaseChecks.Entry> published, List<ReleaseChecks.UnifiedMod> identities) =>
-            rows.ConvertAll(entry => SelectBrowseRelease(LinkBrowseIdentity(entry, identities), published));
+            rows.ConvertAll(entry => SelectBrowseRelease(LinkBrowseIdentity(entry, identities), published, preferStable: true));
 
         internal static ReleaseChecks.Entry LinkBrowseIdentity(ReleaseChecks.Entry entry, List<ReleaseChecks.UnifiedMod> identities)
         {
@@ -160,18 +179,20 @@ namespace TldModManager
             return matched.Id == null ? entry : entry with
             {
                 BrowseCanonicalId = matched.Id,
+                UnverifiedRelease = matched.UnverifiedStable,
                 CatalogAliases = MergeCatalogAliases(entry.Name, entry.CatalogAliases, matched.Aliases)
             };
         }
 
-        internal static ReleaseChecks.Entry SelectBrowseRelease(ReleaseChecks.Entry entry, List<ReleaseChecks.Entry> published)
+        internal static ReleaseChecks.Entry SelectBrowseRelease(ReleaseChecks.Entry entry, List<ReleaseChecks.Entry> published,
+            bool preferStable = false)
         {
             var current = ModVersion.Parse(entry.Version);
             if (current == null || entry.HasCatalogError || entry.CatalogError != null) return entry;
             ReleaseChecks.Entry best = default;
             foreach (var candidate in published)
             {
-                if (candidate.UnifiedId == null || candidate.Beta != entry.Beta ||
+                if (candidate.UnifiedId == null || (!preferStable && candidate.Beta != entry.Beta) ||
                     !SameName(candidate.Repository, entry.Repository) ||
                     !((entry.UnifiedId ?? entry.BrowseCanonicalId) is string id ? candidate.UnifiedId == id :
                         entry.MatchesCatalogName(candidate.Name) &&
@@ -179,11 +200,12 @@ namespace TldModManager
                             ? SameName(candidate.File, entry.File) || SameName(candidate.UnifiedSelector, entry.File)
                             : entry.Tag != null && string.Equals(candidate.Tag, entry.Tag, StringComparison.Ordinal))) ||
                     ModVersion.Parse(candidate.Version) is not ModVersion version ||
-                    (version < current && !(ReleaseChecks.HasUnifiedPackagePlan(candidate) &&
-                        (candidate.Tag == entry.Tag || ModVersion.Parse(candidate.Tag) == current) &&
-                        candidate.InspectedAssetAssembly != null))) continue;
+                    (version < current && (!preferStable || candidate.Beta == entry.Beta) &&
+                        !PinsBrowseVersion(entry, candidate, current))) continue;
                 if (best.UnifiedId != null && best.UnifiedId != candidate.UnifiedId) return entry;
-                if (best.UnifiedId == null || version > ModVersion.Parse(best.Version)) best = candidate;
+                if (best.UnifiedId == null || (preferStable && best.Beta && !candidate.Beta) ||
+                    best.Beta == candidate.Beta && version > ModVersion.Parse(best.Version)) best = candidate;
+                else if (best.Beta != candidate.Beta) continue;
                 else if (version == ModVersion.Parse(best.Version) && best != candidate) return entry;
             }
             if (best.UnifiedId == null) return entry;
@@ -203,7 +225,8 @@ namespace TldModManager
                 Loader = hasTest || changed ? best.Loader : entry.Loader,
                 RecordedTestStatus = hasTest || changed ? best.RecordedTestStatus : entry.RecordedTestStatus,
                 Blocked = status == "Not Working",
-                Eligible = best.Eligible && (entry.Eligible || entry.Custom && verifiedPackage),
+                Eligible = best.Eligible && (entry.Eligible || verifiedPackage && !entry.Plugin && (entry.Custom || entry.Beta || changed)),
+                Beta = best.Beta, Dependencies = best.Dependencies,
                 SingleDll = best.SingleDll && (verifiedPackage || !entry.RequiresMultipleFiles),
                 RequiresMultipleFiles = verifiedPackage ? best.RequiresMultipleFiles :
                     entry.RequiresMultipleFiles || best.RequiresMultipleFiles,
@@ -215,10 +238,21 @@ namespace TldModManager
                 ResourceRoot = best.ResourceRoot,
                 GameVariants = best.GameVariants,
                 PackagePlanError = best.PackagePlanError,
+                UnverifiedRelease = best.UnverifiedRelease ?? (!best.Beta ? entry.UnverifiedRelease : null),
+                VerifiedPredecessors = best.VerifiedPredecessors,
+                StableFallbackFor = best.StableFallbackFor,
+                VerifiedTagVersion = best.VerifiedTagVersion,
                 OptionalDependencies = best.OptionalDependencies,
-                BuiltWithLoader = best.BuiltWithLoader, LoaderReference = best.LoaderReference
+                BuiltWithLoader = best.BuiltWithLoader, LoaderReference = best.LoaderReference,
+                InspectedAssetHash = best.InspectedAssetHash, InspectedAssemblyVersion = best.InspectedAssemblyVersion,
+                RequiredAssemblyVersions = best.RequiredAssemblyVersions, LoaderRequirements = best.LoaderRequirements,
+                UnsupportedLoaderRequirement = best.UnsupportedLoaderRequirement
             };
         }
+
+        private static bool PinsBrowseVersion(ReleaseChecks.Entry entry, ReleaseChecks.Entry candidate, ModVersion current) =>
+            ReleaseChecks.HasUnifiedPackagePlan(candidate) && candidate.InspectedAssetAssembly != null &&
+            (candidate.Tag == entry.Tag || ModVersion.Parse(candidate.Tag) == current || candidate.StableFallbackFor == current);
 
         private static Task<SourceResult> SharedBrowseSource(BrowseSource source)
         {
@@ -235,21 +269,26 @@ namespace TldModManager
                 Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(source.Url))) + ".json");
 
         private static SourceResult? ReadBrowseDiskCache(BrowseSource source, out List<ReleaseChecks.Entry> last,
-            out List<ReleaseChecks.UnifiedMod> identities, out CatalogSync sync)
+            out List<ReleaseChecks.UnifiedMod> identities, out CatalogSync sync, out BrowseLists embedded)
         {
             last = null;
             identities = null;
             sync = default;
+            embedded = null;
             try
             {
                 var file = new FileInfo(BrowseCachePath(source));
                 if (!file.Exists || file.Length > CatalogSizeLimit(source)) return null;
                 using var cached = JsonDocument.Parse(File.ReadAllText(file.FullName));
                 last = ReadBrowseEntries(source, cached.RootElement, out identities);
-                if (source == UnifiedCatalog) sync = ReadCatalogSync(cached.RootElement);
+                if (source == UnifiedCatalog)
+                {
+                    sync = ReadCatalogSync(cached.RootElement);
+                    embedded = ReadEmbeddedBrowse(cached.RootElement, last, identities);
+                }
                 var expires = new DateTimeOffset(file.LastWriteTimeUtc).AddMinutes(5);
                 if (expires > DateTimeOffset.UtcNow && expires <= DateTimeOffset.UtcNow.AddMinutes(5))
-                    return new(last, expires, false, "disk cache", 0, identities, Sync: sync);
+                    return new(last, expires, false, "disk cache", 0, identities, Sync: sync, EmbeddedBrowse: embedded);
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException) { }
             return null;
@@ -259,7 +298,7 @@ namespace TldModManager
         {
             if (CatalogMemory.TryGetValue(source.Url, out var current) && !current.Failed &&
                 current.RetryAt > DateTimeOffset.UtcNow) return current;
-            if (ReadBrowseDiskCache(source, out _, out _, out _) is SourceResult saved)
+            if (ReadBrowseDiskCache(source, out _, out _, out _, out _) is SourceResult saved)
             {
                 CatalogMemory.TryAdd(source.Url, saved);
                 return saved;
@@ -292,20 +331,23 @@ namespace TldModManager
             var last = recent.Entries;
             var lastIdentities = recent.Identities;
             var lastSync = recent.Sync;
+            var lastBrowse = recent.EmbeddedBrowse;
             try
             {
-                if (ReadBrowseDiskCache(source, out var diskEntries, out var diskIdentities, out var diskSync) is SourceResult cached)
+                if (ReadBrowseDiskCache(source, out var diskEntries, out var diskIdentities, out var diskSync,
+                    out var diskBrowse) is SourceResult cached)
                     return CatalogMemory[source.Url] = cached;
                 last = diskEntries ?? last;
-                if (diskEntries != null) { lastIdentities = diskIdentities; lastSync = diskSync; }
-                var (entries, json, identities, sync) = await FetchBrowseSource(source, last).ConfigureAwait(false);
+                if (diskEntries != null) { lastIdentities = diskIdentities; lastSync = diskSync; lastBrowse = diskBrowse; }
+                var (entries, json, identities, sync, embedded) = await FetchBrowseSource(source, last).ConfigureAwait(false);
                 try { UpdatePreferences.WriteAtomically(path, json); }
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
-                return CatalogMemory[source.Url] = new(entries, DateTimeOffset.UtcNow.AddMinutes(5), false, Identities: identities, Sync: sync);
+                return CatalogMemory[source.Url] = new(entries, DateTimeOffset.UtcNow.AddMinutes(5), false, Identities: identities,
+                    Sync: sync, EmbeddedBrowse: embedded);
             }
             catch (Exception error) when (error is IOException or HttpRequestException or OperationCanceledException or JsonException)
             { return CatalogMemory[source.Url] = new(last ?? new(), DateTimeOffset.UtcNow.AddMinutes(1), true,
-                last == null ? "request failed" : "stale cache", Identities: lastIdentities, Sync: lastSync); }
+                last == null ? "request failed" : "stale cache", Identities: lastIdentities, Sync: lastSync, EmbeddedBrowse: lastBrowse); }
             finally { CatalogRequests.TryRemove(source.Url, out _); }
         }
 
@@ -326,6 +368,13 @@ namespace TldModManager
 
         internal static async Task<ReleaseChecks.CatalogReport> ReadExtendedCatalogReport(CancellationToken token)
         {
+            var unified = await SharedBrowseSource(UnifiedCatalog).WaitAsync(token).ConfigureAwait(false);
+            if (unified.EmbeddedBrowse is BrowseLists lists)
+                return new(lists.Community, new ReleaseChecks.CatalogStatistics
+                {
+                    CacheHit = unified.RawRequests == 0, Stale = unified.Failed, Unified = true,
+                    ExtendedRequests = unified.RawRequests
+                });
             var result = await SharedBrowseSource(ExtendedCommunity).WaitAsync(token).ConfigureAwait(false);
             return new(result.Entries, new ReleaseChecks.CatalogStatistics
             {
@@ -339,6 +388,16 @@ namespace TldModManager
         private static async Task<List<ReleaseChecks.Entry>> DependencyCatalogEntries(
             List<ReleaseChecks.Entry> community, CancellationToken token, bool extended)
         {
+            var unified = await SharedBrowseSource(UnifiedCatalog).WaitAsync(token).ConfigureAwait(false);
+            if (unified.EmbeddedBrowse is BrowseLists lists)
+            {
+                if (unified.Failed) throw new IOException("The unified catalog is unavailable. Retry before installing a package.");
+                var projected = new List<ReleaseChecks.Entry>(lists.Community);
+                foreach (var entry in lists.Collection)
+                    if (entry.UnifiedId == null || !projected.Exists(existing => existing.UnifiedId == entry.UnifiedId))
+                        projected.Add(entry);
+                return projected;
+            }
             var custom = CustomUpdateEntries(token);
             if (extended || !community.Exists(entry => entry.CatalogError == null))
             {
@@ -430,7 +489,22 @@ namespace TldModManager
                 value.TryGetProperty(name, out var field) && field.ValueKind == JsonValueKind.String ? field.GetString() : null;
         }
 
-        private static async Task<(List<ReleaseChecks.Entry>, string, List<ReleaseChecks.UnifiedMod>, CatalogSync)> FetchBrowseSource(
+        private static BrowseLists ReadEmbeddedBrowse(JsonElement root, List<ReleaseChecks.Entry> entries,
+            List<ReleaseChecks.UnifiedMod> identities)
+        {
+            if (!root.TryGetProperty("browse", out var browse)) return null;
+            if (browse.ValueKind != JsonValueKind.Object || !browse.TryGetProperty("community", out var community) ||
+                community.ValueKind != JsonValueKind.Array || community.GetArrayLength() is 0 or > 5000 ||
+                !browse.TryGetProperty("policy", out var policy) || policy.ValueKind != JsonValueKind.Object ||
+                !policy.TryGetProperty("currentVersion", out var version) || version.ValueKind != JsonValueKind.String ||
+                CatalogCompatibility.ParseVersion(version.GetString()) == null ||
+                !browse.TryGetProperty("collection", out var collection))
+                throw new IOException("Invalid browse data in the unified catalog.");
+            return new(ProjectBrowseEntries(ReleaseChecks.ReadEntries(community, policy), entries, identities),
+                ProjectBrowseEntries(ReadCustomEntries(collection), entries, identities));
+        }
+
+        private static async Task<(List<ReleaseChecks.Entry>, string, List<ReleaseChecks.UnifiedMod>, CatalogSync, BrowseLists)> FetchBrowseSource(
             BrowseSource source, List<ReleaseChecks.Entry> previous)
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
@@ -452,7 +526,8 @@ namespace TldModManager
             if (source == UnifiedCatalog)
                 json = ReleaseChecks.PreserveUnifiedPackageRestrictions(json, entries, previous);
             return (entries, json, identities,
-                source == UnifiedCatalog ? ReadCatalogSync(document.RootElement) : default);
+                source == UnifiedCatalog ? ReadCatalogSync(document.RootElement) : default,
+                source == UnifiedCatalog ? ReadEmbeddedBrowse(document.RootElement, entries, identities) : null);
         }
 
         internal static List<ReleaseChecks.Entry> ReadCustomEntries(JsonElement root)

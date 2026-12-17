@@ -155,6 +155,8 @@ namespace TldModManager
                     }
                 }
                 if (mainPath == null) throw UnsupportedPackage("The archive contains no mod DLL.");
+                if (folder.Length == 0)
+                    OmitFlatSettingsDefault(main, mainPath, files);
                 if (folder.Length == 0 && files.Count == 1 && replacing == null) return (main, mainPath, null);
                 if (folder.Length == 0 && (replacing == null || replacing.Flat))
                 {
@@ -295,6 +297,31 @@ namespace TldModManager
                     PackageResourceExtension(extension) ? "Resource" : null;
             return extension == ".dll" ? "Library" :
                 PackageResourceExtension(extension) || extension is ".modcomponent" or ".raw" or "" ? "Resource" : null;
+        }
+
+        private static void OmitFlatSettingsDefault(string main, string mainPath, List<ArchiveFile> files)
+        {
+            string name = Path.ChangeExtension(main, ".json");
+            int index = files.FindIndex(file => string.Equals(file.Relative, name, StringComparison.OrdinalIgnoreCase));
+            if (index < 0) return;
+            var settings = files[index];
+            using var assembly = ReadPackageAssembly(mainPath);
+            // ModSettings owns this sidecar. Never install it over the live user file
+            // or include it in the package ownership and repair records.
+            bool usesModSettings = false;
+            foreach (var reference in assembly.MainModule.AssemblyReferences)
+                if (reference.Name == "ModSettings")
+                {
+                    usesModSettings = true;
+                    break;
+                }
+            if (!usesModSettings || new FileInfo(settings.Staged).Length > 64 * 1024) return;
+            using (var stream = File.OpenRead(settings.Staged))
+            using (var json = JsonDocument.Parse(stream))
+                if (json.RootElement.ValueKind != JsonValueKind.Object)
+                    throw UnsupportedPackage("A ModSettings default must be a JSON object.");
+            File.Delete(settings.Staged);
+            files.RemoveAt(index);
         }
 
         private static void ValidatePrivateLibraries(string mainPath, string main, List<ArchiveFile> files, CancellationToken token)

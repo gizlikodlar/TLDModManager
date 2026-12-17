@@ -10,7 +10,7 @@ namespace TldModManager
         private int repositoryAnchor;
 
         private string RepositoryField(int id, Rect rect, string value, int limit, string placeholder = null,
-            float leftPadding = 7, Color? outline = null, bool canFocus = true)
+            float leftPadding = 7, Color? outline = null, bool canFocus = true, bool focusOnTyping = false)
         {
             value ??= "";
             var e = Event.current;
@@ -26,6 +26,13 @@ namespace TldModManager
                         repositoryCaret--;
                 repositoryAnchor = repositoryCaret;
                 e.Use();
+            }
+            else if (canFocus && focusOnTyping && e.type == EventType.KeyDown &&
+                repositoryField == 0 && GUIUtility.keyboardControl == 0 &&
+                !e.control && !e.command && !e.alt && !char.IsControl(e.character))
+            {
+                repositoryField = id;
+                repositoryCaret = repositoryAnchor = value.Length;
             }
 
             bool focused = repositoryField == id;

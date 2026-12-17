@@ -2,6 +2,13 @@
 
 Only actionable work is tracked. Evidence in parentheses applies to the completed part of each item.
 
+## Maintainer identity before commits and releases
+
+- When committing as `gizlikodlar`, verify the repository-local `user.name` is `gizlikodlar`, `user.email` is `30573598+gizlikodlar@users.noreply.github.com`, and `user.useConfigOnly` is `true`. Confirm any address change against the authenticated GitHub account and its attributed commits.
+- Run `sh .github/scripts/verify-publication-identity.sh commit` from the repository root. On the maintainer checkout, install the same script as the `prepare-commit-msg` hook in the directory returned by `git rev-parse --git-path hooks` and make it executable. Keep any existing hook checks when integrating it. The hook checks the identities Git will use, including an explicit author override.
+- Before creating the release tag, run `sh .github/scripts/verify-publication-identity.sh release <candidate-commit>` with GitHub CLI on `PATH`. It checks both identities recorded on the candidate commit and the signed-in `github.com` account. Before publishing, confirm the GitHub tag resolves to the verified SHA and use `gh release create` with `--repo gizlikodlar/TLDModManager` and `--verify-tag`.
+- Stop if any identity check fails. Correct the local configuration or GitHub CLI session before proceeding. Preserve existing published history and tags.
+
 ## 1. Baseline
 
 - **Completed** — Back up and fingerprint working source and Steam DLL (baseline backup 0d046ca1; SHA-256 6D930389…)

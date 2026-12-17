@@ -122,7 +122,7 @@ namespace TldModManager
             Value("Installed version", row.Version);
             if (source.CatalogVersion != null) Value("Catalog version", source.CatalogVersion);
             if (latest != null && (latest != row.Version || source.CatalogVersion != null))
-                Value("GitHub verified version", latest);
+                Value("GitHub release version", latest);
 
             Section("Compatibility");
             Value("Current Game Version", ReleaseChecks.GameVersion);
@@ -206,7 +206,6 @@ namespace TldModManager
                 y += 39;
                 Value("Release Asset", settings.Asset);
                 Value("Tag prefix", string.IsNullOrEmpty(settings.TagPrefix) ? "None" : settings.TagPrefix);
-                Value("Pre-releases", settings.Prereleases ? "Yes" : "No");
             }
             if (IsManager(row))
             {

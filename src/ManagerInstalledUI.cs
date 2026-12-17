@@ -97,7 +97,7 @@ namespace TldModManager
 
         private bool HasNonRemovalPendingRestart(ModRow row) =>
             row.State == ModState.PendingRestart || staged.ContainsKey(row) || HasQueuedRepair(row) ||
-            IsPendingPreview(row) || QueuedDependencyEnable(row);
+            IsPendingPreview(row) || QueuedDependencyEnable(row) || newInstalls.Exists(item => item.ReplacedDependency == row);
 
         private void DrawPanel(Rect panel, float contentHeight)
         {
@@ -238,7 +238,8 @@ namespace TldModManager
                 !search.Contains(Event.current.mousePosition)) repositoryField = 0;
             if (installedMenu == InstalledMenu.Closed)
             {
-                string value = RepositoryField(InstalledSearchField, search, installedSearch, 96, "Search installed mods...", 41);
+                string value = RepositoryField(InstalledSearchField, search, installedSearch, 96, "Search installed mods...", 41,
+                    focusOnTyping: open && MainControlsEnabled);
                 if (value != installedSearch)
                 {
                     installedSearch = value;
@@ -380,7 +381,7 @@ namespace TldModManager
         {
             float right = panel.xMax - Inset;
             Rule(Inset, top + 8, panel.width - 2 * Inset);
-            int installedCount = rows.Count - newInstalls.Count;
+            int installedCount = rows.Count - PendingNewInstallCount;
             int updates = AvailableUpdateCount();
             string summary = CheckingForUpdates ? $"{installedCount} installed | Checking for updates..." :
                 CheckedReleaseCount == 0 ? $"{installedCount} installed | 0 checked" :

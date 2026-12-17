@@ -25,7 +25,8 @@ namespace TldModManager
         private static bool PackageResourceExtension(string extension) =>
             extension is ".json" or ".txt" or ".md" or ".png" or ".jpg" or ".jpeg" or ".bundle" or ".unity3d";
 
-        internal readonly record struct PackageComponentInfo(string File, string Version, bool RequiresDlc);
+        internal readonly record struct PackageComponentInfo(string File, string Version, bool RequiresDlc,
+            IReadOnlyList<string> Dependencies);
 
         internal static bool PackageRequiresDlc(ArchiveLayout package, CancellationToken token) =>
             ReadPackageComponents(package, token).Exists(component => component.RequiresDlc);
@@ -39,6 +40,7 @@ namespace TldModManager
                 if (!IsComponentPath(file.Relative)) continue;
                 token.ThrowIfCancellationRequested();
                 using var archive = OpenVerifiedZip(file.Staged, ComponentZipEntryLimit);
+                var component = new PackageComponentInfo(file.Relative, null, false, new[] { SplitContentLoader });
                 foreach (var entry in archive.Entries)
                 {
                     if (!entry.FullName.Equals("buildinfo.json", StringComparison.OrdinalIgnoreCase)) continue;
@@ -56,8 +58,12 @@ namespace TldModManager
                     }
                     string version = document.RootElement.TryGetProperty("Version", out var value) &&
                         value.ValueKind == JsonValueKind.String ? value.GetString() : null;
-                    result.Add(new PackageComponentInfo(file.Relative, ModVersion.Parse(version) != null ? version : null, needsDlc));
+                    var dependencies = new List<string> { SplitContentLoader };
+                    dependencies.AddRange(ReadContentRequirements(document.RootElement));
+                    component = new(file.Relative, ModVersion.Parse(version) != null ? version : null, needsDlc, dependencies);
+                    break;
                 }
+                result.Add(component);
             }
             return result;
         }

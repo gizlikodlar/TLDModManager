@@ -32,6 +32,7 @@ namespace TldModManager
         }
         internal readonly record struct Entry(string Repository, string File, string Name, string Version, string Game, string Loader, bool Eligible, bool Blocked, string Author, string[] Dependencies, bool SingleDll, string Status, string Tag = null, bool RequiresMultipleFiles = false, bool LatestAsset = false, string CatalogError = null, DateTime? Updated = null, string[] Categories = null, bool HasCatalogError = false, bool Beta = false, string Description = null, bool Custom = false, string GitHubStable = null, string GitHubAsset = null, bool Plugin = false, string Website = null)
         {
+            internal bool Experimental => Beta || UnifiedReleaseAsset.Prerelease || ModVersion.Parse(Version)?.IsPrerelease == true;
             internal bool BrokenOverride { get; init; } = false;
             internal string CatalogGame { get; init; } = null;
             internal string[] IdentityAliases { get; init; } = null;
@@ -70,12 +71,22 @@ namespace TldModManager
             internal string PackagePlanError { get; init; } = null;
             internal string[] OptionalDependencies { get; init; } = null;
             internal string UnifiedSelector { get; init; } = null;
+            internal VerifiedPredecessor[] VerifiedPredecessors { get; init; } = null;
+            internal ModVersion StableFallbackFor { get; init; } = null;
+            internal ModVersion VerifiedTagVersion { get; init; } = null;
+            internal string UnverifiedRelease { get; init; } = null;
             internal string GitHubDigest { get; init; } = null;
             internal string GitHubTag { get; init; } = null;
             internal string BuiltWithLoader { get; init; } = null;
             internal string RecordedTestStatus { get; init; } = null;
             internal string LoaderReference { get; init; } = null;
+            internal Version InspectedAssemblyVersion { get; init; } = null;
+            internal string InspectedAssetHash { get; init; } = null;
+            internal Dictionary<string, Version> RequiredAssemblyVersions { get; init; } = null;
+            internal (Version Version, bool Exact)[] LoaderRequirements { get; init; } = null;
+            internal bool UnsupportedLoaderRequirement { get; init; } = false;
         }
+        internal readonly record struct VerifiedPredecessor(string File, string Tag, string Version, string Digest);
         internal readonly record struct GamePackageVariant(string File, string MinimumGame, string MaximumGame,
             DllPackage.Asset Asset, bool ManualOnly, JsonElement Evidence);
         internal readonly record struct Report(Result[] Releases, List<Entry> Catalog, DllPackage.MetadataStatistics Metadata, CatalogStatistics CatalogHttp);
@@ -257,8 +268,9 @@ namespace TldModManager
                 item.TryGetProperty("TestedOn", out var tested);
                 item.TryGetProperty("Status", out var status);
                 bool? working = Flag(status, "working");
-                bool beta = Flag(status, "beta") == true;
                 string version = Text(item, "Version"), game = Text(tested, "tld"), loader = Text(tested, "ml");
+                bool beta = Flag(status, "beta") == true || ModVersion.Parse(version)?.IsPrerelease == true ||
+                    DllPackage.PrereleaseLabel(tag) || DllPackage.PrereleaseLabel(file);
                 bool catalogBroken = overrides.ValueKind == JsonValueKind.Object &&
                     overrides.TryGetProperty(name, out var entryOverride) && Flag(entryOverride, "broken") == true;
                 string catalogStatus = Classify(working, game, catalogBroken, catalogGame, GameVersion);
@@ -865,9 +877,11 @@ namespace TldModManager
                 verifiedHash = package.ArchiveHash;
             }
             string rejectedAsset = null;
+            var installed = ModVersion.Parse(row.Version);
+            bool verifyInstalledPreview = !IsManagerRow(row) && installed?.IsPrerelease == true;
             var assets = component is Entry selected
                 ? new List<DllPackage.Asset> { await DllPackage.CatalogComponentRelease(selected, token).ConfigureAwait(false) }
-                : await DllPackage.History(repo, options.Asset, token, options.TagPrefix, options.Prereleases,
+                : await DllPackage.History(repo, options.Asset, token, options.TagPrefix, options.Prereleases || verifyInstalledPreview,
                     exactTag: options.AliasTag, catalogAliasVersion: aliasVersion ?? row.Version, archiveVersion: package?.Version,
                     rejectedAsset: reason => rejectedAsset ??= reason, reviewMissingChecksum: !IsManagerRow(row) && !proposed.HasValue).ConfigureAwait(false);
             if (package != null)
@@ -898,8 +912,17 @@ namespace TldModManager
             {
                 options = options with { Component = true };
                 assets = await ResolveComponentVersions(row, verifiedHash, assets, token).ConfigureAwait(false);
-                if (!options.Prereleases) assets.RemoveAll(asset => asset.Prerelease);
             }
+            if (verifyInstalledPreview)
+            {
+                var exactPreview = MatchUnified(row, options, await catalog.ConfigureAwait(false), installedPreviewOnly: true);
+                if (HasUnifiedPackagePlan(exactPreview) && exactPreview.UnifiedReleaseAsset.PackageDigest == verifiedHash &&
+                    !assets.Exists(asset => asset.PackageDigest == verifiedHash && ModVersion.Parse(asset.Version) == installed))
+                    assets.Add(exactPreview.UnifiedReleaseAsset);
+            }
+            if (!options.Prereleases)
+                assets.RemoveAll(asset => (asset.Prerelease || ModVersion.Parse(asset.Version)?.IsPrerelease == true) &&
+                    (!verifyInstalledPreview || asset.PackageDigest != verifiedHash || ModVersion.Parse(asset.Version) != installed));
             if (!IsManagerRow(row))
                 for (int i = 0; i < assets.Count; i++)
                 {
@@ -908,7 +931,6 @@ namespace TldModManager
                         IsReviewedVersion(row, current, repo, options.Asset, asset.Version))
                         assets[i] = asset with { Version = row.Version };
                 }
-            var installed = ModVersion.Parse(row.Version);
             bool exact = assets.Exists(asset => ModVersion.Parse(asset.Version) == installed && asset.PackageDigest == verifiedHash);
             bool sameVersion = assets.Exists(asset => ModVersion.Parse(asset.Version) == installed);
             bool manager = IsManagerRow(row);
@@ -943,7 +965,7 @@ namespace TldModManager
                 if (candidate.Digest == null)
                 {
                     string reason = assets.Count == 0
-                        ? rejectedAsset ?? "No verifiable assets match. Check the asset name, tag prefix, and Include pre-releases."
+                        ? rejectedAsset ?? "No verifiable assets match. Check the asset name and tag prefix."
                         : sameVersion
                             ? "SHA-256 mismatch. Select the matching asset or reinstall the official DLL for this version."
                             : $"No verified release for installed version {row.Version}. Check the selected asset and tag prefix.";
@@ -1181,10 +1203,42 @@ namespace TldModManager
                 throw new IOException($"Enter the exact {extension} release asset name.");
             if (row.ContentOnly)
                 return await ConnectContent(row, options, tag, token).ConfigureAwait(false);
+            var next = MatchUnified(row, options with { Prereleases = false }, entries);
+            if (HasUnifiedPackagePlan(next) && next.VerifiedPredecessors != null &&
+                ModVersion.Parse(next.Version) > ModVersion.Parse(row.Version))
+                return ConnectVerifiedSuccessor(row, options, next, token);
             var result = await Verify(row, repo, "Manual GitHub connection + installed SHA-256", Task.FromResult(entries),
                 token, options, review, SourceRevision(row)).ConfigureAwait(false);
             if (result.Repository == null) throw new IOException(result.Method);
             return result;
+        }
+
+        private static Result ConnectVerifiedSuccessor(ModRow row, SourceOptions options, Entry next, CancellationToken token)
+        {
+            long revision = SourceRevision(row);
+            var package = DllPackage.OwnedArchive(row) ?? DllPackage.ReadInstalledFlat(row);
+            var stamp = DllPackage.ReadFileStamp(row.Path);
+            string installedDigest = DllPackage.Digest(row.Path);
+            string packageDigest = package == null ? installedDigest : package.ArchiveHash;
+            var predecessor = Array.Find(next.VerifiedPredecessors, previous =>
+                ModVersion.Parse(previous.Version) == ModVersion.Parse(row.Version) &&
+                UnifiedEquals(previous.Digest, packageDigest) &&
+                (package?.PublishedTag == null || package.PublishedTag == previous.Tag));
+            if (predecessor.Digest == null)
+                throw new IOException($"Verified release {next.Version} is available, but the installed {row.Version} package " +
+                    "could not be matched to a verified previous release.");
+            if (package != null && (package.SplitRelease || !DllPackage.VerifyOwnedArchiveMembers(row, package, token)))
+                throw new IOException("The installed package files do not match the recorded release. Verify or repair the package first.");
+            token.ThrowIfCancellationRequested();
+            if (!Equals(stamp, DllPackage.ReadFileStamp(row.Path)) ||
+                !SaveBinding(row, options.Repository, installedDigest, options with { Asset = predecessor.File, AliasTag = null },
+                    true, expectedRevision: revision))
+                throw new IOException("The installed package or its connection changed during verification. Verify again.");
+            return new Result(row, options.Repository, "Verified installed release and catalog update", new() { next.UnifiedReleaseAsset })
+            {
+                InstalledDigest = installedDigest, Revision = SourceRevision(row), ObservedFile = stamp,
+                CatalogVersion = next.Version, VersionSource = "Unified Catalog / GitHub release", UnifiedPackage = next
+            };
         }
 
         private static async Task<Result> ConnectContent(ModRow row, SourceOptions options, string tag, CancellationToken token)

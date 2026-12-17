@@ -9,6 +9,7 @@ namespace TldModManager
     public sealed partial class ManagerMod
     {
         private enum AddPage { Closed, Menu, GitHub, Catalog, Removed, Review, Uninstall }
+        private const int BrowseSearchField = 6;
         private bool AddDlcReview(string name, bool required, List<DialogNotice> warnings)
         {
             if (required) warnings.Add(new DialogNotice(name +
@@ -31,11 +32,14 @@ namespace TldModManager
             internal DllPackage.FileStamp? StagingStamp { get; init; } = null;
             internal bool RequiresDlc { get; init; } = false;
             internal List<DllPackage.PackageComponentInfo> Components { get; init; } = null;
+            internal ModRow ReplacedDependency { get; init; } = null;
+            internal string OriginalDependencyHash { get; init; } = null;
         }
         private readonly record struct RemovedPackage(string File, string Path, string Hash, string Name, string Version, DateTime Archived, DllPackage.ArchiveLayout Package = null, string AliasTag = null);
         private AddPage addPage;
         private Vector2 addScroll;
         private Vector2 catalogScroll;
+        private readonly Dictionary<string, (string Search, Vector2 Scroll)> browseSourceViews = new();
         private AddPage reviewReturn;
         private OperationMessage addMessage;
         private string addRepository = "", catalogSearch = "";
@@ -54,6 +58,16 @@ namespace TldModManager
         private Vector2 deleteBackupScroll;
         private InstallDraft draftInstall;
         private readonly List<InstallDraft> newInstalls = new();
+        private int PendingNewInstallCount
+        {
+            get
+            {
+                int count = 0;
+                foreach (var item in newInstalls)
+                    if (item.ReplacedDependency == null) count++;
+                return count;
+            }
+        }
         private sealed class RemovalPlan
         {
             internal RemovalPlan(ModRow root, List<ModRow> dependents, bool removeDependents)
@@ -142,7 +156,6 @@ namespace TldModManager
             else DiscardInstall(draftInstall);
             draftPlan = null;
             draftInstall = default;
-            if (page == AddPage.Closed) catalogSearch = "";
             addPage = page;
             ++addRequest;
             catalogPreparation?.Cancel();
@@ -346,7 +359,11 @@ namespace TldModManager
                     SelectBrowseSource(selectedSource);
                 return;
             }
-            string search = RepositoryField(1, new Rect(x, y, w, 35), catalogSearch, 90, "Search mods...");
+            var searchArea = new Rect(x, y, w, 35);
+            if (repositoryField == BrowseSearchField && Event.current.type == EventType.MouseDown &&
+                !searchArea.Contains(Event.current.mousePosition)) repositoryField = 0;
+            string search = RepositoryField(BrowseSearchField, searchArea, catalogSearch, 90, "Search mods...",
+                canFocus: browseMenu < 0, focusOnTyping: open);
             if (search != catalogSearch) { catalogSearch = search; catalogScroll = Vector2.zero; }
             y += 48;
             float filterY = y;
@@ -364,7 +381,7 @@ namespace TldModManager
                 return;
             }
             var scroll = BeginSmoothScrollView(ScrollSurface.Browse, viewport, catalogScroll, new Rect(0, 0, w - 16, browseListHeight));
-            if (browseMenu < 0) catalogScroll = scroll;
+            if (browseMenu < 0 && holidaySnowForeground) catalogScroll = scroll;
             try
             {
                 browseNameStyle.normal.textColor = Ink;
@@ -609,7 +626,10 @@ namespace TldModManager
             {
                 details.Add(new DialogRow("Installation Plan", Heading: true));
                 foreach (var dependency in draftPlan.Items)
-                    if (!review && !localFile)
+                    if (dependency.ReplacedDependency is ModRow replaced)
+                        details.Add(new DialogRow(dependency.Identity.Name,
+                            $"Update v{replaced.Version} → v{dependency.Identity.Version}", Green, Divider: true));
+                    else if (!review && !localFile)
                         details.Add(new DialogRow(dependency.Identity.Name, "Install v" + dependency.Identity.Version +
                             (dependency.Identity.Plugin ? " / Plugins" : ""), Green, Divider: true));
                 foreach (var dependency in draftPlan.Enable)

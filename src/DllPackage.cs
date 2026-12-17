@@ -408,9 +408,11 @@ namespace TldModManager
             void AddAssets(JsonElement release)
             {
                 bool githubPreview = release.GetProperty("prerelease").GetBoolean();
-                bool preview = githubPreview;
-                if (release.GetProperty("draft").GetBoolean() || (!prereleases && preview)) return;
                 string tag = release.GetProperty("tag_name").GetString();
+                bool preview = githubPreview || PrereleaseLabel(tag) ||
+                    release.TryGetProperty("name", out var title) && title.ValueKind == JsonValueKind.String &&
+                    PrereleaseLabel(title.GetString());
+                if (release.GetProperty("draft").GetBoolean() || (!prereleases && preview)) return;
                 var releaseAssets = release.GetProperty("assets");
                 foreach (var item in releaseAssets.EnumerateArray())
                 {
@@ -432,6 +434,8 @@ namespace TldModManager
                     string expectedName = archiveVersion == null ? fileName : fileName.Replace(archiveVersion, version, StringComparison.Ordinal);
                     string actualName = asset.GetProperty("name").GetString();
                     if (actualName != fileName && actualName != expectedName) continue;
+                    bool assetPreview = preview || PrereleaseLabel(actualName);
+                    if (assetPreview && !prereleases) continue;
                     bool hasCompanion = checkCompanionAssets && actualName.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) &&
                         !(repo.Equals("gizlikodlar/TLDModManager", StringComparison.OrdinalIgnoreCase) &&
                         actualName.Equals("TldModManager.dll", StringComparison.OrdinalIgnoreCase)) &&
@@ -459,7 +463,7 @@ namespace TldModManager
                     {
                         if (reviewMissingChecksum && !repo.Equals("gizlikodlar/TLDModManager", StringComparison.OrdinalIgnoreCase))
                         {
-                            assets.Add(new Asset(version, null, url, size, null, Prerelease: preview,
+                            assets.Add(new Asset(version, null, url, size, null, Prerelease: assetPreview,
                                 HasCompanionAssets: hasCompanion, MissingPublishedChecksum: true) { GitHubPrerelease = githubPreview });
                             continue;
                         }
@@ -474,14 +478,14 @@ namespace TldModManager
                     }
                     if (failure != null)
                     {
-                        rejectedStable |= !preview;
+                        rejectedStable |= !assetPreview;
                         rejectedAsset?.Invoke($"{actualName} ({tag}): {failure}");
                         rejectedCandidate?.Invoke(new Asset(version, null, url, size, null, Prerelease: preview), failure);
                         continue;
                     }
                     string digest = hash.Substring(7).ToUpperInvariant();
                     var companion = hasCompanion ? FindReleaseCompanion(repo, tag, actualName, digest, releaseAssets, body) : null;
-                    assets.Add(new Asset(version, digest, url, size, null, Prerelease: preview, HasCompanionAssets: hasCompanion)
+                    assets.Add(new Asset(version, digest, url, size, null, Prerelease: assetPreview, HasCompanionAssets: hasCompanion)
                         { GitHubPrerelease = githubPreview, Companion = companion,
                             VariantNotes = IsPackageArchive(actualName) && body?.Length <= VariantInstructionsLimit ? body : null });
                 }
@@ -550,6 +554,9 @@ namespace TldModManager
                 {
                     string name = asset.GetProperty("name").GetString();
                     if (name?.EndsWith(extension, StringComparison.OrdinalIgnoreCase) != true ||
+                        (!prereleases && (PrereleaseLabel(tag) || PrereleaseLabel(name) ||
+                            release.TryGetProperty("name", out var title) && title.ValueKind == JsonValueKind.String &&
+                            PrereleaseLabel(title.GetString()))) ||
                         name != Path.GetFileName(name) || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
                         asset.GetProperty("size").GetInt64() is <= 0 ||
                         !IsSupportedAssetSize(name, asset.GetProperty("size").GetInt64()) ||
@@ -587,14 +594,13 @@ namespace TldModManager
             }
             finally { File.Delete(path); }
         }
-        internal readonly record struct ReleaseSuggestion(string Prefix, bool Prerelease, List<string> Assets, string Asset);
+        internal readonly record struct ReleaseSuggestion(string Prefix, List<string> Assets, string Asset);
 
         internal static async Task<ReleaseSuggestion> SuggestRelease(ModRow row, string repository, string tag, CancellationToken token)
         {
             var release = await GetReleaseMetadata(
                 $"https://api.github.com/repos/{repository.ToLowerInvariant()}/releases/tags/{Uri.EscapeDataString(tag)}", token).ConfigureAwait(false);
             if (release.GetProperty("draft").GetBoolean()) throw new IOException("This release is a draft.");
-            bool preview = release.GetProperty("prerelease").GetBoolean();
             var files = new List<string>();
             string exact = null, verified = null;
             string extension = ConnectionAssetExtension(row) ?? throw new IOException("This installation has no verifiable publisher asset.");
@@ -618,11 +624,17 @@ namespace TldModManager
                     prefix = tag.Substring(0, i);
                     break;
                 }
-            return new ReleaseSuggestion(prefix, preview, files, verified ?? exact);
+            return new ReleaseSuggestion(prefix, files, verified ?? exact);
         }
 
         internal static bool IsLatestAlias(string tag) =>
             string.Equals(tag, "latest", StringComparison.OrdinalIgnoreCase);
+
+        private static readonly System.Text.RegularExpressions.Regex PreviewLabel = new(
+            @"(?<![a-z0-9])(?:alpha|beta|pre[- ]?release|preview|nightly|experimental|rc)(?=$|[^a-z])",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+        internal static bool PrereleaseLabel(string label) => label != null && PreviewLabel.IsMatch(label);
 
         internal static bool IsStableReleaseTag(string tag) =>
             ModVersion.Parse(tag) is ModVersion version && !version.IsPrerelease;
@@ -682,9 +694,12 @@ namespace TldModManager
         {
             string tag = entry.Tag;
             if (tag == null || version == null || IsLatestAlias(tag)) return "";
+            var verifiedTag = ReleaseChecks.HasUnifiedPackagePlan(entry) && ModVersion.Parse(entry.Version) == version
+                ? entry.VerifiedTagVersion : null;
             for (int i = 0; i < tag.Length; i++)
                 if ((i == 0 || !char.IsLetterOrDigit(tag[i - 1])) &&
-                    ModVersion.Parse(ReleaseVersion(tag, tag.Substring(0, i))) == version)
+                    ModVersion.Parse(ReleaseVersion(tag, tag.Substring(0, i))) is ModVersion tagged &&
+                    (tagged == version || tagged == verifiedTag))
                     return tag.Substring(0, i);
             string author = string.IsNullOrWhiteSpace(entry.Author) ? "" : $" by {entry.Author}";
             string asset = string.IsNullOrWhiteSpace(entry.File) ? "" : $" Asset: {entry.File}.";
@@ -957,6 +972,12 @@ namespace TldModManager
             var version = ModVersion.Parse(expected);
             return version != null ? ModVersion.Parse(actual) == version :
                 localLegacy && !string.IsNullOrWhiteSpace(expected) && string.Equals(actual, expected, StringComparison.Ordinal);
+        }
+
+        internal static void VerifyReleaseChannel(string declaredVersion, string releaseVersion, bool prerelease)
+        {
+            if (!prerelease && ModVersion.Parse(declaredVersion)?.IsPrerelease == true)
+                throw new IOException($"GitHub lists v{releaseVersion} as stable. The DLL declares prerelease v{declaredVersion}.");
         }
 
         private static void VerifyCandidateIdentity(ModRow row, string path, string version,
@@ -1509,7 +1530,14 @@ namespace TldModManager
         internal static string InstallTarget(string file)
             => InstallTargetForKind(file, false);
 
-        private static string InstallTargetForKind(string file, bool plugin)
+        internal static void VerifyDependencyReplacementTarget(string file, ModRow installed)
+        {
+            if (!SupportsStandaloneLocation(installed) || !string.Equals(installed.File, file, StringComparison.OrdinalIgnoreCase))
+                throw new IOException("The release does not match the installed dependency file.");
+            InstallTargetForKind(file, installed.ManagedPlugin, installed.Path);
+        }
+
+        private static string InstallTargetForKind(string file, bool plugin, string installedPath = null)
         {
             if (string.IsNullOrEmpty(file) || file != Path.GetFileName(file) ||
                 file.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 ||
@@ -1519,7 +1547,11 @@ namespace TldModManager
                 throw new IOException("Choose a valid single DLL filename.");
             foreach (string folder in new[] { MelonEnvironment.ModsDirectory, MelonEnvironment.PluginsDirectory,
                 Path.Combine(Root, "Disabled", "Mods"), Path.Combine(Root, "Disabled", "Plugins") })
-                if (File.Exists(Path.Combine(folder, file))) throw new IOException("A DLL with this filename is already installed.");
+            {
+                string path = Path.Combine(folder, file);
+                if (File.Exists(path) && !string.Equals(path, installedPath, StringComparison.OrdinalIgnoreCase))
+                    throw new IOException("A DLL with this filename is already installed.");
+            }
             return Path.Combine(plugin ? MelonEnvironment.PluginsDirectory : MelonEnvironment.ModsDirectory, file);
         }
 
@@ -1534,9 +1566,10 @@ namespace TldModManager
         {
             var url = asset.Url;
             if (url == null || url.Scheme != "https" || !url.IsDefaultPort || url.UserInfo.Length != 0 ||
-                url.Segments.Length != 7 || url.Host != "github.com" ||
-                url.Segments[3] != "releases/" || url.Segments[4] != "download/") return null;
-            return Uri.UnescapeDataString(url.Segments[5].TrimEnd('/'));
+                url.Host != "github.com") return null;
+            var segments = url.Segments;
+            if (segments.Length < 7 || segments[3] != "releases/" || segments[4] != "download/") return null;
+            return Uri.UnescapeDataString(string.Join("", segments, 5, segments.Length - 6).TrimEnd('/'));
         }
 
         internal static object InstallOperation(string file, string path, string digest, string repo,

@@ -174,22 +174,37 @@ namespace TldModManager
             if (!layout.SplitRelease && (archive || package.Members.Count > 1) &&
                 (!archive || !IsPackageHash(layout.ArchiveHash)))
                 throw new IOException("The original archive has no verified SHA-256 in the ownership record.");
-            List<Asset> releases;
+            bool Matches(Asset asset) => ModVersion.Parse(asset.Version)?.CompareTo(ModVersion.Parse(package.Version)) == 0 &&
+                (exactTag != null || asset.Prerelease == preview) &&
+                (archive ? asset.Digest == layout.ArchiveHash : asset.Digest == main.Hash) &&
+                (layout.SplitRelease ? asset.Companion.HasValue && asset.PackageDigest == layout.ArchiveHash : !asset.Companion.HasValue);
+
+            var matches = new List<Asset>();
+            if (preview && exactTag != null)
+            {
+                var snapshot = await ManagerMod.ReadUnifiedCatalog(token).ConfigureAwait(false);
+                if (!snapshot.Statistics.Stale)
+                    foreach (var candidate in snapshot.Entries)
+                        if (candidate.Experimental && candidate.Tag == exactTag &&
+                            string.Equals(candidate.Repository, source.Repository, StringComparison.OrdinalIgnoreCase) &&
+                            string.Equals(candidate.File, source.Asset, StringComparison.OrdinalIgnoreCase) &&
+                            ReleaseChecks.HasUnifiedPackagePlan(candidate) && Matches(candidate.UnifiedReleaseAsset))
+                            matches.Add(candidate.UnifiedReleaseAsset);
+            }
             try
             {
-                releases = await History(source.Repository, source.Asset, token, source.TagPrefix,
-                    prereleases: preview || (exactTag != null && source.Prereleases), exactTag: exactTag,
-                    archiveVersion: archive ? package.Version : null, checkCompanionAssets: layout.SplitRelease).ConfigureAwait(false);
+                if (matches.Count == 0)
+                {
+                    var releases = await History(source.Repository, source.Asset, token, source.TagPrefix,
+                        prereleases: preview || (exactTag != null && source.Prereleases), exactTag: exactTag,
+                        archiveVersion: archive ? package.Version : null, checkCompanionAssets: layout.SplitRelease).ConfigureAwait(false);
+                    matches = releases.FindAll(Matches);
+                }
             }
             catch (HttpRequestException error) when (error.StatusCode == HttpStatusCode.NotFound)
             {
                 throw new IOException("The original release could not be found at the recorded publisher.", error);
             }
-            var matches = releases.Where(asset => ModVersion.Parse(asset.Version)?.CompareTo(ModVersion.Parse(package.Version)) == 0 &&
-                (exactTag != null || asset.Prerelease == preview) &&
-                (archive ? asset.Digest == layout.ArchiveHash : asset.Digest == main.Hash) &&
-                (layout.SplitRelease ? asset.Companion.HasValue && asset.PackageDigest == layout.ArchiveHash : !asset.Companion.HasValue))
-                .ToList();
             if (matches.Count != 1)
                 throw new IOException("The original version and release channel could not be uniquely verified against the installed SHA-256.");
             var release = matches[0];

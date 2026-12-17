@@ -1,3 +1,10 @@
+# TLD Mod Manager v1.4.2
+
+- Keep Browse Mods open after installation and retain the search and scroll position when switching views. Typing in Installed Mods or Browse Mods starts a search.
+- Use verified GitHub packages and release-specific requirements from the catalog. Show when a newer release needs verification.
+- Verify the installed package separately when saving a repository connection. When available, include compatible dependency updates in the same installation review.
+- Recommend stable releases and require an explicit choice for experimental installations. When a release labeled stable contains an experimental DLL, the catalog can offer the preceding verified stable package. Keep long version labels readable in Version History.
+
 # TLD Mod Manager v1.4.1
 
 - Fix the MelonLoader startup warning for the SharpCompress archive library bundled with Mod Manager.

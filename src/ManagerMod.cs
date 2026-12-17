@@ -8,10 +8,10 @@ using MelonLoader;
 using UnityEngine;
 
 [assembly: MelonPriority(-100)]
-[assembly: AssemblyVersion("1.4.1.0")]
-[assembly: AssemblyFileVersion("1.4.1.0")]
-[assembly: AssemblyInformationalVersion("1.4.1")]
-[assembly: MelonInfo(typeof(TldModManager.ManagerMod), "TLD Mod Manager", "1.4.1", "gizlikodlar")]
+[assembly: AssemblyVersion("1.4.2.0")]
+[assembly: AssemblyFileVersion("1.4.2.0")]
+[assembly: AssemblyInformationalVersion("1.4.2")]
+[assembly: MelonInfo(typeof(TldModManager.ManagerMod), "TLD Mod Manager", "1.4.2", "gizlikodlar")]
 [assembly: MelonGame("Hinterland", "TheLongDark")]
 
 namespace TldModManager
@@ -563,12 +563,13 @@ namespace TldModManager
         {
             if (open == value) return;
             open = value;
+            repositoryField = 0;
             installedSearch = "";
             installedFilterChanged = true;
             if (!value) { disconnectReview = null; ClearUpdateReview(); activationProposal = null; history = null; ClosePackageVerification(); CloseGlobalPage(); if (addPage != AddPage.Closed) ShowAdd(AddPage.Closed); return; }
             history = null;
             scroll = Vector2.zero;
-            LoggerInstance.Msg($"Opened overlay with {rows.Count - newInstalls.Count} installed entries.");
+            LoggerInstance.Msg($"Opened overlay with {rows.Count - PendingNewInstallCount} installed entries.");
         }
 
         public override void OnDeinitializeMelon()
@@ -867,6 +868,8 @@ namespace TldModManager
                     new List<DialogRow> { new(interactionError) }, Array.Empty<DialogNotice>(),
                     ref interactionErrorScroll, "Close", false, null, () => interactionError = null)));
 
+            // Editors on dismissed layers no longer own keyboard focus.
+            if (layers.Count == 0 && repositoryField != InstalledSearchField) repositoryField = 0;
             DrawLayer(layers.Count > 0, () =>
             {
                 GUI.BeginGroup(reveal);
@@ -967,6 +970,8 @@ namespace TldModManager
         private sealed class VersionItem
         {
             internal readonly string Version;
+            internal readonly string Label;
+            internal readonly string WrappedLabel;
             internal readonly string Source;
             internal readonly bool Installed;
             internal readonly bool Latest;
@@ -975,6 +980,9 @@ namespace TldModManager
             internal VersionItem(string version, string source, bool installed, bool latest, DllPackage.Asset? localBackup = null)
             {
                 Version = version;
+                Label = $"v{version}";
+                int separator = Label.IndexOf('-');
+                WrappedLabel = separator > 0 ? Label.Insert(separator + 1, "\n") : Label;
                 Source = source;
                 Installed = installed;
                 Latest = latest;
@@ -1045,6 +1053,8 @@ namespace TldModManager
                         ("Version unknown", Muted),
                     _ when reason.StartsWith(ReleaseChecks.QuotaDeferredPrefix, StringComparison.Ordinal) =>
                         ("GitHub rate limit", Muted),
+                    _ when reason.StartsWith("Newer GitHub release ", StringComparison.Ordinal) =>
+                        ("Newer release unverified", Pending),
                     _ => ("Unable to verify", ReleaseChecks.IsDiscoveryStatus(reason) ? Muted : ErrorColor)
                 };
 
@@ -1083,6 +1093,12 @@ namespace TldModManager
             if (HasQueuedRepair(row))
             {
                 if (DrawPendingAction(area, "Repair")) CancelPackageRepair(row);
+                return true;
+            }
+            var replacement = newInstalls.Find(candidate => candidate.ReplacedDependency == row);
+            if (replacement.Path != null)
+            {
+                if (DrawPendingAction(area, "Update")) CancelInstall(replacement);
                 return true;
             }
             if (row.State == ModState.PendingRestart)
@@ -1220,11 +1236,20 @@ namespace TldModManager
 
         private const float HistoryRowHeight = 42;
         private const float HistoryChrome = 73;
+        private ModRow historyFallbackRow;
+        private VersionItem[] historyFallback;
 
-        private VersionItem[] HistoryItems(ModRow row) =>
-            CanManage(row) && historyVersions != null ? historyVersions :
-            releases.TryGetValue(row, out var info) && info.Versions.Length > 0 ? info.Versions :
-            new[] { new VersionItem(row.Version, "", true, false) };
+        private VersionItem[] HistoryItems(ModRow row)
+        {
+            if (CanManage(row) && historyVersions != null) return historyVersions;
+            if (releases.TryGetValue(row, out var info) && info.Versions.Length > 0) return info.Versions;
+            if (historyFallbackRow != row)
+            {
+                historyFallbackRow = row;
+                historyFallback = new[] { new VersionItem(row.Version, "", true, false) };
+            }
+            return historyFallback;
+        }
 
         private float HistoryFooterHeight(ModRow row) => !IsManager(row) && (row.ManagedFlatPackage || row.HasGeneratedComponents || CanManage(row)) ? 60 : 12;
 
@@ -1316,12 +1341,11 @@ namespace TldModManager
                     string marker = item.Installed ? "Currently installed" : item.Latest ? "Latest release" : "";
                     string source = string.IsNullOrEmpty(marker) ? item.Source :
                         string.IsNullOrEmpty(item.Source) ? marker : $"{marker} / {item.Source}";
-                    float versionWidth = Mathf.Clamp(viewport.width * .18f, 100, 170);
-                    Text(new Rect(6, y, versionWidth - 12, HistoryRowHeight), $"v{item.Version}", 17, Ink);
-                    float sourceRight = viewport.width - 224;
+                    float labelsRight = versionView.width - 16;
                     if (item.Installed && !IsManager(row) && CanManage(row) && displayedOptions.Repository != null)
                     {
                         var reinstall = HistoryActionRect(viewport.width, y + 4);
+                        labelsRight = reinstall.xMin - 8;
                         bool verified = ReinstallAsset(row).Digest != null;
                         bool checking = checkingReinstall.TryGetValue(row, out var preparation);
                         bool reinstallBusy = checking || IsRowTransferring(row, "Reinstall");
@@ -1329,8 +1353,8 @@ namespace TldModManager
                         {
                             var left = DrawPreparationActions(reinstall,
                                 checking ? DownloadInactive : RowDownloadPercent(row),
-                                checking ? preparation : TransferPreparation(row), versionWidth);
-                            sourceRight = Mathf.Min(sourceRight, left.x - 6);
+                                checking ? preparation : TransferPreparation(row), 106);
+                            labelsRight = Mathf.Min(labelsRight, left.xMin - 8);
                         }
                         if (Control(reinstall, "Reinstall from GitHub", Green,
                             !Busy(row) && !IsRowPendingRestart(row), primary: true, busy: reinstallBusy)) Reinstall(row);
@@ -1344,11 +1368,12 @@ namespace TldModManager
                         (CanUpdateAll(row) || IsRowTransferring(row, "Update")))
                     {
                         var update = new Rect(viewport.width - 161, y + 4, 108, 34);
+                        labelsRight = update.xMin - 8;
                         bool updating = IsRowTransferring(row, "Update");
                         if (updating)
                         {
-                            var left = DrawPreparationActions(update, RowDownloadPercent(row), TransferPreparation(row), versionWidth);
-                            sourceRight = Mathf.Min(sourceRight, left.x - 6);
+                            var left = DrawPreparationActions(update, RowDownloadPercent(row), TransferPreparation(row), 106);
+                            labelsRight = Mathf.Min(labelsRight, left.xMin - 8);
                         }
                         if (Control(update, "Update", UpdateBlue, primary: true, busy: updating))
                             BeginTransfer(row, item.Version, false);
@@ -1356,6 +1381,7 @@ namespace TldModManager
                     else if (!item.Installed)
                     {
                         var restore = new Rect(viewport.width - 161, y + 4, 108, 34);
+                        labelsRight = restore.xMin - 8;
                         if (!IsManager(row) && CanManage(row) && !IsRowPendingRestart(row) && activeTransfer == null && historyVersions != null && (item.LocalBackup.HasValue || CanDownload(row, item.Version)))
                         {
 
@@ -1367,7 +1393,7 @@ namespace TldModManager
                         }
                         else DisabledControl(restore, "Restore", 17);
                     }
-                    Text(new Rect(versionWidth, y, Mathf.Max(0, sourceRight - versionWidth), HistoryRowHeight), source, 17, Muted);
+                    DrawHistoryRowLabels(item, source, y, labelsRight);
                     Rule(6, y + HistoryRowHeight - 1, viewport.width - 42);
                 }
                 }
@@ -1392,6 +1418,29 @@ namespace TldModManager
             }
             finally { EndSmoothScrollView(); }
             DrawRemove(row, popup);
+        }
+
+        private void DrawHistoryRowLabels(VersionItem item, string source, float y, float right)
+        {
+            var area = new Rect(6, y, Mathf.Max(0, right - 6), HistoryRowHeight);
+            var style = LabelStyle(17, false, TextAnchor.MiddleLeft);
+            noteMeasure.text = source;
+            float reserve = Mathf.Min(style.CalcSize(noteMeasure).x, area.width * .4f) + 8;
+            float available = Mathf.Max(0, area.width - reserve);
+            string text = item.Label;
+            noteMeasure.text = text;
+            if (style.CalcSize(noteMeasure).x > available && item.WrappedLabel != item.Label)
+            {
+                text = item.WrappedLabel;
+                style = LabelStyle(15, false, TextAnchor.MiddleLeft);
+                noteMeasure.text = text;
+            }
+            float desired = style.CalcSize(noteMeasure).x + 1;
+            var label = TakeInlineSpace(ref area, Mathf.Min(desired, available));
+            style.normal.textColor = Ink;
+            GUI.Label(label, text, style);
+            if (desired > label.width && label.Contains(Event.current.mousePosition)) hoverExplanation = item.Label;
+            DrawInlineStatus(ref area, source, Muted);
         }
 
         private bool IsRowTransferring(ModRow row, string operation) =>

@@ -81,13 +81,25 @@ namespace TldModManager
             }
             foreach (var choice in choices)
             {
-                string version = choice.Plan.Items[^1].Identity.Version;
-                rows.Add(new($"v{version} - {choice.Label}", "Verified", Green, Heading: true));
-                bool unconfirmed = choice.Label != "Catalog Version";
+                string version = choice.Version;
+                rows.Add(new($"v{version} - {choice.Label}", choice.Release.HasValue ? "Catalog release" : "Verified",
+                    choice.Experimental ? Pending : Green, Heading: true));
+                bool unconfirmed = choice.Experimental || choice.Label is "Latest GitHub Release" or "Alternative Version";
                 rows.Add(new("Game compatibility", choice.Compatibility, unconfirmed ? Pending : null));
-                rows.Add(new("", Button: $"Review v{version}", Action: () => SelectCatalogInstall(choice.Plan), Divider: true));
+                rows.Add(new("", Button: $"Review v{version}", Action: () =>
+                {
+                    if (choice.Release is ReleaseChecks.Entry release)
+                    {
+                        CloseCatalogChoices();
+                        PrepareCatalogInstall(release, versionSelected: true);
+                    }
+                    else SelectCatalogInstall(choice.Plan);
+                }, Divider: true));
             }
-            DrawDialog("Choose an installation version", rows, System.Array.Empty<DialogNotice>(),
+            var notices = choices.Count == 1 && choices[0].Experimental
+                ? new[] { new DialogNotice("No verified stable release is available for this installation.", Pending) }
+                : System.Array.Empty<DialogNotice>();
+            DrawDialog("Choose an installation version", rows, notices,
                 ref catalogChoiceScroll, null, false, CloseCatalogChoices, null);
         }
 
