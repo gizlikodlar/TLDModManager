@@ -21,6 +21,8 @@ namespace TldModManager
         public DateTimeOffset Time { get; set; }
         public bool Read { get; set; }
         public bool Resolved { get; set; }
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+        public bool Dismissed { get; set; }
         public bool ToastPending { get; set; }
         public HashSet<string> Targets { get; set; }
         public ManualDependencyNotice? Dependency { get; set; }
@@ -33,6 +35,8 @@ namespace TldModManager
         private const int FileLimit = 4 * 1024 * 1024;
         private readonly string path;
         internal readonly List<ManagerNotification> Items = new();
+        private List<ManagerNotification> visibleItems;
+        internal List<ManagerNotification> VisibleItems => visibleItems ??= Items.FindAll(item => !item.Dismissed);
         internal bool Toasts = true;
         internal bool Dirty { get; private set; }
 
@@ -63,6 +67,7 @@ namespace TldModManager
                             Dirty = true;
                         }
                         if (item.Resolved && item.Key.StartsWith("transaction:", StringComparison.Ordinal)) continue;
+                        if (item.Dismissed && !CanDismiss(item)) item.Dismissed = false;
                         Items.Add(item);
                     }
                 TrimHistory();
@@ -72,6 +77,12 @@ namespace TldModManager
 
         private static bool IsAttemptHistoryKey(string key) =>
             key == DeferredExitKey || key.StartsWith("install:", StringComparison.Ordinal);
+
+        private static bool IsOperationFailure(string key) =>
+            key.StartsWith("failure:", StringComparison.Ordinal) || key.StartsWith("file-update:", StringComparison.Ordinal);
+
+        internal static bool CanDismiss(ManagerNotification item) => item.Resolved || item.Action != "recovery" &&
+            (IsOperationFailure(item.Key) || item.Key.StartsWith("catalog:", StringComparison.Ordinal));
 
         internal bool Set(string key, string title, string detail, NotificationLevel level, string mod = null, string action = null,
             HashSet<string> targets = null, ManualDependencyNotice? dependency = null)
@@ -86,24 +97,28 @@ namespace TldModManager
                 return false;
             }
             if (detail.Length > 3800) detail = detail.Substring(0, 3799) + "...";
+            bool sameContent = existing != null && existing.Title == title && existing.Detail == detail &&
+                existing.Mod == mod && existing.Action == action && existing.Level == level && existing.Dependency == dependency &&
+                (targets == null || existing.Targets != null && targets.SetEquals(existing.Targets));
             bool fresh = existing == null || existing.Resolved ||
+                existing.Dismissed && (!sameContent || IsOperationFailure(key)) ||
                 targets != null && existing.Targets != null && !targets.IsSubsetOf(existing.Targets);
             if (existing == null)
             {
                 existing = new ManagerNotification { Key = key };
                 Items.Insert(0, existing);
             }
-            else if (!fresh && existing.Title == title && existing.Detail == detail && existing.Mod == mod &&
-                existing.Action == action && existing.Level == level && existing.Dependency == dependency &&
-                (targets == null || existing.Targets != null && targets.SetEquals(existing.Targets))) return false;
+            else if (!fresh && sameContent) return false;
             if (fresh)
             {
                 existing.Time = DateTimeOffset.UtcNow;
                 existing.Read = false;
                 existing.ToastPending = Toasts;
                 existing.Resolved = false;
+                existing.Dismissed = false;
                 Items.Remove(existing);
                 Items.Insert(0, existing);
+                visibleItems = null;
             }
             existing.Title = title;
             existing.Detail = detail;
@@ -130,9 +145,15 @@ namespace TldModManager
             foreach (var item in Items) MarkRead(item);
         }
 
-        internal void ClearResolved() => Dirty |= Items.RemoveAll(item => item.Resolved) != 0;
+        internal void ClearResolved()
+        {
+            if (Items.RemoveAll(item => item.Resolved) != 0) ItemsChanged();
+        }
 
-        internal void Remove(string key) => Dirty |= Items.RemoveAll(item => item.Key == key) != 0;
+        internal void Remove(string key)
+        {
+            if (Items.RemoveAll(item => item.Key == key) != 0) ItemsChanged();
+        }
 
         internal void SuppressToast(string key)
         {
@@ -144,7 +165,15 @@ namespace TldModManager
 
         internal void Dismiss(ManagerNotification item)
         {
-            if (item.Resolved) Dirty |= Items.Remove(item);
+            if (!CanDismiss(item) || !Items.Contains(item)) return;
+            if (item.Resolved) Items.Remove(item);
+            else
+            {
+                item.Dismissed = true;
+                item.Read = true;
+                item.ToastPending = false;
+            }
+            ItemsChanged();
         }
 
         internal void ClearAll()
@@ -160,7 +189,7 @@ namespace TldModManager
                 if (!Toasts) return 0;
                 int count = 0;
                 foreach (var item in Items)
-                    if (item.ToastPending) count++;
+                    if (!item.Dismissed && item.ToastPending) count++;
                 return count;
             }
         }
@@ -186,7 +215,13 @@ namespace TldModManager
         private void TrimHistory()
         {
             int resolved = 0;
-            Items.RemoveAll(item => item.Resolved && ++resolved > HistoryLimit);
+            if (Items.RemoveAll(item => item.Resolved && ++resolved > HistoryLimit) != 0) ItemsChanged();
+        }
+
+        private void ItemsChanged()
+        {
+            visibleItems = null;
+            Dirty = true;
         }
 
         internal void Save()

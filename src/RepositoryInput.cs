@@ -29,7 +29,8 @@ namespace TldModManager
             }
             else if (canFocus && focusOnTyping && e.type == EventType.KeyDown &&
                 repositoryField == 0 && GUIUtility.keyboardControl == 0 &&
-                !e.control && !e.command && !e.alt && !char.IsControl(e.character))
+                !e.control && !e.command && !e.alt &&
+                (e.keyCode == KeyCode.Backspace || !char.IsControl(e.character)))
             {
                 repositoryField = id;
                 repositoryCaret = repositoryAnchor = value.Length;

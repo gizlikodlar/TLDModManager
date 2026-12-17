@@ -68,6 +68,7 @@ internal static class RepositoryConnectionTests
         Directory.CreateDirectory(folder);
         try
         {
+            VerifyNotificationDismissal(folder);
             var local = MakeFixture(folder, args[0], "local", "SelectingBad", "Selecting Bad", "1.1.0-test.1", "TestAuthor");
             var stable = MakeFixture(folder, args[0], "stable", "SelectingBad", "Selecting Bad", "1.1.0", "TestAuthor");
             var wrong = MakeFixture(folder, args[0], "wrong", "OtherMod", "Other Mod", "1.1.0", "TestAuthor");
@@ -89,6 +90,7 @@ internal static class RepositoryConnectionTests
             Reject(() => DllPackage.VerifyIdentity(row, wrong, candidate.Version), "wrong repository DLL identity rejected");
             Reject(() => DllPackage.VerifyPublisher(local, author), "wrong DLL author rejected");
             Reject(() => DllPackage.VerifyIdentity(row, stable, row.Version), "tag and DLL version mismatch rejected");
+            VerifyInstallationConfirmation(stable);
             VerifyDependencyIdentity(stable, wrong, folder);
             VerifyCatalogPluginProjections(asset);
             VerifyPackagePlanEvidence();
@@ -311,6 +313,99 @@ internal static class RepositoryConnectionTests
         using var pending = new DllPackage.VerifiedVariantArchive(path, asset, shutdown.Token);
         shutdown.Cancel();
         Check(!File.Exists(path), "shutdown discards a held variant before the next game session");
+    }
+
+    private static void VerifyInstallationConfirmation(string stagedFile)
+    {
+        const System.Reflection.BindingFlags members = System.Reflection.BindingFlags.Instance |
+            System.Reflection.BindingFlags.NonPublic;
+        var type = typeof(ManagerMod);
+        var manager = System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(type);
+        var operations = new System.Collections.Concurrent.ConcurrentQueue<Action>();
+        using var shutdown = new CancellationTokenSource();
+        foreach (string name in new[] { "newInstalls", "compatibilityEntries", "staged", "removalPlans",
+            "queuedPackageRepairs", "activationIntent" })
+        {
+            var field = type.GetField(name, members);
+            field.SetValue(manager, Activator.CreateInstance(field.FieldType));
+        }
+        Set("operationEvents", operations);
+        Set("shutdown", shutdown);
+        Set("inventoryRefresh", System.Threading.Tasks.Task.FromResult(new List<ModRow>()));
+        var page = type.GetField("addPage", members).FieldType;
+        Set("addPage", Enum.Parse(page, "Review"));
+        Set("reviewReturn", Enum.Parse(page, "Catalog"));
+        Set("catalogSearch", "test search");
+        Set("browseCategory", "Gameplay");
+        Set("selectedSource", "community");
+        var draftType = type.GetNestedType("InstallDraft", members);
+        var identity = new DllPackage.PackageIdentity("Reviewed package", "Publisher", "1.0.0",
+            "ReviewedPackage", Array.Empty<string>());
+        var draft = Activator.CreateInstance(draftType, new object[] { "ReviewedPackage.dll", stagedFile,
+            DllPackage.Digest(stagedFile), identity, "Local file", null, null, false, null, null, false, null });
+        Set("draftInstall", draft);
+        var confirm = type.GetMethod("QueueInstall", members);
+        var queue = (System.Collections.IList)Read("newInstalls");
+        confirm.Invoke(manager, null);
+        Check((bool)Read("addBusy") && Read("addPage").ToString() == "Review" && queue.Count == 0,
+            "confirmation keeps the review open and leaves the queue unchanged while checking staging");
+        object request = Read("addRequest");
+        confirm.Invoke(manager, null);
+        Check(Equals(request, Read("addRequest")), "a second confirmation cannot start a concurrent installation");
+        Action finish = null;
+        if (!SpinWait.SpinUntil(() => operations.TryDequeue(out finish), TimeSpan.FromSeconds(10)))
+            throw new IOException("The staged package check did not complete.");
+        finish();
+        Check(!(bool)Read("addBusy") && queue.Count == 1 && Read("addPage").ToString() == "Catalog",
+            "one successful confirmation queues the reviewed package and returns to Browse");
+        Check((string)Read("catalogSearch") == "test search" && (string)Read("browseCategory") == "Gameplay" &&
+            (string)Read("selectedSource") == "community", "queuing retains Browse search, category and source");
+
+        void Set(string name, object value) => type.GetField(name, members).SetValue(manager, value);
+        object Read(string name) => type.GetField(name, members).GetValue(manager);
+    }
+
+    private static void VerifyNotificationDismissal(string folder)
+    {
+        string path = Path.Combine(folder, "dismissal-notifications.json");
+        try
+        {
+            var store = new NotificationStore(path);
+            store.Set("recovery", "Recovery required", "Review the retained transaction.", NotificationLevel.Error,
+                action: "recovery");
+            store.Set("pending", "Restart required", "A mod installation is queued.", NotificationLevel.Information, action: "pending");
+            store.Set("catalog:unified", "Catalog unavailable", "HTTP 503", NotificationLevel.Warning);
+            var catalog = store.VisibleItems.Find(item => item.Key == "catalog:unified");
+            Check(NotificationStore.CanDismiss(catalog), "catalog failures offer Dismiss");
+            store.Dismiss(catalog);
+            Check(!catalog.Resolved && store.Items.Contains(catalog) && !store.VisibleItems.Contains(catalog) && !catalog.ToastPending,
+                "Dismiss hides the notice and toast without resolving the underlying error");
+            store.Set("catalog:unified", "Catalog unavailable", "HTTP 503", NotificationLevel.Warning);
+            Check(!store.VisibleItems.Contains(catalog), "unchanged catalog failures stay dismissed");
+            foreach (var item in store.VisibleItems.ToArray()) store.Dismiss(item);
+            Check(store.VisibleItems.Count == 2 && store.VisibleItems.TrueForAll(item => !item.Resolved),
+                "active recovery and restart notices remain visible and active");
+            store.Save();
+            store = new NotificationStore(path);
+            catalog = store.Items.Find(item => item.Key == "catalog:unified");
+            Check(catalog.Dismissed && !catalog.Resolved && !store.VisibleItems.Contains(catalog), "dismissal survives a restart");
+            store.Set("catalog:unified", null, null, default);
+            Check(catalog.Resolved, "a successful catalog check resolves the hidden failure");
+            store.Set("catalog:unified", "Catalog unavailable", "HTTP 503", NotificationLevel.Warning);
+            Check(store.VisibleItems.Contains(catalog) && !catalog.Resolved && catalog.ToastPending, "a later failure alerts again");
+
+            store.Set("failure:Fixture.dll", "Mod operation failed", "The staged file changed.", NotificationLevel.Error,
+                action: "details");
+            var failed = store.VisibleItems.Find(item => item.Key == "failure:Fixture.dll");
+            store.Dismiss(failed);
+            store.Set("failure:Fixture.dll", "Mod operation failed", "The staged file changed.", NotificationLevel.Error,
+                action: "details");
+            Check(store.VisibleItems.Contains(failed) && !failed.Resolved, "an explicit failed retry can show the same error again");
+            store.Set("failure:Fixture.dll", null, null, default);
+            store.Dismiss(failed);
+            Check(!store.Items.Contains(failed), "dismissing resolved history removes its record");
+        }
+        finally { File.Delete(path); }
     }
 
     private static void VerifyPublishedSourceIdentity()

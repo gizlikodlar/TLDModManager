@@ -678,7 +678,10 @@ namespace TldModManager
             else if (catalogInstallChoices != null) CloseCatalogChoices();
             else if (browseMenu >= 0) browseMenu = -1;
             else if (addPage == AddPage.Uninstall) BackFromUninstall();
-            else if (addPage == AddPage.Review) ShowAdd(reviewReturn);
+            else if (addPage == AddPage.Review)
+            {
+                if (!addBusy) ShowAdd(reviewReturn);
+            }
             else if (addPage is AddPage.Catalog or AddPage.GitHub or AddPage.Removed) ShowAdd(AddPage.Menu);
             else if (addPage != AddPage.Closed) ShowAdd(AddPage.Closed);
             else if (history != null) history = null;

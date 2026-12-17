@@ -321,7 +321,7 @@ namespace TldModManager
             ref Vector2 scrollPosition, string confirm, bool destructive, System.Action cancel, System.Action apply,
             string cancelLabel = null, IList<(string Label, System.Action Action)> extraActions = null,
             float[] offsets = null, ScrollSurface scrollSurface = ScrollSurface.Dialog, bool confirmEnabled = true,
-            bool inlinePrimaryActions = false)
+            bool inlinePrimaryActions = false, bool confirmBusy = false)
         {
             float contentWidth = DialogBounds(0).width - 70;
             float contentHeight = offsets == null ? DialogRowsHeight(rows, contentWidth) : offsets[^1];
@@ -423,7 +423,15 @@ namespace TldModManager
             {
                 Color tone = destructive ? RemoveColor : Green;
                 float fittedWidth = confirmWidth * fit;
-                if (Control(new Rect(x + width - fittedWidth, mainButtonY, fittedWidth, buttonHeight), confirm, tone,
+                var actionArea = new Rect(x + width - fittedWidth, mainButtonY, fittedWidth, buttonHeight);
+                if (confirmBusy)
+                {
+                    DrawButtonFrame(actionArea, Palette.Row, Border);
+                    DrawSpinner(new Rect(actionArea.x + 12, actionArea.center.y - 9, 18, 18));
+                    Text(new Rect(actionArea.x + 37, actionArea.y, actionArea.width - 49, actionArea.height),
+                        confirm, 17, Muted, alignment: TextAnchor.MiddleCenter);
+                }
+                else if (Control(actionArea, confirm, tone,
                     enabled: confirmEnabled, primary: !destructive, destructive: destructive, dialogButton: true))
                     apply?.Invoke();
             }

@@ -43,6 +43,10 @@ namespace TldModManager
         private Vector2 catalogScroll;
         private readonly Dictionary<string, (string Search, Vector2 Scroll)> browseSourceViews = new();
         private AddPage reviewReturn;
+        private readonly record struct InstallReviewContent(string Title, List<DialogRow> Details,
+            DialogNotice[] Notices, string Confirmation);
+        private InstallReviewContent? installReview;
+        private Action closeInstallReview, confirmInstallReview;
         private OperationMessage addMessage;
         private string addRepository = "", catalogSearch = "";
         private bool addBusy;
@@ -158,6 +162,7 @@ namespace TldModManager
             else DiscardInstall(draftInstall);
             draftPlan = null;
             draftInstall = default;
+            installReview = null;
             addPage = page;
             ++addRequest;
             catalogPreparation?.Cancel();
@@ -224,6 +229,14 @@ namespace TldModManager
             }
             if (!string.IsNullOrEmpty(addMessage.Text) && addPage != AddPage.Removed)
                 DrawMessage(new Rect(x, rect.yMax - 54, w, 42), addMessage);
+            else if (addPage == AddPage.Catalog && addBusy && catalogDownload != null)
+            {
+                float statusY = rect.yMax - 53;
+                DrawSpinner(new Rect(x, statusY + 8, 18, 18));
+                Text(new Rect(x + 26, statusY, w - 26, 34),
+                    catalogPreparation?.IsCancellationRequested == true ? "Canceling package preparation..." : catalogDownload.Status,
+                    17, Muted);
+            }
         }
 
         private const float AddMenuReferenceWidth = 1152;
@@ -584,6 +597,17 @@ namespace TldModManager
 
         private void DrawInstallReview()
         {
+            var review = installReview ??= BuildInstallReview();
+            var close = closeInstallReview ??= () => ShowAdd(reviewReturn);
+            bool failed = addLoading.Phase == LoadingPhase.Failed;
+            DrawDialog(review.Title, review.Details, review.Notices, ref addScroll,
+                addBusy ? "Checking staged files..." : failed ? "Close" : review.Confirmation, false,
+                addBusy || failed ? null : close, failed ? close : confirmInstallReview ??= QueueInstall,
+                confirmBusy: addBusy);
+        }
+
+        private InstallReviewContent BuildInstallReview()
+        {
             var item = draftInstall;
             bool restoring = item.Origin == "Local backup";
             var packages = draftPlan?.Items ?? new List<InstallDraft> { item };
@@ -642,7 +666,6 @@ namespace TldModManager
                     details.Add(new DialogRow(dependency, "Already queued", Green, Divider: true));
             }
             foreach (var candidate in packages) AddSplitReleaseFiles(candidate.Package, details);
-            if (!string.IsNullOrWhiteSpace(addMessage.Text)) details.Add(new DialogRow(addMessage.Text, Tint: MessageColor(addMessage.Kind)));
             var warnings = new List<DialogNotice>();
             if (review || localFile)
                 foreach (var candidate in packages)
@@ -675,11 +698,9 @@ namespace TldModManager
                 }
             if (packages.Exists(candidate => candidate.CatalogGameStatus is not ("Working" or "Still Working")))
                 warnings.Add(new DialogNotice("Game compatibility is unconfirmed for one or more packages.", Pending));
-            warnings.Add(new DialogNotice("Restart required to apply changes.", Pending));
-            DrawDialog(review || localFile ? "Package Verification" : restoring ? "Review Restoration" : "Review Installation", details,
-                warnings.ToArray(),
-                ref addScroll, review ? "Install Anyway" : restoring ? "Confirm Restore" : "Confirm Installation", false,
-                () => ShowAdd(reviewReturn), QueueInstall);
+            warnings.Add(new DialogNotice("Files change when you restart or quit the game.", Pending));
+            return new(review || localFile ? "Package Verification" : restoring ? "Review Restoration" : "Review Installation",
+                details, warnings.ToArray(), review ? "Install Anyway" : restoring ? "Confirm Restore" : "Confirm Installation");
         }
 
         private bool AddRuntimeReviewRows(DllPackage.PackageIdentity identity, List<DialogRow> details)

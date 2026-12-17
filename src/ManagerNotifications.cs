@@ -276,7 +276,9 @@ namespace TldModManager
         {
             if (enabled && HeaderIcon(area, bellIcon, "Notifications")) OpenGlobalPage(GlobalPage.Notifications);
             else if (!enabled) DrawHeaderMark(area, bellIcon);
-            int unread = Notifications.Items.FindAll(item => !item.Read).Count;
+            int unread = 0;
+            foreach (var notification in Notifications.VisibleItems)
+                if (!notification.Read) unread++;
             if (unread == 0) return;
             var badge = new Rect(area.xMax - 19, area.y - 5, 28, 21);
             Rounded(badge, Palette.AccentFill, Border, 6);
@@ -297,7 +299,7 @@ namespace TldModManager
             float x = popup.x + 26, width = popup.width - 52;
             Text(new Rect(x, popup.y + 10, width - 60, 42), "Notifications", 24, Ink, true);
             Rule(x, popup.y + 58, width);
-            var entries = Notifications.Items;
+            var entries = Notifications.VisibleItems;
             if (entries.Count == 0)
                 Text(new Rect(x, popup.y + 70, width, 40), "No notifications.", 19, Muted);
             var view = new Rect(x, popup.y + 68, width, popup.height - 142);
@@ -329,9 +331,11 @@ namespace TldModManager
                         "package-verification" => "View Verification",
                         "dependency-releases" => "Dependency Releases", _ => null
                     };
-                    if (!item.Resolved && action != null && Control(new Rect(contentWidth - 164, y + 98, 164, 28),
+                    bool canDismiss = NotificationStore.CanDismiss(item);
+                    float actionRight = canDismiss ? contentWidth - 118 : contentWidth;
+                    if (!item.Resolved && action != null && Control(new Rect(actionRight - 164, y + 98, 164, 28),
                         action, Green, size: 15)) OpenNotification(item);
-                    if (item.Resolved && Control(new Rect(contentWidth - 110, y + 98, 110, 28), "Dismiss", Muted, size: 15))
+                    if (canDismiss && Control(new Rect(contentWidth - 110, y + 98, 110, 28), "Dismiss", Muted, size: 15))
                     {
                         Notifications.Dismiss(item);
                         break;

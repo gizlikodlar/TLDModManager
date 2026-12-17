@@ -540,6 +540,7 @@ namespace TldModManager
                     candidate: entry.Equals(root) ? rootAsset : null, progress: entry.Equals(root) ? progress : null,
                     replacement: replacement);
                 staged.Add(draft);
+                if (entry.Equals(root)) progress?.BeginDependencies();
                 if (required is { } request && draft.CatalogPreviewTag != null)
                     throw new ManualDependencyInstall(entry, request.Name, request.AssemblyVersion?.ToString(),
                         "This dependency is an experimental release. Review its installation separately.");
@@ -871,65 +872,94 @@ namespace TldModManager
 
         private void QueueInstall()
         {
+            if (addPage != AddPage.Review || addBusy || addLoading.Phase == LoadingPhase.Failed || draftInstall.Path == null) return;
             var plan = draftPlan;
-            try
+            IReadOnlyList<InstallDraft> items = plan == null ? new[] { draftInstall } : plan.Items;
+            try { VerifyInstallQueue(plan, items); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
             {
-                if (plan == null) EnsureCatalogAllowsInstall(draftInstall);
-                else
-                {
-                    EnsureCatalogAllowsPlan(plan);
-                    foreach (var item in plan.Items) VerifyNoPendingReplacementConflict(item);
-                }
-            }
-            catch (IOException error)
-            {
-                addMessage = OperationError(error);
+                FailInstallConfirmation(error);
                 return;
             }
-            if (plan != null)
+            AddWork(token =>
             {
+                foreach (var item in items) VerifyInstallStaging(item, token);
+                token.ThrowIfCancellationRequested();
+                RememberReviewedVersions(items);
+                return Task.FromResult(items);
+            }, prepared =>
+            {
+                try { VerifyInstallQueue(plan, prepared); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                {
+                    FailInstallConfirmation(error);
+                    return;
+                }
+                foreach (var item in prepared)
+                {
+                    newInstalls.Add(item);
+                    if (plan != null) queuedPlans[item] = plan;
+                }
+                draftPlan = null;
+                draftInstall = default;
+                RefreshInventory();
+                ShowAdd(reviewReturn == AddPage.Catalog ? AddPage.Catalog : AddPage.Closed);
+                ReportLauncherCompletion("Package queued. Files change when you restart or quit.");
+            }, onFailure: FailInstallConfirmation);
+        }
+
+        private void VerifyInstallQueue(InstallPlan plan, IReadOnlyList<InstallDraft> items)
+        {
+            if (plan == null) EnsureCatalogAllowsInstall(items[0]);
+            else
+            {
+                EnsureCatalogAllowsPlan(plan);
+                foreach (var item in items) VerifyNoPendingReplacementConflict(item);
                 foreach (var dependency in plan.Enable)
                     if (QueuedDependencyEnable(dependency) || QueuedRemovalDisable(dependency) ||
                         IsRemovalQueued(dependency) || staged.ContainsKey(dependency) || IsPendingPreview(dependency))
-                    {
-                        addMessage = new("Cancel the conflicting pending change for " + dependency.Name + " first.", MessageKind.Warning);
-                        return;
-                    }
-                foreach (var item in plan.Items)
-                    if (newInstalls.Exists(other => SameName(other.File, item.File) || SameName(other.Identity.Assembly, item.Identity.Assembly)))
-                    {
-                        addMessage = new("A dependency already belongs to another pending installation. Cancel that plan first.", MessageKind.Warning);
-                        return;
-                    }
-                try
-                {
-                    RememberReviewedVersions(plan.Items);
-                }
-                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-                {
-                    addMessage = OperationError(error);
-                    return;
-                }
-                foreach (var item in plan.Items)
-                {
-                    newInstalls.Add(item);
-                    queuedPlans[item] = plan;
-                }
+                        throw new IOException("Cancel the conflicting pending change for " + dependency.Name + " first.");
             }
-            else
+            foreach (var item in items)
+                if (newInstalls.Exists(other => SameName(other.File, item.File) || SameName(other.Identity.Assembly, item.Identity.Assembly)))
+                    throw new IOException("An installation for " + item.Identity.Name + " is already queued.");
+        }
+
+        private static void VerifyInstallStaging(InstallDraft item, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            try
             {
-                try { RememberReviewedVersions(new[] { draftInstall }); }
-                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-                {
-                    addMessage = OperationError(error);
-                    return;
-                }
-                newInstalls.Add(draftInstall);
+                bool unchanged = item.StagingStamp.HasValue ? IsPreparedStagingFile(item.Path, item.StagingStamp) :
+                    DllPackage.Digest(item.Path) == item.Hash;
+                if (!unchanged) throw new IOException(item.Identity.Name + " changed after review. Prepare the package again.");
+                if (item.Package != null)
+                    foreach (var member in item.Package.Files)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        if (SameName(item.Path, member.Staged)) continue;
+                        // The restart helper revalidates every hash before applying the plan.
+                        using var stagedMember = File.OpenRead(member.Staged);
+                    }
             }
-            draftPlan = null;
-            draftInstall = default;
-            RefreshInventory();
-            ShowAdd(reviewReturn == AddPage.Catalog ? AddPage.Catalog : AddPage.Closed);
+            catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
+            {
+                throw new IOException("A staged file for " + item.Identity.Name + " is missing. Prepare the package again.", error);
+            }
+            catch (IOException error) when ((error.HResult & 0xffff) is 32 or 33)
+            {
+                throw new IOException("A staged file for " + item.Identity.Name + " is locked by another process. Prepare the package again.", error);
+            }
+        }
+
+        private void FailInstallConfirmation(Exception error)
+        {
+            addLoading = LoadingState.Failed;
+            var message = OperationError(error);
+            addMessage = default;
+            var review = installReview ??= BuildInstallReview();
+            review.Details.Insert(0, new DialogRow(message.Text, Tint: MessageColor(message.Kind)));
+            addScroll = default;
         }
 
         internal static bool MatchesCatalogAuthor(string expected, string verified)
@@ -1197,9 +1227,14 @@ namespace TldModManager
         {
             if (progress?.Variant != null && asset.Digest != progress.VariantDigest)
                 throw new IOException("The release changed after variant selection. Start the installation again.");
-            string archive = progress?.VariantArchive != null
-                ? await progress.VariantArchive.Take(asset, token)
-                : await StageInstallAsset(asset, token, progress);
+            string archive;
+            if (progress?.VariantArchive != null)
+            {
+                progress.BeginVerification();
+                archive = await progress.VariantArchive.Take(asset, token);
+                progress.BeginStaging();
+            }
+            else archive = await StageInstallAsset(asset, token, progress);
             string retained = null;
             try
             {
@@ -1492,11 +1527,9 @@ namespace TldModManager
         {
             if (progress == null)
                 return await DllPackage.Stage(null, asset, (_, _) => { }, () => { }, token, reviewMissingChecksum: true);
-            try
-            {
-                return await DllPackage.Stage(null, asset, progress.Report, progress.EndDownload, token, reviewMissingChecksum: true);
-            }
-            finally { progress.EndDownload(); }
+            string path = await DllPackage.Stage(null, asset, progress.Report, progress.BeginVerification, token, reviewMissingChecksum: true);
+            progress.BeginStaging();
+            return path;
         }
 
         private async Task<InstallDraft> StageInstall(string file, DllPackage.Asset asset, string origin, List<ModRow> inventory, CancellationToken token, bool planning = false,
@@ -1511,13 +1544,10 @@ namespace TldModManager
             string path;
             if (asset.Companion.HasValue)
             {
-                try
-                {
-                    package = await DllPackage.StageSplitRelease(file, asset,
-                        (received, total) => progress?.Report(received, total), () => progress?.EndDownload(), token,
-                        replacement == null ? null : DllPackage.ReadInstalledFlat(replacement));
-                }
-                finally { progress?.EndDownload(); }
+                package = await DllPackage.StageSplitRelease(file, asset,
+                    (received, total) => progress?.Report(received, total), () => progress?.BeginVerification(), token,
+                    replacement == null ? null : DllPackage.ReadInstalledFlat(replacement));
+                progress?.BeginStaging();
                 path = package.Files.Find(member => member.Relative == file).Staged;
             }
             else path = await StageInstallAsset(asset, token, progress);
@@ -1621,6 +1651,7 @@ namespace TldModManager
                 return;
             }
             reviewReturn = addPage;
+            if (reviewReturn == AddPage.Catalog) wheelMotion[(int)ScrollSurface.Browse] = default;
             ShowAdd(AddPage.Review);
             draftInstall = item;
         }

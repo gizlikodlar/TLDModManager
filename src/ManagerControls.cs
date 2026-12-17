@@ -46,9 +46,12 @@ namespace TldModManager
         private CatalogDownloadProgress catalogDownload;
         private CancellationTokenSource catalogPreparation;
 
+        private enum CatalogPreparationPhase { Preparing, Downloading, Verifying, Staging, Dependencies }
+
         private sealed class CatalogDownloadProgress
         {
             private int percent = DownloadInactive;
+            private int phase;
             internal readonly ReleaseChecks.Entry Entry;
 
             internal readonly string Variant, VariantDigest;
@@ -69,9 +72,30 @@ namespace TldModManager
                 Entry.Version == entry.Version && Entry.Tag == entry.Tag;
 
             internal int Percent => System.Threading.Volatile.Read(ref percent);
-            internal void Report(long received, long total) =>
+            internal string Status => (CatalogPreparationPhase)Volatile.Read(ref phase) switch
+            {
+                CatalogPreparationPhase.Downloading => "Downloading package...",
+                CatalogPreparationPhase.Verifying => "Verifying package...",
+                CatalogPreparationPhase.Staging => "Staging package files...",
+                CatalogPreparationPhase.Dependencies => "Preparing required dependencies...",
+                _ => "Preparing package review..."
+            };
+
+            internal void Report(long received, long total)
+            {
                 System.Threading.Volatile.Write(ref percent, DownloadPercent(received, total));
-            internal void EndDownload() => System.Threading.Volatile.Write(ref percent, DownloadInactive);
+                Volatile.Write(ref phase, (int)CatalogPreparationPhase.Downloading);
+            }
+
+            internal void BeginVerification() => SetPhase(CatalogPreparationPhase.Verifying);
+            internal void BeginStaging() => SetPhase(CatalogPreparationPhase.Staging);
+            internal void BeginDependencies() => SetPhase(CatalogPreparationPhase.Dependencies);
+
+            private void SetPhase(CatalogPreparationPhase next)
+            {
+                Volatile.Write(ref percent, DownloadInactive);
+                Volatile.Write(ref phase, (int)next);
+            }
         }
 
         private static int DownloadPercent(long received, long? total) => total > 0
