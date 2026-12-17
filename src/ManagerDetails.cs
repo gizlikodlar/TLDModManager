@@ -196,6 +196,7 @@ namespace TldModManager
             bool sourceFailed = sourceErrors.TryGetValue(row, out string sourceError);
             bool verifiedRepository = !sourceFailed && (releases.ContainsKey(row) || source.Method == "Verified ModComponent source");
             Section("Repository", sourceError == ReleaseChecks.SourceDisconnected ? "Disconnected" :
+                settings.CatalogOnly && source.CatalogIdentity.HasValue && sourceFailed ? "Connected for version checks" :
                 source.CatalogIdentity.HasValue && sourceFailed ? "Identity matched" :
                 repository == null ? (source.CatalogDiscovery.HasValue ? "Catalog matched" : "Not connected") :
                 sourceFailed ? "Verification required" : verifiedRepository ? "Verified" : "Saved / verification unavailable",

@@ -353,6 +353,22 @@ internal static class RepositoryConnectionTests
             ReleaseChecks.Disconnect(row, ReleaseChecks.Options(row));
             Check(Resolve(newer).Error == ReleaseChecks.SourceDisconnected && !Resolve(newer).CatalogIdentity.HasValue,
                 "an explicit disconnect takes precedence over owned source evidence");
+            var remembered = ReleaseChecks.RememberedOptions(row);
+            Check(remembered.Repository == repository && remembered.Asset == file && remembered.TagPrefix == "v",
+                "the repository editor can reuse the prior asset and discovery prefix after disconnect");
+            Check(ReleaseChecks.MatchCatalogOnlyConnection(row, remembered, null, new() { release }, out _).UnifiedId == release.UnifiedId &&
+                ReleaseChecks.IsDisconnected(row), "asset discovery can show an owned catalog match without reconnecting it");
+            Check(ReleaseChecks.MatchCatalogOnlyConnection(row, remembered, tag, new() { release }, out _).UnifiedId == release.UnifiedId &&
+                ReleaseChecks.MatchCatalogOnlyConnection(row, remembered, "v9.9.9", new() { release }, out _).UnifiedId == null &&
+                ReleaseChecks.MatchCatalogOnlyConnection(row, remembered, "latest", new() { release }, out _).UnifiedId == null,
+                "a release URL only identifies the exact catalog tag, never a different tag or a moving alias");
+            Check(ReleaseChecks.MatchCatalogOnlyConnection(row, remembered with { Asset = "Another.dll" }, null,
+                    new() { release }, out _).UnifiedId == null &&
+                ReleaseChecks.MatchCatalogOnlyConnection(row, remembered with { Repository = "fork/detection" }, null,
+                    new() { release with { Repository = "fork/detection" } }, out _).UnifiedId == null &&
+                ReleaseChecks.MatchCatalogOnlyConnection(row, remembered, null,
+                    new() { release, release with { UnifiedId = "different-track", Name = "Sibling Mod" } }, out _).UnifiedId == null,
+                "asset discovery cannot reconnect through a different asset, a fork, or ambiguous catalog ownership");
             var connected = ReleaseChecks.Connect(row, "https://github.com/" + repository, file, "v", false,
                 new() { release }, null, CancellationToken.None).GetAwaiter().GetResult();
             Check(connected.CatalogIdentity.HasValue && connected.Assets.Count == 0 && !ReleaseChecks.IsDisconnected(row) &&
@@ -363,6 +379,8 @@ internal static class RepositoryConnectionTests
                 GitHubDigest = newer.InspectedAssetHash,
                 UnifiedReleaseAsset = newer.UnifiedReleaseAsset with { Digest = newer.InspectedAssetHash, MissingPublishedChecksum = false }
             };
+            Check(ReleaseChecks.MatchCatalogOnlyConnection(row, remembered, null, new() { verifiedNewer }, out _).UnifiedId == null,
+                "a release with a published checksum keeps the existing package verification path");
             Check(Resolve(verifiedNewer).Error == ReleaseChecks.DiscoverySourceUnverified &&
                 Resolve(verifiedNewer).Assets.Count == 0,
                 "a newly published checksum cannot silently promote an identity-only connection into an automatic update");

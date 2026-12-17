@@ -4,9 +4,19 @@
 
 Manager dalı `work/v1.4.4`. Bear Claw düzeltmesi Manager `0a16eb1` ve katalog üreticisi `c74e127` commit’lerinde. Üretici canlı katalog ana dalında çalışıyor. Bu belgedeki ilk regresyon turu SHA-256 değeri `80B41BBD1DF03B2D575A40861CD0C17F3472E29E4CCDA08D2B46031854C7A421` olan birleşik adayla tamamlandı. Güncel yayın dosyaları ve sonraki kaynak doğrulama testleri bu bölümde yer alıyor. [Katalog Actions çalışması](https://github.com/gizlikodlar/TLDModCatalog/actions/runs/50140913886)
 
-### Final aday · Sürüm tespiti ve kaynak güveni
+### Repository yeniden bağlanma düzeltmesi
 
-Son DLL’nin SHA-256 değeri `B0312F62962F5234FD7A2AE1ECE5C66B70E0376A8253A7560C4C2BF9E2E77D70`. İzole profil testindeki DLL, Steam’deki DLL ve dağıtım ZIP’indeki DLL birebir eşleşti. Önceki v1.4.4 DLL’si ayrıca yedeklendi. ZIP içerikleri ve checksum listesi doğrulandı. Offline Recovery ZIP’i önceki izole geri yükleme testindeki ZIP ile birebir aynı. Gömülü SharpCompress ve optional dependency bildirimi bulundu. Bilinen token, özel anahtar başlığı ve kişisel derleme yolu imzaları bulunmadı. [DLL, ZIP’ler ve SHA-256 listesi](../a144/catalog-version-display/artifacts/) · [Paket kontrolü](../a144/catalog-version-display/artifact-verification.txt)
+Steam’deki bağlantı düzeltmesi adayının SHA-256 değeri `AC5DFA970B53BEEC345A81D3BFEFDDF9EC4DE914E5E307FEAC57EE397D604A81`. Önceki DLL yedeklendi. Final aday açılışta üretim kataloğunu 1 JSON isteğiyle okudu. Boş cache kullanan izole denetim 1 JSON, 0 GitHub REST isteğiyle 675 kayıt okudu. [Test DLL’si](../a144/connect-repository/TldModManager.dll) · [Katalog ölçümü](../a144/connect-repository/cold-production.txt)
+
+**Canlı geçti.** ComplexLogger 1.0.8 için **Find Assets** yerel sahiplik ve canlı katalogdan doğru asset’i belirledi. Hazır URL ve asset ile doğrudan **Verify & Save** bağlantıyı kaydetti. **Manage Mod** bölümünde **Connected for version checks** ve **Catalog release SHA-256 · Unavailable**, listede **Up to date** görüldü. Bağlantı açık bırakıldı. Karşılaştırılan 148 dosyada yalnızca sekiz ModComponent geçici dosyası eklendi. [Find Assets](../a144/connect-repository/find-assets-catalog-match.png) · [Manage Mod](../a144/connect-repository/final-connected-evidence.png) · [Kurulu liste](../a144/connect-repository/final-list-up-to-date.png)
+
+Testten sonra oyun günlüğü ComplexLogger dahil yedi paket için ayrı bir kaldırma oturumu kaydetti. Oyun kapandı ve ComplexLogger DLL’si Mods dizininden kaldırıldı. Kaydedilen repository bağlantısı duruyor.
+
+**İzole geçti.** 179 kaynak ve regresyon kontrolü. Gerçek 1.0.8 fişi ve kurulu DLL ile aynı sürüm yeniden bağlanarak çözüldü. Kontrollü 1.0.9 kaydı yeni güncelleme hedefi olarak algılandı ve Update All filtresi bu kaydı dışarıda bıraktı. Kontrollü kayıt yalnızca izole denetimde kullanıldı. 1.0.9 satırının Unity’de çizimi veya gerçek GitHub kurulumu bu testin kapsamı dışında kaldı. [Test sonuçları](../a144/connect-repository/qa.txt) · [Sürüm çözümleme](../a144/connect-repository/future-update-policy.jsonl)
+
+### Önceki aday · Sürüm tespiti ve kaynak güveni
+
+Bu turun DLL SHA-256 değeri `B0312F62962F5234FD7A2AE1ECE5C66B70E0376A8253A7560C4C2BF9E2E77D70`. O turdaki izole test DLL’si, Steam DLL’si ve dağıtım ZIP’indeki DLL birebir eşleşti. ZIP içerikleri ve checksum listesi doğrulandı. Offline Recovery ZIP’i önceki izole geri yükleme testindeki ZIP ile birebir aynı. Gömülü SharpCompress ve optional dependency bildirimi bulundu. Bilinen token, özel anahtar başlığı ve kişisel derleme yolu imzaları bulunmadı. [DLL, ZIP’ler ve SHA-256 listesi](../a144/catalog-version-display/artifacts/) · [Paket kontrolü](../a144/catalog-version-display/artifact-verification.txt)
 
 | Kapsam | Sonuç |
 | --- | --- |

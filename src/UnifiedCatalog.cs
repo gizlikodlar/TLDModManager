@@ -707,6 +707,16 @@ namespace TldModManager
             };
         }
 
+        internal static Entry MatchCatalogOnlyConnection(ModRow row, SourceOptions options, string tag, List<Entry> entries,
+            out Entry selected)
+        {
+            selected = MatchUnified(row, options with { Prereleases = false }, entries);
+            if (IsManagerRow(row) || selected.UnifiedId == null || selected.UnifiedReleaseAsset.Digest != null ||
+                selected.UnverifiedRelease != null || tag != null && selected.Tag != tag)
+                return default;
+            return MatchRecordedCatalogSource(row, options, entries, selected);
+        }
+
         private static Entry MatchRecordedCatalogSource(ModRow row, SourceOptions options, List<Entry> entries, Entry candidate)
         {
             if (options.Repository == null || candidate.UnifiedId == null || !candidate.UnifiedReleaseAsset.ReleaseIds.Complete ||

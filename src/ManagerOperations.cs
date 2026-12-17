@@ -470,7 +470,7 @@ namespace TldModManager
                 prefixInput = settings.TagPrefix;
                 connectionPrereleases = settings.Prereleases;
                 editing = changeAsset || !editing; repositoryField = 0; assetChoices = null; suggestAt = 0;
-                assetSelected = linked && !changeAsset;
+                assetSelected = !changeAsset && settings.Repository != null && !string.IsNullOrWhiteSpace(settings.Asset);
                 connectionMessage = default;
                 if (changeAsset) SelectAsset(forceSelection: true, allPrefixes: true);
             }
@@ -555,7 +555,7 @@ namespace TldModManager
                     assetChoices = null;
                     connectionMessage = choice.Value == null
                         ? new("This asset has multiple tag prefixes. Enter the intended prefix before verifying.", MessageKind.Warning)
-                        : new("Asset selected. Select Verify & Save to check the DLL and save the connection.", MessageKind.Success);
+                        : new("Asset selected. Select Verify & Save to check the repository and release asset.", MessageKind.Success);
                 }
             }
             EndSmoothScrollView();
@@ -582,19 +582,26 @@ namespace TldModManager
             {
                 try
                 {
-                    var suggestion = tag == null ? default : await DllPackage.SuggestRelease(row, repo, tag, token);
-                    var choices = tag == null ? await DllPackage.ConnectionAssets(row, repo, allPrefixes ? "" : prefix, includeInstalledPreview, token) :
-                        new Dictionary<string, string>(StringComparer.Ordinal);
-                    if (tag != null)
+                    var catalog = await ReadUnifiedCatalog(token).ConfigureAwait(false);
+                    string requestedAsset = string.IsNullOrWhiteSpace(currentAsset) ? ReleaseChecks.InstallReceipt(row).Asset : currentAsset.Trim();
+                    var catalogMatch = catalog.Statistics.Stale || requestedAsset == null ? default :
+                        ReleaseChecks.MatchCatalogOnlyConnection(row, new(repo, requestedAsset, prefix, false), tag, catalog.Entries, out _);
+                    bool catalogOnly = catalogMatch.UnifiedId != null;
+                    var suggestion = tag == null || catalogOnly ? default : await DllPackage.SuggestRelease(row, repo, tag, token);
+                    var choices = tag == null && (!catalogOnly || allPrefixes)
+                        ? await DllPackage.ConnectionAssets(row, repo, allPrefixes ? "" : prefix, includeInstalledPreview, token)
+                        : new Dictionary<string, string>(StringComparer.Ordinal);
+                    if (catalogOnly) choices[catalogMatch.File] = prefix;
+                    else if (tag != null)
                         foreach (string file in suggestion.Assets) choices[file] = suggestion.Prefix;
-                    string match = suggestion.Asset ?? ExactConnectionAsset(choices, row.File);
+                    string match = catalogOnly ? catalogMatch.File : suggestion.Asset ?? ExactConnectionAsset(choices, row.File);
                     operationEvents.Enqueue(() =>
                     {
                         connections--;
                         findingAssets = false;
                         if (row != connectionRow || !editing || input != connectionInput ||
                             prefix != prefixInput.Trim() || currentAsset != assetInput) return;
-                        if (tag != null)
+                        if (tag != null && !catalogOnly)
                         {
                             connectionInput = DllPackage.IsLatestAlias(tag) ? input : "https://github.com/" + repo;
                             prefixInput = suggestion.Prefix;
@@ -610,7 +617,9 @@ namespace TldModManager
                             assetInput = match;
                             prefixInput = matchedPrefix;
                             assetSelected = true;
-                            connectionMessage = new("Release asset found. Select Verify & Save to connect.", MessageKind.Success);
+                            connectionMessage = catalogOnly
+                                ? new("Catalog identity matched. Verify & Save connects for version checks. The published SHA-256 is unavailable.", MessageKind.Warning)
+                                : new("Release asset found. Select Verify & Save to connect.", MessageKind.Success);
                             if (saveAfterMatch) Connect(row, connectionInput, assetInput, prefixInput, connectionPrereleases);
                             return;
                         }
@@ -783,6 +792,7 @@ namespace TldModManager
             RequestInventoryRefresh();
             if (connectionRow == row)
             {
+                displayedOptions = ReleaseChecks.Options(row);
                 connectionMessage = result.Error == null ? new("Repository verified and saved.", MessageKind.Success) :
                     new("Repository identity matched and saved. " + result.Error, MessageKind.Warning);
                 if (result.UnifiedPackage.HasValue && ModVersion.Parse(result.CatalogVersion) > ModVersion.Parse(row.Version))
@@ -806,10 +816,12 @@ namespace TldModManager
                 {
                     ReleaseChecks.ConnectionReview? review = null;
                     var unified = await ReadUnifiedCatalog(token).ConfigureAwait(false);
+                    entries.RemoveAll(entry => entry.UnifiedId != null);
                     if (!unified.Statistics.Stale)
                         entries.InsertRange(0, unified.Entries);
                     else if (entries.Count == 0)
-                        entries = (await ReadSelectedCatalogReport(extended, token).ConfigureAwait(false)).Entries;
+                        entries = (await ReadSelectedCatalogReport(extended, token).ConfigureAwait(false)).Entries
+                            .FindAll(entry => entry.UnifiedId == null);
                     var result = await ReleaseChecks.Connect(row, address, asset, prefix, prereleases,
                         entries, candidate => review = candidate, token);
                     operationEvents.Enqueue(() =>

@@ -1207,28 +1207,24 @@ namespace TldModManager
             if (!options.Asset.EndsWith(extension, StringComparison.OrdinalIgnoreCase) || options.Asset != Path.GetFileName(options.Asset) ||
                 options.Asset.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
                 throw new IOException($"Enter the exact {extension} release asset name.");
-            if (row.ContentOnly)
-                return await ConnectContent(row, options, tag, token).ConfigureAwait(false);
-            var next = MatchUnified(row, options with { Prereleases = false }, entries);
-            if (HasUnifiedPackagePlan(next) && next.VerifiedPredecessors != null &&
+            long revision = SourceRevision(row);
+            var recorded = MatchCatalogOnlyConnection(row, options, tag, entries, out var next);
+            if (!row.ContentOnly && HasUnifiedPackagePlan(next) && next.VerifiedPredecessors != null &&
                 ModVersion.Parse(next.Version) > ModVersion.Parse(row.Version))
                 return ConnectVerifiedSuccessor(row, options, next, token);
-            if (next.UnifiedReleaseAsset.Digest == null)
+            if (recorded.UnifiedId != null)
             {
-                var recorded = MatchRecordedCatalogSource(row, options, entries, next);
-                if (recorded.UnifiedId != null && recorded.UnifiedReleaseAsset.Digest == null)
-                {
-                    long revision = SourceRevision(row);
-                    token.ThrowIfCancellationRequested();
-                    if (!Equals(row.FileStamp, DllPackage.ReadFileStamp(row.Path)) ||
-                        !SaveBinding(row, recorded.Repository, null, options with { CatalogOnly = true },
-                            true, expectedRevision: revision))
-                        throw new IOException("The installed package or its connection changed. Verify again.");
-                    return ResolveUnified(row, new CatalogReport(entries, new()), null);
-                }
+                token.ThrowIfCancellationRequested();
+                if (!Equals(row.FileStamp, DllPackage.ReadFileStamp(row.Path)) ||
+                    !SaveBinding(row, recorded.Repository, null, options with { CatalogOnly = true },
+                        true, expectedRevision: revision))
+                    throw new IOException("The installed package or its connection changed. Verify again.");
+                return ResolveUnified(row, new CatalogReport(entries, new()), null);
             }
+            if (row.ContentOnly)
+                return await ConnectContent(row, options, tag, token).ConfigureAwait(false);
             var result = await Verify(row, repo, "Manual GitHub connection + installed SHA-256", Task.FromResult(entries),
-                token, options, review, SourceRevision(row)).ConfigureAwait(false);
+                token, options, review, revision).ConfigureAwait(false);
             if (result.Repository == null) throw new IOException(result.Method);
             return result;
         }
