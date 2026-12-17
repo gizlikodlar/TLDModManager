@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Threading;
 using Mono.Cecil;
@@ -76,6 +78,7 @@ internal static class RepositoryConnectionTests
             VerifyRetainedPlanSelection(folder);
             VerifyStartupDependencySelection(folder);
             VerifyOwnedStandaloneSuccessor(folder);
+            VerifyStoredSourceWithLegacyReceipt(folder);
             var local = MakeFixture(folder, args[0], "local", "SelectingBad", "Selecting Bad", "1.1.0-test.1", "TestAuthor");
             var stable = MakeFixture(folder, args[0], "stable", "SelectingBad", "Selecting Bad", "1.1.0", "TestAuthor");
             var wrong = MakeFixture(folder, args[0], "wrong", "OtherMod", "Other Mod", "1.1.0", "TestAuthor");
@@ -175,6 +178,109 @@ internal static class RepositoryConnectionTests
             Directory.Delete(ownership);
             Directory.Delete(DllPackage.Root);
             if (!hadUserData) Directory.Delete(userData);
+        }
+    }
+
+    private static void VerifyStoredSourceWithLegacyReceipt(string folder)
+    {
+        const string file = "SourceFixture.dll", repository = "owner/fixture", tag = "v1.0.0-beta";
+        const string id = "verified-track";
+        string mods = Path.Combine(folder, "Mods");
+        string root = DllPackage.Root;
+        string store = Path.Combine(root, "PackageStore");
+        string receipts = Path.Combine(root, "InstallSources");
+        string path = Path.Combine(mods, file);
+        string registry = Path.Combine(root, "Sources.json");
+        bool hadUserData = Directory.Exists(Path.GetDirectoryName(root));
+        Directory.CreateDirectory(mods);
+        Directory.CreateDirectory(store);
+        Directory.CreateDirectory(receipts);
+        File.WriteAllText(path, "owned release payload");
+        string digest = DllPackage.Digest(path);
+        string selector = Path.Combine(receipts, digest + ".txt");
+        var row = new ModRow("Source Fixture", "1.0.0", file, ModState.Enabled, path)
+            { RepositoryIdentity = new Inventory.RepositoryIdentity("SourceFixture", "Verified Publisher") };
+        var source = new DllPackage.PackageSourceReceipt
+        {
+            Repository = repository, Asset = file, Tag = tag, Digest = digest, CatalogId = id,
+            RepositoryId = 1, ReleaseId = 2, AssetId = 3, Experimental = true
+        };
+        var member = new DllPackage.ManagedPackageMember(file, "EntryPoint", new FileInfo(path).Length, digest);
+        var manifest = new DllPackage.ManagedPackageManifest(1, new string('C', 64), row.Version, new[] { member })
+            { PublishedTag = tag, Source = source };
+        byte[] record = JsonSerializer.SerializeToUtf8Bytes(manifest);
+        string prefix = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(file.ToUpperInvariant() + "\n" + digest)));
+        string stored = Path.Combine(store, prefix + "-" + Convert.ToHexString(SHA256.HashData(record)) + ".json");
+        var release = new ReleaseChecks.Entry(repository, file, row.Name, row.Version, null, null, true, false,
+            "Verified Publisher", Array.Empty<string>(), true, null, tag)
+        {
+            UnifiedId = id, GitHubDigest = digest, PackageMembership = "singleReleaseAsset",
+            UnifiedReleaseAsset = new(row.Version, digest, new Uri($"https://github.com/{repository}/releases/download/{tag}/{file}"),
+                member.Size, null, Prerelease: true) { ReleaseIds = new(1, 2, 3) }
+        };
+        var stable = release with
+        {
+            Tag = "v1.1.0", Version = "1.1.0",
+            UnifiedReleaseAsset = release.UnifiedReleaseAsset with
+                { Version = "1.1.0", Prerelease = false, ReleaseIds = new(1, 4, 5) }
+        };
+        var entries = new List<ReleaseChecks.Entry> { release };
+        try
+        {
+            File.WriteAllBytes(stored, record);
+            Check(Resolve(entries).Exact.Experimental, "owned experimental source resolves without InstallSources");
+            File.WriteAllLines(selector, new[] { repository, file, "", "False" });
+            Check(Resolve(entries).Exact.Tag == tag, "a tagless legacy selector cannot mask the verified publication");
+            File.WriteAllLines(selector, new[] { repository, "Renamed.dll", "old/", "False", "", "old/v0.8.0" });
+            Check(Resolve(entries).Exact.Tag == tag, "a stale legacy asset and tag cannot override verified source identity");
+            File.WriteAllLines(selector, new[] { repository, file, "", "False", "", tag });
+            Check(Resolve(entries).Exact.Tag == tag, "the current selector and verified source agree");
+            var reviewedRelease = Resolve(entries).Exact with { PackageMembership = "previousManagerAudit" };
+            Check(!ReleaseChecks.HasUnifiedPackagePlan(reviewedRelease) &&
+                ReleaseChecks.HasVerifiedReinstallPackage(reviewedRelease, source),
+                "exact reinstall can use verified ownership of the already reviewed package");
+            Check(!ReleaseChecks.HasVerifiedReinstallPackage(reviewedRelease, null) &&
+                !ReleaseChecks.HasVerifiedReinstallPackage(reviewedRelease with { Blocked = true }, source) &&
+                !ReleaseChecks.HasVerifiedReinstallPackage(reviewedRelease with { PackagePlanError = "incomplete" }, source),
+                "exact reinstall requires stored evidence and preserves release blockers");
+            Check(Resolve(new() { release, stable }).Match.Tag == stable.Tag, "a newer stable release is still discoverable");
+            Check(Resolve(new() { release, release with { UnifiedId = "other-track" } }).Exact.UnifiedId == id,
+                "a different mod in the same repository cannot reuse the verified source");
+            foreach (var mismatch in new[]
+            {
+                release with { UnifiedId = "other-track" },
+                release with { File = "Other.dll" },
+                release with { UnifiedReleaseAsset = release.UnifiedReleaseAsset with { ReleaseIds = new(2, 2, 3) } },
+                release with { UnifiedReleaseAsset = release.UnifiedReleaseAsset with { ReleaseIds = new(1, 4, 3) } },
+                release with { UnifiedReleaseAsset = release.UnifiedReleaseAsset with { ReleaseIds = new(1, 2, 4) } },
+                release with { UnifiedReleaseAsset = release.UnifiedReleaseAsset with { Digest = new string('D', 64) } },
+                release with { UnifiedReleaseAsset = release.UnifiedReleaseAsset with { Digest = null } },
+                release with { UnifiedReleaseAsset = release.UnifiedReleaseAsset with { Prerelease = false } }
+            })
+                Check(Resolve(new() { mismatch }).Exact.UnifiedId == null, "exact source rejects conflicting catalog evidence");
+            File.WriteAllLines(selector, new[] { repository, file, "", "False" });
+            File.AppendAllText(stored, " ");
+            Check(Resolve(entries).Exact.UnifiedId == null, "a modified PackageStore record supplies no exact source");
+            File.WriteAllBytes(stored, record);
+            File.AppendAllText(path, "changed");
+            Check(Resolve(entries).Exact.UnifiedId == null, "modified owned bytes supply no exact source");
+            File.WriteAllText(path, "owned release payload");
+            ReleaseChecks.Disconnect(row, ReleaseChecks.Options(row));
+            Check(ReleaseChecks.IsDisconnected(row) && Resolve(new() { release, stable }).Match.UnifiedId == null &&
+                Resolve(entries).Exact.UnifiedId == null, "explicit Disconnect survives a verified installed package");
+        }
+        finally
+        {
+            foreach (string fixtureFile in new[] { registry, selector, stored, path }) File.Delete(fixtureFile);
+            foreach (string directory in new[] { mods, receipts, store, root }) Directory.Delete(directory);
+            if (!hadUserData) Directory.Delete(Path.GetDirectoryName(root));
+            ReleaseChecks.RefreshRegistry();
+        }
+
+        (ReleaseChecks.Entry Match, ReleaseChecks.Entry Exact) Resolve(List<ReleaseChecks.Entry> catalog)
+        {
+            var match = ReleaseChecks.MatchUnifiedUpdate(row, ReleaseChecks.Options(row), catalog, out var exact, out _);
+            return (match, exact);
         }
     }
 

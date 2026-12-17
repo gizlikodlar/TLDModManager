@@ -1491,12 +1491,18 @@ namespace TldModManager
 
         internal static bool IsCurrent(Result result) =>
             !result.Revision.HasValue || result.Revision.Value == SourceRevision(result.Row);
-        private static string GetBinding(ModRow row)
+        private static bool TryGetConfiguredBinding(ModRow row, out string repository)
         {
             lock (RegistryLock)
-                if (ReadRegistry().TryGetValue(Key(row), out string repo)) return Repository("https://github.com/" + repo);
-            return InstallReceipt(row).Repository;
+            {
+                bool configured = ReadRegistry().TryGetValue(Key(row), out string repo);
+                repository = configured ? Repository("https://github.com/" + repo) : null;
+                return configured;
+            }
         }
+
+        private static string GetBinding(ModRow row) => TryGetConfiguredBinding(row, out string repository)
+            ? repository : InstallReceipt(row).Repository;
 
         internal static SourceOptions InstallReceipt(ModRow row, string expectedDigest = null)
         {

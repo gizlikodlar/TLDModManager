@@ -1297,11 +1297,15 @@ namespace TldModManager
                     if (pinnedPackage is ReleaseChecks.Entry reviewed)
                     {
                         var unified = await ReadUnifiedCatalog(token).ConfigureAwait(false);
-                        var mapping = ReleaseChecks.MatchUnifiedUpdate(row, boundOptions, unified.Entries, out _, out _);
+                        var mapping = ReleaseChecks.MatchUnifiedUpdate(row, boundOptions, unified.Entries, out var exact, out var installedSource);
+                        bool reinstall = kind == "Reinstall";
+                        if (reinstall) mapping = exact;
+                        var currentAsset = mapping.UnifiedReleaseAsset with { MatchesInstalled = reinstall };
                         if (unified.Statistics.Stale || revision != ReleaseChecks.SourceRevision(row) ||
                             ReleaseChecks.IsDisconnected(row) || !Equals(row.FileStamp, DllPackage.ReadFileStamp(row.Path)) ||
-                            !ReleaseChecks.HasUnifiedPackagePlan(mapping) || mapping.UnifiedId != reviewed.UnifiedId ||
-                            asset != mapping.UnifiedReleaseAsset)
+                            !(reinstall ? ReleaseChecks.HasVerifiedReinstallPackage(mapping, installedSource) :
+                                ReleaseChecks.HasUnifiedPackagePlan(mapping)) || mapping.UnifiedId != reviewed.UnifiedId ||
+                            asset != currentAsset)
                             throw new IOException("The catalog asset changed. Refresh and review the update again.");
                         ReleaseChecks.VerifyUnifiedGameTarget(mapping, ReleaseChecks.GameVersion);
                         verifiedInstalledDigest = DllPackage.Digest(row.Path);
@@ -1789,8 +1793,11 @@ namespace TldModManager
                         var options = ReleaseChecks.Options(row);
                         if (stagedDiscovery.TryGetValue(row, out var archiveSource))
                         {
+                            string previousRepository = archiveSource.Options.PreviousRepository;
+                            if (previousRepository == null && archiveSource.Options.PackageSource == null)
+                                previousRepository = archiveSource.Options.Repository;
                             if (archiveSource.Revision != ReleaseChecks.SourceRevision(row) || ReleaseChecks.IsDisconnected(row) ||
-                                !SameName(options.Repository, archiveSource.Options.PreviousRepository ?? archiveSource.Options.Repository) ||
+                                !SameName(options.Repository, previousRepository) ||
                                 DllPackage.Digest(row.Path) != archiveSource.Original)
                                 throw new IOException("The installed package or its repository changed.");
                             options = archiveSource.Options;

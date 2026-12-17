@@ -354,10 +354,10 @@ namespace TldModManager
             Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(target.ToUpperInvariant() + "\n" + digest)));
 
         private static string ReadPackageLineage(string file, string digest, ArchiveLayout archive, bool plugin = false) =>
-            ReadPackageLineage(file, digest, archive, plugin, null, out _);
+            ReadPackageLineage(file, digest, archive, plugin, false, null, out _);
 
         private static string ReadPackageLineage(string file, string digest, ArchiveLayout archive, bool plugin,
-            string repository, out PackageSourceReceipt source)
+            bool readSource, string repository, out PackageSourceReceipt source)
         {
             source = null;
             string store = Path.Combine(Root, "PackageStore");
@@ -387,8 +387,8 @@ namespace TldModManager
                 if (!HasMember(record, target, digest) || (archive == null && record.Members.Count != 1)) continue;
                 if (id != null && id != record.PackageId)
                     throw new IOException("Installed package history matches more than one package identity.");
-                if (repository != null && record.Source != null &&
-                    string.Equals(repository, record.Source.Repository, StringComparison.OrdinalIgnoreCase) &&
+                if (readSource && record.Source != null &&
+                    (repository == null || string.Equals(repository, record.Source.Repository, StringComparison.OrdinalIgnoreCase)) &&
                     ValidStoredSource(record.Source, record.PublishedTag, archive?.ArchiveHash ?? digest))
                 {
                     conflictingSource |= source != null && !source.SameRelease(record.Source);
@@ -413,7 +413,7 @@ namespace TldModManager
             {
                 var archive = OwnedArchive(row) ?? ReadInstalledFlat(row);
                 if (archive == null && !SupportsStandaloneLocation(row) && !row.ManagedPlugin) return null;
-                ReadPackageLineage(row.File, digest, archive, row.ManagedPlugin, repository, out var source);
+                ReadPackageLineage(row.File, digest, archive, row.ManagedPlugin, true, repository, out var source);
                 return source != null && (archive == null || VerifyOwnedArchiveMembers(row, archive, CancellationToken.None))
                     ? source : null;
             }

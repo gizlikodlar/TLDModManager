@@ -648,17 +648,22 @@ namespace TldModManager
             if (!IsManagerRow(row) && IsDisconnected(row)) return ResultFor(null, NoDiscoverySource);
             var match = MatchUnifiedUpdate(row, options, snapshot.Entries, out var exact, out var receipt);
             bool experimental = !IsManagerRow(row) && (current.IsPrerelease || exact.Experimental || receipt?.Experimental == true);
-            if (experimental && (exact.UnifiedId != null || receipt != null || match.UnifiedId != null) &&
+            if (experimental && (exact.UnifiedId != null || match.UnifiedId != null) &&
                 !(ModVersion.Parse(match.Version) > current))
+            {
+                bool verifiedReinstall = exact.Experimental && HasVerifiedReinstallPackage(exact, receipt);
+                var installedAsset = exact.UnifiedReleaseAsset with { MatchesInstalled = true };
                 return ResultFor(exact.Repository ?? match.Repository ?? bound, null) with
                 {
-                    Assets = exact.Experimental && HasUnifiedPackagePlan(exact)
-                        ? new() { exact.UnifiedReleaseAsset with { MatchesInstalled = true } } : new(),
+                    Assets = verifiedReinstall || exact.Experimental && HasUnifiedPackagePlan(exact)
+                        ? new() { installedAsset } : new(),
+                    UnifiedPackage = verifiedReinstall ? exact with { UnifiedReleaseAsset = installedAsset } : null,
                     CatalogVersion = exact.Version ?? match.Version,
                     VersionSource = exact.Experimental || receipt?.Experimental == true
                         ? "Unified Catalog / verified installed prerelease" : "Unified Catalog / stable release",
                     InstalledPrereleaseOnly = true
                 };
+            }
             if (match.UnifiedId == null) return ResultFor(bound, DiscoverySourceUnverified);
             if (match.UnverifiedRelease != null) return ResultFor(match.Repository, match.UnverifiedRelease);
             if (!IsManagerRow(row) && !IsUnifiedDigest(match.UnifiedReleaseAsset.Digest))
@@ -667,9 +672,9 @@ namespace TldModManager
                     : DiscoveryChecksumUnavailable);
             if (match.PackagePlanError != null) return ResultFor(match.Repository, match.PackagePlanError);
             if (match.Blocked || !match.Eligible) return ResultFor(match.Repository, DiscoveryPackageUnsupported);
+            bool verifiedRepository = receipt != null && receipt.RepositoryId == match.UnifiedReleaseAsset.ReleaseIds.Repository;
             bool pinned = HasUnifiedPackagePlan(match) && !row.ManagedPlugin &&
-                (bound == null ? CanUpdateDiscovered(row, match) : UnifiedEquals(bound, match.Repository) ||
-                    receipt != null && receipt.RepositoryId == match.UnifiedReleaseAsset.ReleaseIds.Repository);
+                (verifiedRepository || (bound == null ? CanUpdateDiscovered(row, match) : UnifiedEquals(bound, match.Repository)));
             bool matchesInstalled = exact.UnifiedId == match.UnifiedId && !exact.Experimental && exact.Tag == match.Tag ||
                 UnifiedInstalledMatchesPublished(row, match) || UnifiedInstalledMatchesArchive(row, match) ||
                 OwnsReviewedStandalone(match, row, recheckOwnership: true);
@@ -680,7 +685,7 @@ namespace TldModManager
                 CatalogVersion = match.Version,
                 VersionSource = "Unified Catalog / GitHub release",
                 GitHubConfirmsCurrent = !match.Experimental && matchesInstalled,
-                CatalogDiscovery = bound == null ? match : null,
+                CatalogDiscovery = bound == null && !verifiedRepository ? match : null,
                 UnifiedPackage = pinned ? match : null,
                 Assets = pinned ? new List<DllPackage.Asset> { match.UnifiedReleaseAsset } : new()
             };
@@ -691,34 +696,39 @@ namespace TldModManager
         {
             exact = default;
             receipt = null;
-            if (IsManagerRow(row) || options.Repository == null || string.IsNullOrEmpty(row.Path))
+            if (IsManagerRow(row) || string.IsNullOrEmpty(row.Path))
                 return MatchUnified(row, options with { Prereleases = false }, entries);
-            var installed = options.PublishedTag != null ? options : InstallReceipt(row);
-            if (UnifiedEquals(installed.Repository, options.Repository) && UnifiedEquals(installed.Asset, options.Asset) &&
-                installed.PublishedTag != null)
+            bool configured = TryGetConfiguredBinding(row, out string configuredRepository);
+            if (configured && configuredRepository == null) return default;
+            try
             {
-                try
-                {
-                    receipt = DllPackage.ReadVerifiedPackageSource(row, DllPackage.DiscoveryDigest(row.Path), installed.Repository);
-                    if (receipt != null && (!UnifiedEquals(receipt.Repository, installed.Repository) ||
-                        !UnifiedEquals(receipt.Asset, installed.Asset) || receipt.Tag != installed.PublishedTag))
-                        receipt = null;
-                }
-                catch (Exception error) when (error is IOException or UnauthorizedAccessException) { receipt = null; }
+                receipt = DllPackage.ReadVerifiedPackageSource(row, DllPackage.DiscoveryDigest(row.Path), configuredRepository);
             }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { receipt = null; }
+
+            // A legacy selector can predate the current installation. Use verified package
+            // identity for discovery while retaining an explicit repository selection.
+            if (receipt != null && configured && !UnifiedEquals(receipt.Asset, options.Asset))
+                receipt = null;
+            if (receipt != null && !configured)
+                options = new SourceOptions(receipt.Repository, receipt.Asset, "", false);
+            if (options.Repository == null)
+                return MatchUnified(row, options with { Prereleases = false }, entries);
+
+            var installed = receipt != null ? options with { PublishedTag = receipt.Tag } :
+                options.PublishedTag != null ? options : InstallReceipt(row);
             string catalogId = receipt?.CatalogId;
+            bool publishedTagPresent = false;
             foreach (var candidate in entries)
             {
+                if (receipt != null && candidate.UnifiedId == receipt.CatalogId && candidate.Tag == receipt.Tag)
+                    publishedTagPresent = true;
                 if (candidate.UnifiedId == null || candidate.Tag != installed.PublishedTag ||
                     !UnifiedEquals(candidate.File, installed.Asset) ||
                     !UnifiedEquals(installed.Repository, options.Repository) || !UnifiedEquals(installed.Asset, options.Asset) ||
                     ModVersion.Parse(candidate.Version) != ModVersion.Parse(row.Version) ||
                     !IsUnifiedDigest(candidate.UnifiedReleaseAsset.Digest)) continue;
-                var ids = candidate.UnifiedReleaseAsset.ReleaseIds;
-                bool verified = receipt != null && ids.Complete && receipt.RepositoryId == ids.Repository &&
-                    receipt.ReleaseId == ids.Release && receipt.AssetId == ids.Asset &&
-                    receipt.Experimental == candidate.Experimental &&
-                    UnifiedEquals(receipt.Digest, candidate.UnifiedReleaseAsset.PackageDigest);
+                bool verified = MatchesStoredRelease(candidate, receipt);
                 if (!verified && (receipt != null || !UnifiedEquals(candidate.Repository, installed.Repository) ||
                     !UnifiedInstalledMatchesPublished(row, candidate) && !UnifiedInstalledMatchesArchive(row, candidate) &&
                     !OwnsReviewedStandalone(candidate, row, recheckOwnership: true))) continue;
@@ -731,9 +741,30 @@ namespace TldModManager
                 exact = candidate;
                 catalogId = candidate.UnifiedId;
             }
+            if (publishedTagPresent && exact.UnifiedId == null)
+            {
+                receipt = null;
+                return default;
+            }
             return MatchUnified(row, options with { Prereleases = false }, entries, requiredId: catalogId,
                 installedSource: receipt, verifiedInstalledRelease: exact);
         }
+
+        private static bool MatchesStoredRelease(Entry candidate, DllPackage.PackageSourceReceipt receipt)
+        {
+            var asset = candidate.UnifiedReleaseAsset;
+            var ids = asset.ReleaseIds;
+            return receipt != null && candidate.UnifiedId == receipt.CatalogId && candidate.Tag == receipt.Tag &&
+                UnifiedEquals(candidate.File, receipt.Asset) && ids.Complete && receipt.RepositoryId == ids.Repository &&
+                receipt.ReleaseId == ids.Release && receipt.AssetId == ids.Asset &&
+                receipt.Experimental == candidate.Experimental && IsUnifiedDigest(asset.Digest) &&
+                UnifiedEquals(receipt.Digest, asset.PackageDigest);
+        }
+
+        internal static bool HasVerifiedReinstallPackage(Entry candidate, DllPackage.PackageSourceReceipt receipt) =>
+            MatchesStoredRelease(candidate, receipt) && candidate.Eligible && !candidate.Blocked &&
+            candidate.PackagePlanError == null && candidate.UnifiedReleaseAsset.Url != null &&
+            (!candidate.UnifiedReleaseAsset.HasCompanionAssets || candidate.UnifiedReleaseAsset.Companion != null);
 
         private static bool UnifiedInstalledMatchesPublished(ModRow row, Entry candidate)
         {

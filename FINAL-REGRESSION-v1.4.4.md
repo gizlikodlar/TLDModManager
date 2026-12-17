@@ -2,13 +2,27 @@
 
 ## Aday ve yayın durumu
 
-Manager dalı `work/v1.4.4`, bağımsız katalog dalı `work/v1.4.4-dependency-members`. Kabul edilen Bear Claw çalışması, `gizlikodlar` author ve committer kimliğiyle sırasıyla `0a16eb1` ve `c74e127` commit’lerinde. Birleşik adayın DLL SHA-256 değeri `80B41BBD1DF03B2D575A40861CD0C17F3472E29E4CCDA08D2B46031854C7A421`. DLL, ZIP ve SHA-256 listesi aynı dosyayı kullanıyor. İlk birleşik 1.4.4 derlemesinden sonra eski yedek Restore kusuru düzeltildi. Önceki derlemenin canlı gözlemleri tabloda ayrıca belirtiliyor.
+Manager dalı `work/v1.4.4`. Bear Claw düzeltmesi Manager `0a16eb1` ve katalog üreticisi `c74e127` commit’lerinde. Üretici canlı katalog ana dalında çalışıyor. Bu belgedeki ilk regresyon turu SHA-256 değeri `80B41BBD1DF03B2D575A40861CD0C17F3472E29E4CCDA08D2B46031854C7A421` olan birleşik adayla tamamlandı. Güncel yayın dosyaları ve sonraki kaynak doğrulama testleri bu bölümde yer alıyor. [Katalog Actions çalışması](https://github.com/gizlikodlar/TLDModCatalog/actions/runs/50140913886)
+
+### Final kaynak doğrulama turu
+
+Güncel DLL’nin SHA-256 değeri `257B1C0EBE25784A0D94115AEDC6C8836DC3703868BCEAB790159FCBF677479F`. Steam’de yüklenen DLL, dağıtım ZIP’indeki DLL ve final test dosyası aynı hash’e sahip. Dağıtım ve Offline Recovery ZIP’lerinin girdileri ve SHA-256 değerleri doğrulandı. Güncel Offline Recovery paketi izole kurulumda v1.4.3 yedeğini geri yükledi ve güncel v1.4.4’ü doğru SHA-256 ile yedekledi. Gömülü SharpCompress, optional dependency bildirimi ve bilinen token, özel anahtar ve kişisel derleme yolu imzaları kontrol edildi. [Final dosyalar ve SHA-256 listesi](../a144/source-warning-audit/artifacts/)
+
+| Akış | Sonuç |
+| --- | --- |
+| Architect Reinstall ve Restart Game | **Canlı geçti.** Tam eşleşen v0.7.9-beta ZIP’i Manage Mod üzerinden indirildi, iki paket üyesi doğrulandı ve Steam yeniden başladı. İlk otomatik kontrolde **Prerelease installed** görüldü. Geçerli cache ile açılış 0 JSON ve 0 GitHub REST isteği yaptı. Boş cache kullanan izole final DLL, canlı kataloğu 1 JSON ve 0 GitHub REST isteğiyle okudu. [İlk otomatik kontrol](../a144/source-warning-audit/architect-first-automatic-check.log) · [Ekran görüntüsü](../a144/source-warning-audit/architect-first-automatic-check.png) · [İşlem günlüğü](../a144/source-warning-audit/architect-final-restart-journal.jsonl) · [Boş cache testi](../a144/source-warning-audit/cold-production-catalog.txt) |
+| Kaynak doğrulama ve 44 mod | **İzole geçti.** Başlangıçtaki 44 modun birebir profil kopyasında 40 eşit sürüm, Architect prerelease, Bear Claw 1.0.0 güncellemesi, ComplexLogger güven engeli ve yayımlanmamış Manager adayı görüldü. Gerçek arayüzde Architect, Bear Claw ve ComplexLogger durumları karşılaştırıldı. Kullanıcı AutoResumeSurvival’ı kaldırmayı seçti. Canlı profil 43 modla devam etti. [44 modun sonucu](../a144/source-warning-audit/final-44-installed-sources.jsonl) |
+| Kurulum fişleri, Install, Update, Reinstall, Restore ve Rollback | **İzole geçti.** 164 kaynak ve kimlik, 67 işlem ve recovery, 56 sürüm döngüsü ve ayrıca 11 kapsamlı kaynak işlemi kontrolü geçti. Eksik veya eski fiş, farklı canonical ID, repository ID, release ID, asset ID, SHA-256 ve kanal, değiştirilmiş sahiplik kaydı ve Disconnect senaryoları dahil edildi. [Kaynak testleri](../a144/source-warning-audit/new-candidate-tests/repository-results.txt) · [İşlem testleri](../a144/source-warning-audit/source-operations-log.txt) · [Rollback ve recovery](../a144/source-warning-audit/transaction-recovery-log.txt) · [Sürüm döngüleri](../a144/source-warning-audit/package-lifecycle-log.txt) |
+
+Yeni adayın ilk açılışında AutoResumeSurvival mevcut Survival oturumunu yükledi. Canlı profil karşılaştırmasında bir Survival profil dosyası ve InterloperHudPro ayar dosyası değişti, ModData dosyası oluştu. Kullanıcının AutoResumeSurvival kaldırma işlemi, Architect ile aynı Restart Game işleminde uygulandı. Oyun final adayla ana menüde açık bırakıldı. [Canlı dosya karşılaştırması](../a144/source-warning-audit/steam-final/differences.csv) · [Son Steam oturumu](../a144/source-warning-audit/final-live-user-review.png)
+
+Kaynak doğrulama ile sürüm tespitini ayrı durumlar olarak sunan ek mimari öneri 345 canlı katalog kaydı üzerinden değerlendirildi. Final DLL yalnızca kaynak fişi ve kesin Reinstall düzeltmelerini içeriyor. [Mimari değerlendirme](BUG-AUDIT.md#güncelleme-tespiti-ve-kaynak-güveni-değerlendirmesi)
 
 Sınıflar **Canlı geçti**, **İzole geçti**, **Beklenen güvenli engel**, **Başarısız** ve **Doğrulanamadı**. Kapsamı kısmen doğrulanan maddelerde eksik adım aynı satırda yazıyor.
 
 ## Canlı Steam ve temel işlemler
 
-Windows Steam, The Long Dark 2.61 ve MelonLoader 0.7.2. Testte oynanış veya save açılmadı. Geçici profil, orijinal Mods, Plugins ve Manager dizinlerinden ayrıldı.
+İlk regresyon turu Windows Steam, The Long Dark 2.61 ve MelonLoader 0.7.2 üzerinde gerçekleştirildi. Bu tur ana menüde ayrı bir mod profiliyle çalıştı.
 
 | Senaryo | Sonuç ve kanıt |
 | --- | --- |
