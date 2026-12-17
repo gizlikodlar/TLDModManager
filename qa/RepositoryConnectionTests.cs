@@ -40,6 +40,7 @@ internal static class RepositoryConnectionTests
         Check(ModVersion.Parse("v1.1.0+build.1") == ModVersion.Parse("1.1.0+build.2"), "build metadata does not affect precedence");
         Check(ModVersion.Parse("1.1.0-test.01") == null, "invalid numeric prerelease rejected");
         Check(ModVersion.Parse("1.1.0.0") == ModVersion.Parse("1.1.0"), "legacy four-part version remains supported");
+        VerifyLoaderVersionSemantics();
         Check(ReleaseChecks.CanReviewConnection(true, false, installed), "missing installed version can be reviewed");
         Check(!ReleaseChecks.CanReviewConnection(true, true, installed), "same-version hash mismatch cannot take fallback");
         Check(!ReleaseChecks.CanReviewConnection(false, false, installed), "protected package cannot take fallback");
@@ -98,6 +99,64 @@ internal static class RepositoryConnectionTests
             Directory.Delete(folder);
         }
         Console.WriteLine($"{passed}/{passed} passed");
+    }
+
+    private static void VerifyLoaderVersionSemantics()
+    {
+        var cases = new (string Required, string Installed, bool Exact, bool Expected)[]
+        {
+            ("0.7.2-ci.2388", "0.7.2-ci.2387", false, false),
+            ("0.7.2-ci.2388", "0.7.2-ci.2388", false, true),
+            ("0.7.2-ci.2388", "0.7.2", false, true),
+            ("0.7.2-ci.2388", "0.7.3", false, true),
+            ("0.7.2-ci.2388", "0.7.2", true, false),
+            ("0.7.2-ci.2388", "0.7.2-ci.2388", true, true),
+            ("0.7.3", "0.7.2", false, false),
+            ("0.7.2", "0.7.2-rc.1", false, false),
+            ("0.7.2", "0.7.3", true, false),
+            ("0.7.2-alpha.2", "0.7.2-alpha.10", false, true),
+            ("0.7.2-alpha.10", "0.7.2-beta.1", false, true),
+            ("0.7.2-beta.9", "0.7.2-rc.1", false, true),
+            ("0.7.2-rc.1", "0.7.2-preview.9", false, false)
+        };
+        foreach (var test in cases)
+        {
+            var requirement = LoaderVersionRequirement.Parse(test.Required, test.Exact);
+            var actual = Semver.SemVersion.Parse(test.Installed);
+            var official = new MelonLoader.VerifyLoaderVersionAttribute(test.Required, !test.Exact);
+            Check(requirement.IsSatisfiedBy(actual) == test.Expected && official.IsCompatible(actual) == test.Expected,
+                $"MelonLoader {(test.Exact ? "exact" : "minimum")} {test.Required} with {test.Installed}");
+        }
+        Check(LoaderVersionRequirement.Parse("not-a-version", false) == null, "invalid loader versions fail closed");
+        using var module = ModuleDefinition.CreateModule("LoaderAttributeFixture", ModuleKind.Dll);
+        var major = new CustomAttributeArgument(module.TypeSystem.Int32, 0);
+        var minor = new CustomAttributeArgument(module.TypeSystem.Int32, 7);
+        var patch = new CustomAttributeArgument(module.TypeSystem.Int32, 2);
+        var qualified = new CustomAttributeArgument(module.TypeSystem.String, "rc.2");
+        var minimum = new CustomAttributeArgument(module.TypeSystem.Boolean, true);
+        var numeric = LoaderVersionRequirement.ReadAttribute(new[] { major, minor, patch, qualified, minimum });
+        Check(numeric is { Exact: false } && numeric.Version.ToString() == "0.7.2-rc.2",
+            "the numeric constructor retains its prerelease and minimum flag");
+        var exact = LoaderVersionRequirement.ReadAttribute(new[] { major, minor, patch });
+        Check(exact is { Exact: true } && exact.Version.ToString() == "0.7.2", "a constructor without the boolean is exact");
+        Check(LoaderVersionRequirement.ReadAttribute(new[] { major, minor, patch, patch, minimum }) == null,
+            "an unrecognized loader attribute constructor cannot lose its fourth argument");
+
+        string digest = new('a', 64);
+        string Catalog(string requirements) => "{\"schemaVersion\":1,\"mods\":[{\"id\":\"45f8e513-8994-4ec1-a85f-37d039f7bf26\"," +
+            "\"repository\":\"example/example\",\"name\":\"Fixture\",\"status\":\"matched\",\"channels\":{\"stable\":{" +
+            "\"tag\":\"v1.0.0\",\"version\":\"1.0.0\",\"packageMembership\":\"singleReleaseAsset\"," +
+            "\"asset\":{\"name\":\"Fixture.dll\",\"size\":120,\"url\":\"https://github.com/example/example/releases/download/v1.0.0/Fixture.dll\"," +
+            $"\"sha256\":\"{digest}\"}},\"packageMetadata\":{{\"assetSha256\":\"{digest}\",\"requirements\":{requirements}" +
+            "}}}}]}";
+        using var valid = JsonDocument.Parse(Catalog("[{\"kind\":\"minimum\",\"version\":\"0.7.2-ci.2388\"}]"));
+        var entry = ReleaseChecks.ReadUnifiedEntries(valid.RootElement)[0];
+        Check(!entry.UnsupportedLoaderRequirement && entry.LoaderRequirements.Length == 1 &&
+            entry.LoaderRequirements[0].IsSatisfiedBy(Semver.SemVersion.Parse("0.7.2")),
+            "the catalog preserves a verified CI loader minimum for the same comparison");
+        using var invalid = JsonDocument.Parse(Catalog("[{\"kind\":\"exact\",\"version\":\"bad\"}]"));
+        Check(ReleaseChecks.ReadUnifiedEntries(invalid.RootElement)[0].UnsupportedLoaderRequirement,
+            "malformed catalog requirements are not silently omitted from dependency review");
     }
 
     private static void VerifyCatalogPluginProjections(DllPackage.Asset asset)

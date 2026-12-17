@@ -1538,23 +1538,19 @@ namespace TldModManager
 
         private static void VerifyLoaderRequirement(IList<CustomAttributeArgument> arguments)
         {
-            Version required = null;
-            if (arguments.Count > 0 && arguments[0].Value is string text) required = ReleaseChecks.Parse(text);
-            else if (arguments.Count >= 3 && arguments[0].Value is int major &&
-                arguments[1].Value is int minor && arguments[2].Value is int build &&
-                (arguments.Count != 5 || string.IsNullOrEmpty(arguments[3].Value as string)))
-                required = new Version(major, minor, build, 0);
-            if (required == null) throw new IOException("The DLL declares an unsupported MelonLoader version restriction.");
-            // MelonLoader names the optional boolean IsMinimum. Without it the requirement is exact.
-            bool exact = arguments[arguments.Count - 1].Value is not true;
-            var installed = ReleaseChecks.Parse(ReleaseChecks.LoaderVersion);
-            if (installed == null || installed < required || (exact && installed != required))
+            var requirement = LoaderVersionRequirement.ReadAttribute(arguments);
+            if (requirement == null)
             {
-                var error = new IOException(
-                    $"The DLL requires MelonLoader {(exact ? "exactly " : "at least ")}{required}. Installed: {installed?.ToString() ?? "Unknown"}.");
+                var error = new IOException("The DLL declares an unsupported MelonLoader version restriction.");
                 error.Data["MelonLoader requirements"] = false;
                 throw error;
             }
+            var installed = LoaderVersionRequirement.Installed;
+            if (requirement.IsSatisfiedBy(installed)) return;
+            var incompatible = new IOException($"The DLL requires MelonLoader {(requirement.Exact ? "exactly " : "at least ")}" +
+                $"{requirement.Version}. Installed: {installed?.ToString() ?? "Unknown"}.");
+            incompatible.Data["MelonLoader requirements"] = false;
+            throw incompatible;
         }
 
         private static bool IsModEntry(TypeDefinition entry, bool plugin = false)

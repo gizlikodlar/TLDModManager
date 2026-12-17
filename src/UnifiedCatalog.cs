@@ -125,6 +125,9 @@ namespace TldModManager
                         (expectedDigest == null || UnifiedEquals(expectedDigest, inspectedDigest)) &&
                         (UnifiedField(identity, "assembly") is not string reviewedAssembly ||
                             UnifiedEquals(reviewedAssembly, UnifiedField(packageMetadata, "assembly")));
+                    bool invalidLoaderRequirements = false;
+                    var loaderRequirements = verifiedPackageMetadata
+                        ? ReadLoaderRequirements(packageMetadata, out invalidLoaderRequirements) : null;
                     string author = UnifiedField(identity, "author") ?? UnifiedField(row, "author");
                     string declaredName = UnifiedField(identity, "name");
                     var package = ReadUnifiedPackageAsset(repo, tag, file, modVersion, asset, release, blocked, beta);
@@ -180,8 +183,8 @@ namespace TldModManager
                         VerifiedContentMembers = verifiedPackageMetadata && IsUnifiedDigest(package.Digest) &&
                             UnifiedEquals(package.Digest, inspectedDigest) ? UnifiedNames(packageMetadata, "componentMembers") : null,
                         RequiredAssemblyVersions = verifiedPackageMetadata ? ReadRequiredAssemblyVersions(release, releaseDependencies) : null,
-                        LoaderRequirements = verifiedPackageMetadata ? ReadLoaderRequirements(packageMetadata) : null,
-                        UnsupportedLoaderRequirement = verifiedPackageMetadata &&
+                        LoaderRequirements = loaderRequirements,
+                        UnsupportedLoaderRequirement = invalidLoaderRequirements || verifiedPackageMetadata &&
                             packageMetadata.TryGetProperty("unsupportedRequirement", out var unsupportedLoader) &&
                             unsupportedLoader.ValueKind == JsonValueKind.True
                     });
@@ -204,16 +207,25 @@ namespace TldModManager
             return result;
         }
 
-        private static (Version Version, bool Exact)[] ReadLoaderRequirements(JsonElement metadata)
+        private static LoaderVersionRequirement[] ReadLoaderRequirements(JsonElement metadata, out bool invalid)
         {
-            if (!metadata.TryGetProperty("requirements", out var values) || values.ValueKind != JsonValueKind.Array ||
-                values.GetArrayLength() > 32) return null;
-            var result = new List<(Version, bool)>();
-            foreach (var value in values.EnumerateArray())
-                if (UnifiedField(value, "kind") is "minimum" or "exact" &&
-                    CatalogCompatibility.ParseVersion(UnifiedField(value, "version")) is Version version)
-                    result.Add((version, UnifiedField(value, "kind") == "exact"));
-            return result.ToArray();
+            invalid = false;
+            if (!metadata.TryGetProperty("requirements", out var values)) return null;
+            if (values.ValueKind == JsonValueKind.Array && values.GetArrayLength() <= 32)
+            {
+                var result = new List<LoaderVersionRequirement>();
+                foreach (var value in values.EnumerateArray())
+                {
+                    string kind = UnifiedField(value, "kind");
+                    if (kind is "minimum" or "exact" &&
+                        LoaderVersionRequirement.Parse(UnifiedField(value, "version"), kind == "exact") is { } requirement)
+                        result.Add(requirement);
+                    else invalid = true;
+                }
+                return result.ToArray();
+            }
+            invalid = true;
+            return null;
         }
 
         private static string[] UnifiedNames(JsonElement element, string property, int maxLength = 100)

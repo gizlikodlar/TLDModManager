@@ -84,7 +84,7 @@ namespace TldModManager
             internal Version InspectedAssemblyVersion { get; init; } = null;
             internal string InspectedAssetHash { get; init; } = null;
             internal Dictionary<string, Version> RequiredAssemblyVersions { get; init; } = null;
-            internal (Version Version, bool Exact)[] LoaderRequirements { get; init; } = null;
+            internal LoaderVersionRequirement[] LoaderRequirements { get; init; } = null;
             internal bool UnsupportedLoaderRequirement { get; init; } = false;
         }
         internal readonly record struct VerifiedPredecessor(string File, string Tag, string Version, string Digest);

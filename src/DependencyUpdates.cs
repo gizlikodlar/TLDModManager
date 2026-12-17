@@ -51,7 +51,7 @@ namespace TldModManager
             var loader = ReleaseChecks.Parse(ReleaseChecks.LoaderVersion);
             if (candidate.UnsupportedLoaderRequirement ||
                 candidate.LoaderRequirements != null && Array.Exists(candidate.LoaderRequirements, requirement =>
-                    loader == null || loader < requirement.Version || requirement.Exact && loader != requirement.Version))
+                    !requirement.IsSatisfiedBy(LoaderVersionRequirement.Installed)))
                 return "The verified release declares a MelonLoader requirement this installation does not meet.";
             if (Version.TryParse(candidate.LoaderReference, out var reference) && loader != null &&
                 !CatalogCompatibility.SameLoaderRelease(loader, reference) && loader < reference)
