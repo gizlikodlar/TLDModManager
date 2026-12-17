@@ -1320,73 +1320,94 @@ namespace TldModManager
         private void LoadRemoved()
         {
             removedPackages = null;
-            AddWork(_ =>
+            AddWork(token => ScanRemovedBackups(DllPackage.Root, token), items => removedPackages = items);
+        }
+
+        private static async Task<List<RemovedPackage>> ScanRemovedBackups(string root, CancellationToken token)
+        {
+            var items = new System.Collections.Concurrent.ConcurrentBag<RemovedPackage>();
+            int invalid = 0;
+            var folders = new List<(string Path, bool Flat)>();
+            foreach (string path in new[] { Path.Combine(root, "Uninstalled"), Path.Combine(root, "FlatBackups") })
             {
-                var items = new List<RemovedPackage>();
-                bool invalid = false;
-                string root = Path.Combine(DllPackage.Root, "Uninstalled");
-                string flatRoot = Path.Combine(DllPackage.Root, "FlatBackups");
-                if (Directory.Exists(flatRoot) && (File.GetAttributes(flatRoot) & FileAttributes.ReparsePoint) == 0)
-                    foreach (string folder in Directory.EnumerateDirectories(flatRoot))
-                    {
-                        if (!Guid.TryParseExact(Path.GetFileName(folder), "N", out Guid _)) continue;
-                        try
-                        {
-                            var package = DllPackage.ReadFlatBackup(folder);
-                            string path = DllPackage.ArchiveMainPath(folder, package);
-                            string hash = package.Files.Find(file => file.Relative == package.Main).Hash;
-                            if (package.Content != null)
-                            {
-                                if (DllPackage.Digest(path) != hash) { invalid = true; continue; }
-                                items.Add(new RemovedPackage(package.Main, path, hash, package.Content.Name,
-                                    package.Version, Directory.GetCreationTimeUtc(folder), package));
-                                continue;
-                            }
-                            var asset = DllPackage.ManualAsset(path);
-                            if (asset.Digest != hash || ModVersion.Parse(asset.Version) != ModVersion.Parse(package.Version)) { invalid = true; continue; }
-                            using var assembly = DllPackage.ReadPackageAssembly(path);
-                            foreach (var attribute in assembly.CustomAttributes)
-                                if (attribute.AttributeType.FullName == "MelonLoader.MelonInfoAttribute" &&
-                                    attribute.ConstructorArguments.Count >= 3)
-                                    items.Add(new RemovedPackage(package.Main, path, hash,
-                                        attribute.ConstructorArguments[1].Value as string, asset.Version,
-                                        Directory.GetCreationTimeUtc(folder), package));
-                        }
-                        catch (Exception error) when (error is IOException or UnauthorizedAccessException or BadImageFormatException or System.Text.Json.JsonException) { invalid = true; }
-                    }
-                if (Directory.Exists(root))
-                foreach (string folder in Directory.EnumerateDirectories(root))
+                if (!Directory.Exists(path) || (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) continue;
+                bool flat = Path.GetFileName(path) == "FlatBackups";
+                foreach (string folder in Directory.EnumerateDirectories(path))
+                    if (!flat || Guid.TryParseExact(Path.GetFileName(folder), "N", out _))
+                        folders.Add((folder, flat));
+            }
+
+            int next = -1;
+            var readers = new Task[Math.Min(4, folders.Count)];
+            for (int reader = 0; reader < readers.Length; reader++)
+                readers[reader] = Task.Run(() =>
                 {
-                    try
+                    int index;
+                    while ((index = Interlocked.Increment(ref next)) < folders.Count)
                     {
-                        if ((File.GetAttributes(folder) & FileAttributes.ReparsePoint) != 0) continue;
-                        string hash = File.ReadAllText(Path.Combine(folder, "sha256.txt")).Trim();
-                        var package = DllPackage.ReadArchivedLayout(folder);
-                        string packageDll = package == null ? null : DllPackage.ArchiveMainPath(folder, package);
-                        var files = packageDll == null ? Directory.EnumerateFiles(folder, "*.dll") : new[] { packageDll };
-                        foreach (string file in files)
-                        {
-                            if ((File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0) continue;
-                            var asset = DllPackage.ManualAsset(file);
-                            if (asset.Digest != hash) { invalid = true; continue; }
-                            using var assembly = DllPackage.ReadPackageAssembly(file);
-                            foreach (var attribute in assembly.CustomAttributes)
-                                if (attribute.AttributeType.FullName == "MelonLoader.MelonInfoAttribute" &&
-                                    attribute.ConstructorArguments.Count >= 3)
-                                    items.Add(new RemovedPackage(Path.GetFileName(file), file, hash,
-                                        attribute.ConstructorArguments[1].Value as string, asset.Version, Directory.GetCreationTimeUtc(folder), package));
-                        }
+                        token.ThrowIfCancellationRequested();
+                        ReadFolder(folders[index]);
                     }
-                    catch (Exception error) when (error is IOException or UnauthorizedAccessException or BadImageFormatException or System.Text.Json.JsonException)
+                }, token);
+            await Task.WhenAll(readers).ConfigureAwait(false);
+            if (items.IsEmpty && invalid != 0) throw new IOException("No local backup could be verified.");
+            var result = new List<RemovedPackage>(items);
+            result.Sort((left, right) =>
+            {
+                int order = right.Archived.CompareTo(left.Archived);
+                return order == 0 ? StringComparer.Ordinal.Compare(left.Path, right.Path) : order;
+            });
+            return result;
+
+            void ReadFolder((string Path, bool Flat) folder)
+            {
+                try
+                {
+                    if ((File.GetAttributes(folder.Path) & FileAttributes.ReparsePoint) != 0) return;
+                    var archived = Directory.GetCreationTimeUtc(folder.Path);
+                    var package = folder.Flat ? DllPackage.ReadFlatBackup(folder.Path) : DllPackage.ReadArchivedLayout(folder.Path);
+                    string main = package == null ? null : DllPackage.ArchiveMainPath(folder.Path, package);
+                    string expected = folder.Flat ? package.Files.Find(file => file.Relative == package.Main).Hash :
+                        File.ReadAllText(Path.Combine(folder.Path, "sha256.txt")).Trim();
+                    bool content = folder.Flat && package.Content != null;
+                    var files = main == null ? Directory.EnumerateFiles(folder.Path, "*.dll") : new[] { main };
+                    foreach (string file in files)
                     {
-                        invalid = true;
+                        token.ThrowIfCancellationRequested();
+                        if ((File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0) continue;
+                        bool supported = content || (file.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) &&
+                            DllPackage.IsSupportedAssetSize(file, new FileInfo(file).Length));
+                        if (!supported || DllPackage.Digest(file) != expected)
+                        {
+                            Interlocked.Exchange(ref invalid, 1);
+                            continue;
+                        }
+                        if (content)
+                        {
+                            items.Add(new RemovedPackage(package.Main, file, expected, package.Content.Name, package.Version, archived, package));
+                            continue;
+                        }
+                        using var assembly = DllPackage.ReadPackageAssembly(file);
+                        foreach (var attribute in assembly.CustomAttributes)
+                        {
+                            if (attribute.AttributeType.FullName != "MelonLoader.MelonInfoAttribute" ||
+                                attribute.ConstructorArguments.Count < 3) continue;
+                            var version = attribute.ConstructorArguments[2].Value as string;
+                            var parsed = ModVersion.Parse(version);
+                            if (parsed == null || folder.Flat && parsed != ModVersion.Parse(package.Version))
+                            {
+                                Interlocked.Exchange(ref invalid, 1);
+                                break;
+                            }
+                            items.Add(new RemovedPackage(package?.Main ?? Path.GetFileName(file), file, expected,
+                                attribute.ConstructorArguments[1].Value as string, version, archived, package));
+                            break;
+                        }
                     }
                 }
-                if (items.Count == 0 && invalid)
-                    throw new IOException("No local backup could be verified.");
-                items.Sort((left, right) => right.Archived.CompareTo(left.Archived));
-                return Task.FromResult(items);
-            }, items => removedPackages = items);
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or BadImageFormatException or System.Text.Json.JsonException)
+                { Interlocked.Exchange(ref invalid, 1); }
+            }
         }
 
         private void PrepareArchiveRestore(RemovedPackage item)

@@ -46,9 +46,17 @@ namespace TldModManager
 
     internal static class DeveloperRepository
     {
+        internal const string CollectionPublisher = "gizlikodlar";
+        internal const string CollectionPublisherSource =
+            "https://raw.githubusercontent.com/" + CollectionPublisher + "/TLDModCatalog/main/modlist.json";
         internal readonly record struct Metadata(string Name, string Status, string Game, string Loader);
         internal readonly record struct Snapshot(string Branch, string Sha, Metadata? Values, bool CanSave = false,
-            string CommitUrl = null);
+            string CommitUrl = null)
+        {
+            internal bool MissingRelease { get; init; } = false;
+            internal bool InitializesRelease { get; init; } = false;
+            internal bool HasWritePermission { get; init; } = false;
+        }
         private static readonly HttpClient Http = new(new HttpClientHandler { AllowAutoRedirect = false })
             { Timeout = TimeSpan.FromSeconds(20), MaxResponseContentBufferSize = 2 * 1024 * 1024 };
 
@@ -77,7 +85,8 @@ namespace TldModManager
                 return default;
             var target = string.Equals(repository, mod.Repository, StringComparison.OrdinalIgnoreCase) ? publisher :
                 await Get(repository, "", session, token).ConfigureAwait(false);
-            if (!PublicRepository(target, repository)) return default;
+            if (!PublicRepository(target, repository) ||
+                mod.PublisherSourceFallback && target.GetProperty("owner").GetProperty("id").GetInt64() != account) return default;
             string branch = target.GetProperty("default_branch").GetString();
             if (!string.Equals(branch, reference, StringComparison.Ordinal)) return default;
             bool writable = target.TryGetProperty("permissions", out var permissions) &&
@@ -98,15 +107,24 @@ namespace TldModManager
             string version = release.Prerelease ? mod.Prerelease : mod.Stable;
             string tag = release.Prerelease ? mod.PrereleaseTag : mod.StableTag;
             var row = tag == release.Tag && mod.Asset == release.Asset
-                ? FindEntry(root, mod.SourceName, mod.Repository, release, version) : null;
-            if (row == null) return default;
-            var status = row["status"] as JsonObject;
-            var tested = row["testedon"] as JsonObject;
+                ? FindEntry(root, mod.SourceName, mod.Repository, release, version, mod.PublisherSourceFallback) : null;
+            bool initializes = row == null;
+            if (initializes && writable && tag == release.Tag && mod.Asset == release.Asset && !release.Prerelease)
+                row = FindPriorStableEntry(root, mod.SourceName, mod.Repository, release, version, mod.PublisherSourceFallback);
+            if (row == null)
+            {
+                if (change != null) throw new IOException("The catalog has no editable record for this release.");
+                return new(branch, sha, null) { MissingRelease = true, HasWritePermission = writable };
+            }
+            var status = initializes ? null : row["status"] as JsonObject;
+            var tested = initializes ? null : row["testedon"] as JsonObject;
             string state = status?["working"] is JsonValue flag && flag.TryGetValue<bool>(out bool works)
                 ? (works ? "Working" : "Not Working") : null;
             var values = new Metadata(mod.Name, state, Text(tested, "tldversion"), Text(tested, "mlversion"));
-            if (change is not Metadata next) return new(branch, sha, values, writable);
-            if (!expected.CanSave || !writable || expected.Branch != branch || expected.Sha != sha)
+            if (change is not Metadata next) return new(branch, sha, values, writable)
+                { MissingRelease = initializes, InitializesRelease = initializes, HasWritePermission = writable };
+            if (!expected.CanSave || !writable || expected.Branch != branch || expected.Sha != sha ||
+                expected.InitializesRelease != initializes)
                 throw new IOException("The catalog file or its permissions changed. Reload it before saving.");
             if (!Valid(next) || next.Name != values.Name ||
                 next.Game != ReleaseChecks.GameVersion?.Trim() || next.Loader != values.Loader)
@@ -118,9 +136,12 @@ namespace TldModManager
             foreach (var asset in published.GetProperty("assets").EnumerateArray())
                 assetFound |= asset.GetProperty("name").GetString() == release.Asset &&
                     asset.GetProperty("state").GetString() == "uploaded";
-            if (!assetFound || published.GetProperty("draft").GetBoolean() || published.GetProperty("tag_name").GetString() != tag)
+            if (!assetFound || published.GetProperty("id").GetInt64() != release.Id ||
+                published.GetProperty("draft").GetBoolean() || published.GetProperty("tag_name").GetString() != tag ||
+                (initializes && (published.GetProperty("prerelease").GetBoolean() || ModVersion.Parse(tag)?.IsPrerelease == true)))
                 throw new IOException("The published release or asset changed. Reload the catalog.");
 
+            if (initializes) InitializeRelease(row, mod.Repository, release, version);
             ApplyTest(row, next);
             var response = await Send(repository, endpoint, HttpMethod.Put, session, token, JsonSerializer.Serialize(new
             {
@@ -133,8 +154,56 @@ namespace TldModManager
                 receipt.TryGetProperty("sha", out var commitSha) ? commitSha.GetString() : null;
             string commitUrl = commit != null && Regex.IsMatch(commit, "\\A[0-9a-f]{40}\\z")
                 ? $"https://github.com/{repository}/commit/{commit}" : null;
-            return new(branch, response.GetProperty("content").GetProperty("sha").GetString(), next, true, commitUrl);
+            return new(branch, response.GetProperty("content").GetProperty("sha").GetString(), next, true, commitUrl)
+                { HasWritePermission = true };
         }
+
+        internal static JsonObject FindPriorStableEntry(JsonNode root, string name, string repository,
+            DllPackage.DeveloperRelease release, string version, bool allowUniqueAsset = false)
+        {
+            if (release.Prerelease || string.IsNullOrEmpty(name) && !allowUniqueAsset ||
+                ModVersion.Parse(version) is not { IsPrerelease: false } selected || root?["mods"] is not JsonArray rows)
+                return null;
+            JsonObject match = null;
+            foreach (var candidate in rows)
+            {
+                if (candidate is not JsonObject row || (name != null && Text(row, "name") != name) ||
+                    !string.Equals(ReleaseChecks.Repository(Text(row, "modURL")), repository, StringComparison.OrdinalIgnoreCase) ||
+                    !IsPublisherReleaseAsset(row, release.Asset, repository))
+                    continue;
+                if (match != null) return null;
+                match = row;
+            }
+            if (match == null || ModVersion.Parse(Text(match, "version")) is not { IsPrerelease: false } prior ||
+                !(prior < selected) || match["status"] != null && match["status"] is not JsonObject ||
+                ((match["status"] as JsonObject)?["beta"] is JsonValue flag && flag.TryGetValue<bool>(out bool beta) && beta))
+                return null;
+            return match;
+        }
+
+        private static bool IsPublisherReleaseAsset(JsonObject row, string asset, string repository)
+        {
+            if (!Uri.TryCreate(Text(row, "downloadURL"), UriKind.Absolute, out var url) ||
+                url.UserInfo.Length != 0 || url.Query.Length != 0 || url.Fragment.Length != 0)
+                return false;
+            var segments = url.AbsolutePath.Trim('/').Split('/');
+            return segments.Length == 6 && segments[2] == "releases" && segments[3] == "download" &&
+                string.Equals(Uri.UnescapeDataString(segments[5]), asset, StringComparison.Ordinal) &&
+                string.Equals(url.GetLeftPart(UriPartial.Authority) + "/" + segments[0] + "/" + segments[1],
+                    "https://github.com/" + repository, StringComparison.OrdinalIgnoreCase);
+        }
+
+        internal static void InitializeRelease(JsonObject row, string repository, DllPackage.DeveloperRelease release, string version)
+        {
+            row["version"] = version;
+            row["downloadURL"] = ReleaseAssetUrl(repository, release);
+            if (row["status"] is JsonObject status) status.Remove("working");
+            row.Remove("testedon");
+        }
+
+        private static string ReleaseAssetUrl(string repository, DllPackage.DeveloperRelease release) =>
+            "https://github.com/" + repository + "/releases/download/" +
+            Uri.EscapeDataString(release.Tag) + "/" + Uri.EscapeDataString(release.Asset);
 
         private static void ApplyTest(JsonObject row, Metadata next)
         {
@@ -149,17 +218,16 @@ namespace TldModManager
         }
 
         private static JsonObject FindEntry(JsonNode root, string name, string repository,
-            DllPackage.DeveloperRelease release, string version)
+            DllPackage.DeveloperRelease release, string version, bool allowUniqueAsset)
         {
-            if (string.IsNullOrEmpty(name) || ModVersion.Parse(version) == null || root?["mods"] is not JsonArray rows)
+            if (string.IsNullOrEmpty(name) && !allowUniqueAsset || ModVersion.Parse(version) == null || root?["mods"] is not JsonArray rows)
                 return null;
             JsonObject match = null;
             foreach (var candidate in rows)
             {
-                if (candidate is not JsonObject row || Text(row, "name") != name) continue;
+                if (candidate is not JsonObject row || (name != null && Text(row, "name") != name)) continue;
                 var package = ReleaseChecks.Repository(Text(row, "modURL"));
-                string exactDownload = "https://github.com/" + repository + "/releases/download/" +
-                    Uri.EscapeDataString(release.Tag) + "/" + Uri.EscapeDataString(release.Asset);
+                string exactDownload = ReleaseAssetUrl(repository, release);
                 if (!string.Equals(package, repository, StringComparison.OrdinalIgnoreCase) ||
                     !string.Equals(Text(row, "downloadURL"), exactDownload, StringComparison.OrdinalIgnoreCase) ||
                     ModVersion.Parse(Text(row, "version")) != ModVersion.Parse(version)) continue;

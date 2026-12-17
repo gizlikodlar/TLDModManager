@@ -34,9 +34,40 @@ namespace TldModManager
 
         private bool TryOpenPendingRecovery()
         {
-            if (!HasPendingRecovery) return false;
+            if (!HasPendingRecovery && !FindPendingRecovery()) return false;
             recoveryPlan = unresolvedRecoveryPlan;
             return true;
+        }
+
+        internal static string FindRetainedPlan(string root)
+        {
+            if (!Directory.Exists(root)) return null;
+            foreach (string path in Directory.EnumerateFiles(root, "*.json"))
+                if (Guid.TryParseExact(Path.GetFileNameWithoutExtension(path), "N", out _))
+                    return path;
+            return null;
+        }
+
+        private bool FindPendingRecovery()
+        {
+            unresolvedRecoveryPlan = null;
+            recoveryReport = null;
+            recoveryStartError = null;
+            recoveryInspection = null;
+            try
+            {
+                string path = FindRetainedPlan(DllPackage.Root);
+                if (path == null) return false;
+                unresolvedRecoveryPlan = path;
+                var token = shutdown.Token;
+                recoveryInspection = Task.Run<Task<TransactionReport>>(() => InspectTransaction(path, token), token).Unwrap();
+                return true;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                LoggerInstance?.Warning("Interrupted-transaction scan: " + error.Message);
+                return false;
+            }
         }
 
         private string RecoveryTitle => recoveryReport?.Status switch
@@ -59,25 +90,20 @@ namespace TldModManager
                     LoggerInstance.Warning("Transaction inspection: " + inspection.Exception.GetBaseException().Message);
                 }
             }
-            if (recoveryChecked) return;
-            recoveryChecked = true;
-            try
+            if (!recoveryChecked)
             {
-                if (!Directory.Exists(DllPackage.Root)) return;
-                foreach (string path in Directory.EnumerateFiles(DllPackage.Root, "*.json"))
+                recoveryChecked = true;
+                if (FindPendingRecovery())
                 {
-                    if (!Guid.TryParseExact(Path.GetFileNameWithoutExtension(path), "N", out _)) continue;
-                    recoveryPlan = unresolvedRecoveryPlan = path;
-                    var token = shutdown.Token;
-                    recoveryInspection = Task.Run<Task<TransactionReport>>(() => InspectTransaction(path, token), token).Unwrap();
-                    break;
+                    recoveryPlan = unresolvedRecoveryPlan;
+                    SetOpen(true);
                 }
-                if (recoveryPlan != null) SetOpen(true);
             }
-            catch (Exception error)
+            else if (unresolvedRecoveryPlan != null && !HasPendingRecovery)
             {
-                if (recoveryPlan != null) SetOpen(true);
-                LoggerInstance.Warning("Interrupted-transaction scan: " + error.Message);
+                bool wasViewing = recoveryPlan != null;
+                FindPendingRecovery();
+                if (wasViewing) recoveryPlan = unresolvedRecoveryPlan;
             }
         }
 

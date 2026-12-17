@@ -329,6 +329,7 @@ namespace TldModManager
                 PrepareRestart();
             }
             if (!visible) return;
+            ReportRestartMenuReady();
             UpdateAutomaticRefresh();
             CompleteReleaseCheck();
             RegisterQuitGuard();

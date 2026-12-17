@@ -45,6 +45,8 @@ internal static class RepositoryConnectionTests
         VerifyAlternativeFolderNames();
         VerifyTargetGameEvidence();
         VerifyPublishedSourceIdentity();
+        VerifyPublisherReleaseInitialization();
+        VerifyRestartOutcomes();
         Check(ReleaseChecks.CanReviewConnection(true, false, installed), "missing installed version can be reviewed");
         Check(!ReleaseChecks.CanReviewConnection(true, true, installed), "same-version hash mismatch cannot take fallback");
         Check(!ReleaseChecks.CanReviewConnection(false, false, installed), "protected package cannot take fallback");
@@ -66,9 +68,13 @@ internal static class RepositoryConnectionTests
 
         var folder = Path.Combine(Path.GetTempPath(), "TldRepositoryTests-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
+        var loader = MelonLoader.LoaderConfig.Current.Loader;
+        loader.GetType().GetProperty("BaseDirectory").SetValue(loader, folder);
         try
         {
             VerifyNotificationDismissal(folder);
+            VerifyRetainedPlanSelection(folder);
+            VerifyStartupDependencySelection(folder);
             var local = MakeFixture(folder, args[0], "local", "SelectingBad", "Selecting Bad", "1.1.0-test.1", "TestAuthor");
             var stable = MakeFixture(folder, args[0], "stable", "SelectingBad", "Selecting Bad", "1.1.0", "TestAuthor");
             var wrong = MakeFixture(folder, args[0], "wrong", "OtherMod", "Other Mod", "1.1.0", "TestAuthor");
@@ -111,6 +117,104 @@ internal static class RepositoryConnectionTests
             Directory.Delete(folder);
         }
         Console.WriteLine($"{passed}/{passed} passed");
+    }
+
+    private static void VerifyPublisherReleaseInitialization()
+    {
+        const string repository = "owner/mod";
+        var source = System.Text.Json.Nodes.JsonNode.Parse(
+            @"{""mods"":[{""name"":""Example"",""modURL"":""https://github.com/owner/mod"",
+              ""version"":""1.2.0"",""downloadURL"":""https://github.com/owner/mod/releases/download/v1.2.0/Mod.dll"",
+              ""status"":{""working"":true,""beta"":false},""testedon"":{""tldversion"":""2.60"",""mlversion"":""0.7.2""}}]}");
+        var release = new DllPackage.DeveloperRelease(123, "v1.3.0", "Mod.dll", false);
+        var row = DeveloperRepository.FindPriorStableEntry(source, "Example", repository, release, "1.3.0");
+        Check(row != null, "a unique matching older stable publisher row can initialize its new release");
+        Check(DeveloperRepository.FindPriorStableEntry(source, null, repository, release, "1.3.0") == null &&
+            DeveloperRepository.FindPriorStableEntry(source, null, repository, release, "1.3.0", allowUniqueAsset: true) == row,
+            "only an explicit collection source fallback can match exact repository and asset without a metadata name");
+        Check(DeveloperRepository.FindPriorStableEntry(source, "Example", repository, release, "1.1.0") == null,
+            "publisher initialization cannot overwrite a newer release");
+        Check(DeveloperRepository.FindPriorStableEntry(source, "Example", "another/mod", release, "1.3.0") == null,
+            "publisher initialization cannot claim another repository");
+        Check(DeveloperRepository.FindPriorStableEntry(source, "Example", repository, release with { Asset = "Other.dll" }, "1.3.0") == null,
+            "publisher initialization cannot claim a different asset");
+        Check(DeveloperRepository.FindPriorStableEntry(source, "Example", repository, release with { Prerelease = true }, "1.3.0-alpha") == null,
+            "an experimental release cannot overwrite a stable publisher row");
+        DeveloperRepository.InitializeRelease(row, repository, release, "1.3.0");
+        Check(row["version"]?.ToString() == "1.3.0" && row["downloadURL"]?.ToString().EndsWith("/v1.3.0/Mod.dll") == true &&
+            row["status"]?["working"] == null && row["testedon"] == null && row["status"]?["beta"] != null,
+            "an initialized publisher row contains the new source identity without old test results");
+
+        using var catalog = JsonDocument.Parse(
+            @"{""schemaVersion"":1,""mods"":[
+                {""id"":""9b05bac3-d0d8-4108-9706-3acdcbd31e51"",""repository"":""gizlikodlar/example"",""name"":""Owned"",
+                 ""asset"":""Example.dll"",""status"":""matched"",""origins"":[""collection""],
+                 ""channels"":{""stable"":{""version"":""1.0.0"",""tag"":""v1.0.0"",""asset"":{""name"":""Example.dll"",
+                   ""url"":""https://github.com/gizlikodlar/example/releases/download/v1.0.0/Example.dll"",""size"":1024}}}},
+                {""id"":""9b05bac3-d0d8-4108-9706-3acdcbd31e52"",""repository"":""someone/example"",""name"":""External"",""origins"":[""collection""]},
+                {""id"":""9b05bac3-d0d8-4108-9706-3acdcbd31e53"",""repository"":""gizlikodlar/another"",""name"":""Community"",""origins"":[""community""]}]}");
+        var listings = new List<ReleaseChecks.UnifiedMod>();
+        _ = ReleaseChecks.ReadUnifiedSnapshot(catalog.RootElement, listings);
+        Check(listings[0].PublisherSourceFallback && listings[0].Source == DeveloperRepository.CollectionPublisherSource &&
+            !listings[1].PublisherSourceFallback && !listings[2].PublisherSourceFallback,
+            "the trusted publisher JSON fallback is limited to the publisher's own collection entries");
+    }
+
+    private static void VerifyRestartOutcomes()
+    {
+        Check(ManagerMod.TransactionOutcome(new[] { "FilesVerified" }, false) == "success", "normal quit reports verified files");
+        Check(ManagerMod.TransactionOutcome(new[] { "FilesVerified" }, true) == "restart-file-verified",
+            "verified files do not complete a requested restart");
+        Check(ManagerMod.TransactionOutcome(new[] { "FilesVerified", "RestartDelegated", "GameProcessObserved" }, true) == "restart-started",
+            "an observed process leaves the restart pending");
+        Check(ManagerMod.TransactionOutcome(new[] { "FilesVerified", "GameProcessObserved", "RestartFailed" }, true) == "restart-failed-applied",
+            "startup failure preserves the separate verified file result");
+        Check(ManagerMod.TransactionOutcome(new[] { "FilesVerified", "GameProcessObserved", "MainMenuReady" }, true) == "restart-ready",
+            "restart completes after the process and ready menu are observed");
+        Check(ManagerMod.TransactionOutcome(new[] { "PreflightFailed", "GameProcessObserved", "MainMenuReady" }, true) == "restart-ready-deferred",
+            "a restart with a retained plan does not report applied files");
+        Check(ManagerMod.TransactionOutcome(new[] { "PreflightFailed", "RestartFailed" }, true) == "restart-failed",
+            "a failed restart with a retained plan does not report applied files");
+    }
+
+    private static void VerifyRetainedPlanSelection(string folder)
+    {
+        string first = Path.Combine(folder, Guid.NewGuid().ToString("N") + ".json");
+        string second = Path.Combine(folder, Guid.NewGuid().ToString("N") + ".json");
+        File.WriteAllText(first, "{}");
+        File.WriteAllText(second, "{}");
+        string selected = ManagerMod.FindRetainedPlan(folder);
+        Check(selected == first || selected == second, "recovery selects a retained plan without applying it");
+        string remaining = selected == first ? second : first;
+        string archived = Path.ChangeExtension(selected, ".cancelled.json");
+        File.Move(selected, archived);
+        Check(ManagerMod.FindRetainedPlan(folder) == remaining && File.ReadAllText(remaining) == "{}",
+            "recovery finds the remaining plan after the first is archived");
+        File.Delete(remaining);
+        File.Delete(archived);
+    }
+
+    private static void VerifyStartupDependencySelection(string folder)
+    {
+        const string name = "AuditProvider";
+        ModRow Provider(string file, string version, ModState state) => new(name, version, file, state, Path.Combine(folder, file))
+        {
+            Dependencies = new(name, Version.Parse(version), new(StringComparer.OrdinalIgnoreCase), new(StringComparer.OrdinalIgnoreCase))
+        };
+        var consumer = new ModRow("AuditConsumer", "1.0.0", "AuditConsumer.dll", ModState.Enabled, Path.Combine(folder, "AuditConsumer.dll"))
+        {
+            Dependencies = new("AuditConsumer", new Version("1.0.0.0"),
+                new(StringComparer.OrdinalIgnoreCase) { [name] = new Version("2.0.0.0") }, new(StringComparer.OrdinalIgnoreCase))
+        };
+        var enabled = Provider("AuditProvider.dll", "1.0.0.0", ModState.Enabled);
+        var disabled = Provider("AuditProviderDisabled.dll", "2.0.0.0", ModState.Disabled);
+        var rows = new List<ModRow> { consumer, enabled, disabled };
+        var notices = DllPackage.InspectActiveDependencies(rows, new(), CancellationToken.None);
+        Check(notices.Exists(issue => issue.State == DllPackage.DependencyVersionMismatch && issue.InstalledVersion == "1.0.0.0"),
+            "a disabled copy cannot satisfy or hide an active provider's version mismatch");
+        var graph = DllPackage.ReadDependencies(rows, new());
+        Check(graph.DependentsInRemovalOrder(enabled).Contains(consumer) && !graph.DependentsInRemovalOrder(disabled).Contains(consumer),
+            "uninstall and startup resolve the same active copy");
     }
 
     private static void VerifyAlternativeFolderNames()

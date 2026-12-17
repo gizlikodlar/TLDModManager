@@ -542,10 +542,9 @@ namespace TldModManager
 
         private void DrawRemoved(float x, float y, float w, float bottom)
         {
-            var all = removedPackages?.FindAll(CanOfferBackupDeletion);
             if (Control(new Rect(x + w - 205, y, 205, 34), "Delete All Backups", RemoveColor,
-                !addBusy && all?.Count > 0, destructive: true))
-                OpenBackupDeletion(all, true);
+                !addBusy && removedPackages?.Exists(CanOfferBackupDeletion) == true, destructive: true))
+                OpenBackupDeletion(removedPackages.FindAll(CanOfferBackupDeletion), true);
             y += 43;
             var loadingArea = LoadingArea(x, y, w, bottom);
             if (addBusy && DrawLoadingState(loadingArea, addLoading, removedPackages == null ? "Loading local backups..." : "Preparing backup...")) return;
@@ -564,7 +563,8 @@ namespace TldModManager
             addScroll = BeginSmoothScrollView(ScrollSurface.RemovedBackups, viewport, addScroll, new Rect(0, 0, w - 16, removedPackages.Count * 65));
             try
             {
-                for (int i = 0; i < removedPackages.Count; i++)
+                int first = Mathf.Max(0, (int)(addScroll.y / 65));
+                for (int i = first; i < removedPackages.Count && i * 65 < addScroll.y + viewport.height; i++)
                 {
                     var item = removedPackages[i];
                     bool installed = rows.Exists(row => SameName(row.File, item.File) || SameName(row.Name, item.Name));

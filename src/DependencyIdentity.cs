@@ -85,7 +85,7 @@ namespace TldModManager
         }
 
         internal static List<ModRow> ResolveDependencyProviders(List<Entry> catalog, List<ModRow> inventory,
-            DependencyRequirement requirement, string id = null, bool aliasOnly = false)
+            DependencyRequirement requirement, string id = null)
         {
             id ??= DependencyCatalogId(catalog, requirement);
             var providers = new List<ModRow>();
@@ -110,7 +110,7 @@ namespace TldModManager
                     if (exactAssembly) providers.Add(row);
                     continue;
                 }
-                bool exact = !aliasOnly && (exactAssembly || UnifiedEquals(row.Name, requirement.Name));
+                bool exact = exactAssembly || UnifiedEquals(row.Name, requirement.Name);
                 if (exact && id != null && (row.PreparedDependencyId != null && row.PreparedDependencyId != id ||
                     (row.PreparedSource ?? Options(row)).Repository is string repository &&
                     !catalog.Exists(entry => entry.UnifiedId == id && UnifiedEquals(entry.Repository, repository))))

@@ -868,6 +868,7 @@ namespace TldModManager
                     {
                         CatalogVersion = current.CatalogVersion,
                         VersionSource = current.VersionSource,
+                        InstalledPrereleaseOnly = current.InstalledPrereleaseOnly,
                         ObservedFile = row.FileStamp
                     });
                     if (reviewUpdate != null && Latest(row) == reviewUpdate) BeginTransfer(row, reviewUpdate, false);
@@ -1745,10 +1746,10 @@ namespace TldModManager
             string transaction = DllPackage.Schedule(operations ?? new List<object>(), restart);
             try
             {
-                if (operations?.Count > 0)
+                if (restart || operations?.Count > 0)
                 {
-                    Notifications.Set("transaction:" + transaction, "Restart required", "Waiting for the transaction helper to verify the approved changes.",
-                        NotificationLevel.Information);
+                    Notifications.Set("transaction:" + transaction, restart ? "Restart requested" : "Mod changes queued",
+                        "Waiting for the transaction helper to verify the approved changes.", NotificationLevel.Information);
                     SaveNotifications();
                 }
                 LoggerInstance?.Msg($"{operations?.Count ?? 0} package operations scheduled for after game exit.");
@@ -1758,10 +1759,8 @@ namespace TldModManager
 
         private static void EnsureNoPendingTransaction()
         {
-            if (Directory.Exists(DllPackage.Root))
-                foreach (string path in Directory.EnumerateFiles(DllPackage.Root, "*.json"))
-                    if (Guid.TryParseExact(Path.GetFileNameWithoutExtension(path), "N", out _))
-                        throw new IOException("An interrupted transaction must be resolved before scheduling more operations.");
+            if (FindRetainedPlan(DllPackage.Root) != null)
+                throw new IOException("An interrupted transaction must be resolved before scheduling more operations.");
         }
 
         private List<object> BuildExitOperations()

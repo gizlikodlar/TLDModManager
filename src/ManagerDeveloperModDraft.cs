@@ -245,8 +245,12 @@ namespace TldModManager
                     commit ?? DeveloperRepository.BrowseSourceHistory(mod.Source),
                     commit == null ? "View history" : "View commit");
             }
-            return (developerSaved.CanSave ? "Save to GitHub updates the catalog source JSON." :
-                "The selected catalog source or release is read-only.", null, null);
+            return (developerSaved.InitializesRelease ? "Save to GitHub records this new release and your compatibility result." :
+                developerSaved.CanSave ? "Save to GitHub updates the catalog source JSON." :
+                developerSaved.MissingRelease ? developerSaved.HasWritePermission
+                    ? "This release has no matching publisher record."
+                    : "Publisher record missing. You do not have write access to this source." :
+                "The selected catalog source is read-only.", null, null);
         }
 
         private bool HasSavedDeveloperTest =>
@@ -320,7 +324,9 @@ namespace TldModManager
             Row("Saved Compatibility", CatalogCompatibility.Display(current, ReleaseChecks.GameVersion),
                 CompatibilityColor(current), loading: true);
             Row("Last Tested TLD", saved.Game, loading: true);
-            Row("Metadata Access", developerSaved.CanSave ? "Read & Write" : "Read-only",
+            Row("Metadata Access", developerSaved.InitializesRelease ? "Read & Write · New release" :
+                developerSaved.MissingRelease && developerSaved.HasWritePermission ? "Missing release record" :
+                developerSaved.CanSave ? "Read & Write" : "Read-only",
                 editable ? SuccessColor : Muted, loading: true);
 
             string repositoryUrl = "https://github.com/" + mod.Repository;

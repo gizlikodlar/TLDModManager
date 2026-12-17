@@ -1069,18 +1069,28 @@ namespace TldModManager
         internal static DependencyGraph ReadDependencies(List<ModRow> rows) => ReadDependencies(rows, new());
 
         internal static DependencyGraph ReadDependencies(List<ModRow> rows, List<ReleaseChecks.Entry> catalog,
-            Func<ModRow, DependencyRequirement, ModRow> selectedProvider = null)
+            Func<ModRow, DependencyRequirement, ModRow> selectedProvider = null) =>
+            BuildDependencyGraph(rows, catalog, selectedProvider);
+
+        private static DependencyGraph BuildDependencyGraph(List<ModRow> rows, List<ReleaseChecks.Entry> catalog,
+            Func<ModRow, DependencyRequirement, ModRow> selectedProvider = null,
+            Action<ModRow, DependencyRequirement, ModRow, string> observe = null,
+            CancellationToken token = default)
         {
             var graph = new DependencyGraph();
             var names = new Dictionary<string, List<ModRow>>(StringComparer.OrdinalIgnoreCase);
             var requirements = new Dictionary<ModRow, HashSet<DependencyRequirement>>();
+            var resolvedProviders = new Dictionary<DependencyRequirement, List<ModRow>>();
             var runtime = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            string mods = Path.TrimEndingDirectorySeparator(MelonEnvironment.ModsDirectory) + Path.DirectorySeparatorChar;
             foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())
                 if (!assembly.IsDynamic && !string.IsNullOrEmpty(assembly.Location) &&
+                    !assembly.Location.StartsWith(mods, StringComparison.OrdinalIgnoreCase) &&
                     !Inventory.IsPluginPath(assembly.Location))
                     runtime.Add(assembly.GetName().Name);
             foreach (var row in rows)
             {
+                token.ThrowIfCancellationRequested();
                 graph.Add(row);
                 if (string.IsNullOrEmpty(row.Path)) continue;
                 var required = new HashSet<DependencyRequirement>();
@@ -1126,38 +1136,58 @@ namespace TldModManager
             foreach (var entry in requirements)
                 foreach (var requirement in entry.Value)
                 {
+                    token.ThrowIfCancellationRequested();
                     string name = requirement.Name;
                     var selected = selectedProvider?.Invoke(entry.Key, requirement);
                     List<ModRow> matches = null;
-                    if (selected != null) matches = new() { selected };
-                    else if (requirement.ContentMember)
+                    try
                     {
-                        try { matches = ReleaseChecks.ResolveDependencyProviders(catalog, rows, requirement); }
-                        catch (IOException) { graph.MarkMissing(entry.Key, name + " (ownership conflict)"); continue; }
+                        if (selected != null) matches = new() { selected };
+                        else if (!resolvedProviders.TryGetValue(requirement, out matches))
+                        {
+                            if (requirement.ContentMember || requirement.AssemblyVersion == null)
+                                matches = ReleaseChecks.ResolveDependencyProviders(catalog, rows, requirement);
+                            else if (names.TryGetValue(name, out matches))
+                                matches = matches.FindAll(row => string.Equals((row.Dependencies ?? Inventory.ReadDependencyMetadata(row.Path))?.Name,
+                                    name, StringComparison.OrdinalIgnoreCase));
+                            resolvedProviders[requirement] = matches;
+                        }
                     }
-                    else if (names.TryGetValue(name, out matches) && requirement.AssemblyVersion != null)
-                        matches = matches.FindAll(row => string.Equals((row.Dependencies ?? Inventory.ReadDependencyMetadata(row.Path))?.Name,
-                            name, StringComparison.OrdinalIgnoreCase));
-                    else if (matches == null && requirement.AssemblyVersion == null)
+                    catch (IOException)
                     {
-                        try { matches = ReleaseChecks.ResolveDependencyAlias(catalog, rows, name); }
-                        catch (IOException) { graph.MarkMissing(entry.Key, name + " (ambiguous)"); continue; }
+                        string state = requirement.ContentMember ? "Ownership conflict" : "Ambiguous provider";
+                        graph.MarkMissing(entry.Key, name + " (" + state.ToLowerInvariant() + ")");
+                        observe?.Invoke(entry.Key, requirement, null, state);
+                        continue;
                     }
                     if (matches?.Count > 0)
                     {
+                        if (matches.Count > 1)
+                        {
+                            var active = matches.FindAll(row => row.State != ModState.Disabled);
+                            if (active.Count > 0) matches = active;
+                        }
                         if (matches.Count == 1)
                         {
                             if (matches[0] != entry.Key)
                             {
                                 graph.Require(entry.Key, matches[0]);
+                                observe?.Invoke(entry.Key, requirement, matches[0], null);
                                 if (Inventory.IsPluginPath(matches[0].Path) && matches[0].State == ModState.FailedToLoad)
                                     graph.MarkMissing(entry.Key, name);
                             }
                         }
-                        else graph.MarkMissing(entry.Key, name + " (ambiguous)");
+                        else
+                        {
+                            graph.MarkMissing(entry.Key, name + " (ambiguous)");
+                            observe?.Invoke(entry.Key, requirement, null, "Ambiguous provider");
+                        }
                     }
                     else if (requirement.ContentMember || !runtime.Contains(name) && !HasRuntimeAssembly(name))
+                    {
                         graph.MarkMissing(entry.Key, name);
+                        observe?.Invoke(entry.Key, requirement, null, MissingDependency);
+                    }
                 }
             return graph;
         }

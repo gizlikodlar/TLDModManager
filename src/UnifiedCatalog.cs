@@ -19,6 +19,7 @@ namespace TldModManager
             internal bool Community { get; init; } = false;
             internal string Source { get; init; } = null;
             internal string SourceName { get; init; } = null;
+            internal bool PublisherSourceFallback { get; init; } = false;
             internal string Stable { get; init; } = null;
             internal string Prerelease { get; init; } = null;
             internal string StableTag { get; init; } = null;
@@ -61,14 +62,18 @@ namespace TldModManager
                 }
                 string[] declaredDependencies = UnifiedNames(row, "dependencies");
                 row.TryGetProperty("compatibility", out var evidence);
+                row.TryGetProperty("origins", out var origins);
+                string source = UnifiedField(row, "metadataSource");
+                bool publisherSourceFallback = source == null && HasOrigin(origins, "collection") &&
+                    repo.StartsWith(DeveloperRepository.CollectionPublisher + "/", StringComparison.OrdinalIgnoreCase);
                 var listing = new UnifiedMod(id, repo, name, selector, declaredDependencies)
                 {
                     Author = UnifiedField(row, "author"),
                     Aliases = catalogAliases,
-                    Community = row.TryGetProperty("origins", out var origins) && origins.ValueKind == JsonValueKind.Array &&
-                        ContainsCommunity(origins),
-                    Source = UnifiedField(row, "metadataSource"),
+                    Community = HasOrigin(origins, "community"),
+                    Source = publisherSourceFallback ? DeveloperRepository.CollectionPublisherSource : source,
                     SourceName = UnifiedField(row, "metadataName"),
+                    PublisherSourceFallback = publisherSourceFallback,
                     TestedVersion = UnifiedField(evidence, "version"),
                     TestedGame = UnifiedField(evidence, "game"),
                     TestedLoader = UnifiedField(evidence, "loader"),
@@ -568,10 +573,11 @@ namespace TldModManager
                 "/" + repo + "/releases/download/" + tag + "/" + file, StringComparison.OrdinalIgnoreCase);
         }
 
-        private static bool ContainsCommunity(JsonElement origins)
+        private static bool HasOrigin(JsonElement origins, string expected)
         {
+            if (origins.ValueKind != JsonValueKind.Array) return false;
             foreach (var origin in origins.EnumerateArray())
-                if (origin.ValueKind == JsonValueKind.String && origin.GetString() == "community") return true;
+                if (origin.ValueKind == JsonValueKind.String && origin.GetString() == expected) return true;
             return false;
         }
 

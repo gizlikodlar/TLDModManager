@@ -384,9 +384,6 @@ namespace TldModManager
                     yield return name;
         }
 
-        internal static List<ModRow> ResolveDependencyAlias(List<Entry> catalog, List<ModRow> inventory, string name) =>
-            ResolveDependencyProviders(catalog, inventory, new(name), aliasOnly: true);
-
         internal static Dictionary<string, Version> RequiredDependencies(List<Entry> catalog, ModRow row,
             Inventory.DependencyMetadata metadata)
         {

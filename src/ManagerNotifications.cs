@@ -21,6 +21,7 @@ namespace TldModManager
         private List<ReleaseChecks.Entry> dependencyCatalog;
         private bool dependencyScanRequested;
         private Task<Dictionary<string, string>> journalScan;
+        private bool restartMenuReported;
         private float nextJournalScan;
         private float nextNotificationTick, nextNotificationSave;
 
@@ -200,6 +201,53 @@ namespace TldModManager
             { return false; }
         }
 
+        private void ReportRestartMenuReady()
+        {
+            if (restartMenuReported) return;
+            restartMenuReported = true;
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    using var game = System.Diagnostics.Process.GetCurrentProcess();
+                    string root = DllPackage.Root;
+                    Directory.CreateDirectory(root);
+                    string draft = Path.Combine(root, Guid.NewGuid().ToString("N") + ".ready.tmp");
+                    try
+                    {
+                        File.WriteAllText(draft, FormattableString.Invariant($"{game.Id}|{game.StartTime.ToUniversalTime().Ticks}"));
+                        File.Move(draft, Path.Combine(root, "MainMenuReady.txt"), overwrite: true);
+                    }
+                    finally { File.Delete(draft); }
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException or
+                    System.ComponentModel.Win32Exception)
+                { operationEvents.Enqueue(() => LoggerInstance.Warning("Restart menu acknowledgement: " + error.Message)); }
+            });
+        }
+
+        internal static string TransactionOutcome(IEnumerable<string> phases, bool restart)
+        {
+            bool applied = false, launched = false;
+            foreach (string phase in phases)
+                switch (phase)
+                {
+                    case "FilesVerified": applied = true; break;
+                    case "RecoveryVerified:Complete":
+                    case "MixedRecoveryVerified:Complete": return "success";
+                    case "RecoveryVerified:Rollback":
+                    case "MixedRecoveryVerified:Rollback": return "rollback";
+                    case "Cancelled": return "cancelled";
+                    case "RestartDelegated": restart = true; break;
+                    case "GameProcessObserved": launched = true; break;
+                    case "MainMenuReady" when launched: return applied ? "restart-ready" : "restart-ready-deferred";
+                    case "RestartFailed": return applied ? "restart-failed-applied" : "restart-failed";
+                }
+            if (!applied) return null;
+            if (!restart) return "success";
+            return launched ? "restart-started" : "restart-file-verified";
+        }
+
         private void UpdateTransactionNotices()
         {
             const string prefix = "transaction:";
@@ -209,13 +257,24 @@ namespace TldModManager
                 if (journalScan.IsCompletedSuccessfully)
                     foreach (var result in journalScan.Result)
                     {
-                        Notifications.Remove(result.Key);
                         var (title, detail, level) = result.Value switch
                         {
                             "cancelled" => ("Transaction cancelled", "The plan was archived before any mod files were applied.", NotificationLevel.Information),
                             "rollback" => ("Transaction rolled back", "The helper verified the restored file state.", NotificationLevel.Success),
+                            "restart-started" => ("Game process started", "Steam started the game. Waiting for the Manager to reach the main menu.", NotificationLevel.Information),
+                            "restart-file-verified" => ("Files verified", "The helper verified the queued changes. Waiting for Steam to start the game.", NotificationLevel.Information),
+                            "restart-ready" => ("Game restart complete", "The helper verified the files, Steam started the game, and the Manager reached the main menu.", NotificationLevel.Success),
+                            "restart-ready-deferred" => ("Game restarted with changes pending", "The Manager reached the main menu. Review the retained transaction before trying to apply the changes again.", NotificationLevel.Warning),
+                            "restart-failed-applied" => ("Game restart failed", "The helper verified the files. It could not confirm that the restarted game reached the main menu.", NotificationLevel.Warning),
+                            "restart-failed" => ("Game restart failed", "The requested restart could not be confirmed. Review any retained transaction before trying again.", NotificationLevel.Warning),
                             _ => ("Mod changes applied", "The helper verified the queued changes.", NotificationLevel.Success)
                         };
+                        if (result.Value is "restart-started" or "restart-file-verified")
+                        {
+                            PublishNotification(result.Key, title, detail, level);
+                            continue;
+                        }
+                        Notifications.Remove(result.Key);
                         PublishNotification("outcome:" + result.Key, title, detail, level,
                             action: result.Value == "success" ? "updates" : null);
                         Notifications.Set("outcome:" + result.Key, null, null, default);
@@ -238,28 +297,25 @@ namespace TldModManager
                     try
                     {
                         if (!File.Exists(journal)) continue;
+                        var phases = new List<string>();
+                        DateTimeOffset last = default;
                         foreach (string line in File.ReadLines(journal))
                         {
                             using var record = System.Text.Json.JsonDocument.Parse(line);
-                            if (!record.RootElement.TryGetProperty("Phase", out var phase)) continue;
-                            switch (phase.GetString())
-                            {
-                                case "FilesVerified":
-                                case "RecoveryVerified:Complete":
-                                case "MixedRecoveryVerified:Complete":
-                                    results[item.Key] = "success";
-                                    break;
-                                case "RecoveryVerified:Rollback":
-                                case "MixedRecoveryVerified:Rollback":
-                                    results[item.Key] = "rollback";
-                                    break;
-                                case "Cancelled":
-                                    results[item.Key] = "cancelled";
-                                    break;
-                            }
+                            if (record.RootElement.TryGetProperty("Phase", out var phase)) phases.Add(phase.GetString());
+                            if (record.RootElement.TryGetProperty("Time", out var time) && time.TryGetDateTimeOffset(out var timestamp))
+                                last = timestamp;
                         }
+                        string outcome = TransactionOutcome(phases, item.Title is "Restart requested" or "Files verified" or "Game process started");
+                        if ((outcome is "restart-started" or "restart-file-verified") && last != default &&
+                            DateTimeOffset.UtcNow - last > TimeSpan.FromMinutes(4))
+                            outcome = "restart-failed-applied";
+                        if (outcome != null) results[item.Key] = outcome;
                     }
-                    catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Text.Json.JsonException) { }
+                    catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)
+                    {
+                        // The helper may still be writing the last line. Keep the notice active and retry the journal.
+                    }
                 }
                 return results;
             });

@@ -28,6 +28,7 @@ namespace TldModManager
         private string[] installedCategoryChoices = { "All Categories" };
         private Vector2 installedCategoryScroll;
         private GUIStyle installedTitleStyle;
+        private GUIStyle installedVersionStyle;
         private enum InstalledStatusFilter { All, Updates, Pending, Enabled, Disabled, Failed }
         private static readonly string[] InstalledStatusLabels =
             { "Installed", "Updates Available", "Pending Restart", "Enabled", "Disabled", "Failed" };
@@ -56,7 +57,8 @@ namespace TldModManager
                     else categories.UnionWith(values);
                     string version = string.IsNullOrEmpty(row.Version) ? "Unknown" : "v" + row.Version;
                     noteMeasure.text = version;
-                    float versionWidth = Mathf.Min(155, LabelStyle(17, false, TextAnchor.MiddleLeft).CalcSize(noteMeasure).x + 1);
+                    installedVersionStyle ??= new GUIStyle(LabelStyle(17, false, TextAnchor.MiddleLeft)) { wordWrap = false };
+                    float versionWidth = installedVersionStyle.CalcSize(noteMeasure).x + 2;
                     installedItems.Add(new InstalledItem(row, values, version, versionWidth, categoryIcons[icon]));
                 }
                 if (installedCategory != null && !categories.Contains(installedCategory)) installedCategory = null;
@@ -333,8 +335,10 @@ namespace TldModManager
             installedTitleStyle ??= new GUIStyle(LabelStyle(23, true, TextAnchor.UpperLeft)) { wordWrap = true };
             installedTitleStyle.normal.textColor = Ink;
             GUI.Label(title, row.Name ?? row.File ?? "Unknown mod", installedTitleStyle);
-            var version = new Rect(title.x, area.y + 60, item.VersionWidth, 26);
-            Text(version, item.VersionText, 17, Muted);
+            float versionSpace = Mathf.Max(0, textRight - title.x - 220);
+            var version = new Rect(title.x, area.y + 60, Mathf.Min(item.VersionWidth, versionSpace), 26);
+            installedVersionStyle.normal.textColor = Muted;
+            GUI.Label(version, item.VersionText, installedVersionStyle);
             var inline = new Rect(version.xMax + 12, version.y, textRight - version.xMax - 12, version.height);
             if (!DrawOperation(row, release, inline))
                 DrawInlineStatus(ref inline, status, color);
