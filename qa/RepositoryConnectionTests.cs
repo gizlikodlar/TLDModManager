@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.IO.Compression;
 using System.Text.Json;
 using System.Threading;
 using Mono.Cecil;
@@ -87,6 +88,10 @@ internal static class RepositoryConnectionTests
             Reject(() => DllPackage.VerifyIdentity(row, stable, row.Version), "tag and DLL version mismatch rejected");
             VerifyDependencyIdentity(stable, wrong, folder);
             VerifyCatalogPluginProjections(asset);
+            VerifyPackagePlanEvidence();
+            VerifyStandaloneOwnershipRecheck(folder);
+            VerifyContentArchives(folder);
+            VerifyRetainedVariant(folder, asset);
             if (args.Length > 1) AuditCatalogDependencies(args[1]);
         }
         finally
@@ -96,9 +101,165 @@ internal static class RepositoryConnectionTests
             File.Delete(Path.Combine(folder, "wrong.dll"));
             File.Delete(Path.Combine(folder, "author.dll"));
             File.Delete(Path.Combine(folder, "RequiredContent.modcomponent"));
+            foreach (string name in new[] { "Fixture.modcomponent", "content.zip", "wrapped.zip", "wrapped.zip.content.stage", "variant.stage" })
+                File.Delete(Path.Combine(folder, name));
             Directory.Delete(folder);
         }
         Console.WriteLine($"{passed}/{passed} passed");
+    }
+
+    private static void VerifyPackagePlanEvidence()
+    {
+        const string repository = "example/package";
+        string digest = new('a', 64);
+        object Asset(long id, string file, string tag, string repo, string hash) => new
+        {
+            id, name = file, url = $"https://github.com/{repo}/releases/download/{tag}/{file}", size = 100,
+            sha256 = hash
+        };
+        ReleaseChecks.Entry Read(string file, string tag, string membership, params object[] siblings)
+        {
+            var release = new
+            {
+                releaseId = 10, tag, version = "1.0.0", packageMembership = membership,
+                asset = Asset(11, file, tag, repository, digest), otherAssets = siblings
+            };
+            using var document = JsonDocument.Parse(JsonSerializer.Serialize(new
+            {
+                schemaVersion = 1,
+                mods = new[] { new { id = "45f8e513-8994-4ec1-a85f-37d039f7bf26", repository, name = "Fixture",
+                    status = "matched", channels = new { stable = release } } }
+            }));
+            return ReleaseChecks.ReadUnifiedEntries(document.RootElement)[0];
+        }
+
+        const string previewFile = "Language.rar", tag = "v1.0.0", fileName = "Fixture.dll";
+        var alternate = Asset(12, previewFile, tag, repository, new string('b', 64));
+        var plan = Read(fileName, tag, "requiresReview", alternate);
+        Check(plan.ArchiveAlternative.HasValue && !ReleaseChecks.HasUnifiedPackagePlan(plan),
+            "an exact archive can be reviewed without promoting unresolved release membership");
+        var row = new ModRow(plan.Name, plan.Version, plan.File, ModState.Enabled, null);
+        var layout = new DllPackage.ArchiveLayout { Folder = "", Main = plan.File, Version = plan.Version, PublishedTag = plan.Tag };
+        var member = new DllPackage.ManagedPackageMember(plan.File, "EntryPoint", 100, plan.UnifiedReleaseAsset.Digest);
+        var ownership = new DllPackage.InstalledPackage("receipt", digest, digest, layout, false, new[] { member });
+        Check(ReleaseChecks.MatchesManualPackage(plan, row, plan.Repository), "an unowned DLL still follows the manual package check");
+        row.PackageIntegrity = new(ownership, DllPackage.PackageIntegrityState.Verified, Array.Empty<DllPackage.DamagedPackageMember>());
+        Check(!ReleaseChecks.MatchesManualPackage(plan, row, plan.Repository) &&
+            ReleaseChecks.MatchesManualPackage(plan with { Tag = "v2.0.0" }, row, plan.Repository),
+            "only exact verified ownership clears the manual label after restart");
+        Check(ManagerMod.SelectBrowseRelease(plan with { UnifiedId = null, ArchiveAlternative = null }, new() { plan })
+            .ArchiveAlternative == plan.ArchiveAlternative, "Browse Mods preserves the exact alternative evidence");
+        Check(!Read(fileName, tag, "requiresReview", alternate, Asset(13, "GameData.zip", tag, repository, digest)).ArchiveAlternative.HasValue,
+            "multiple unclassified assets need publisher evidence");
+        Check(!Read(fileName, tag, "requiresReview", Asset(12, previewFile, tag, "example/other", digest)).ArchiveAlternative.HasValue,
+            "an alternative from a different repository is rejected");
+        Check(!Read(fileName, tag, "requiresReview", Asset(12, previewFile, "v2.0.0", repository, digest)).ArchiveAlternative.HasValue,
+            "an alternative from a different tag is rejected");
+        Check(!Read(fileName, tag, "requiresReview", Asset(11, previewFile, tag, repository, digest)).ArchiveAlternative.HasValue &&
+            !Read(fileName, tag, "requiresReview", Asset(12, previewFile, tag, repository, null)).ArchiveAlternative.HasValue,
+            "an alternative needs a distinct asset ID and published SHA-256");
+        Check(ReleaseChecks.HasUnifiedPackagePlan(Read("Fixture.modcomponent", "ContentRelease", "singleModComponent")) &&
+            !ReleaseChecks.HasUnifiedPackagePlan(Read("Fixture.modcomponent", "ContentRelease", "singleModComponent", alternate)) &&
+            !ReleaseChecks.HasUnifiedPackagePlan(Read(fileName, tag, "singleModComponent")),
+            "verified content plans retain their exact non-numeric tag, asset type and membership");
+    }
+
+    private static void VerifyContentArchives(string folder)
+    {
+        string raw = Path.Combine(folder, "Fixture.modcomponent"), direct = Path.Combine(folder, "content.zip"),
+            wrapped = Path.Combine(folder, "wrapped.zip");
+        using (var stream = File.Open(raw, FileMode.CreateNew))
+        using (var zip = new ZipArchive(stream, ZipArchiveMode.Create))
+        using (var build = new StreamWriter(zip.CreateEntry("BuildInfo.json").Open()))
+            build.Write("{\"Name\":\"FixtureContent\",\"Author\":\"TestAuthor\",\"Version\":\"1.0.0\"}");
+        File.Copy(raw, direct);
+        var source = new DllPackage.ContentMetadata("Fixture Content Display Name", "TestAuthor", "example/package", Array.Empty<string>())
+            { DeclaredName = "FixtureContent", ArchiveAsset = "content.zip" };
+
+        DllPackage.ArchiveLayout Stage(string path, DllPackage.ContentMetadata metadata, string expected = null) =>
+            DllPackage.TryStageContentArchive(path, false, DllPackage.Digest(path), "1.0.0", metadata, expected, CancellationToken.None)
+                .GetAwaiter().GetResult();
+
+        var directPlan = Stage(direct, source);
+        Check(directPlan.Main == "content.modcomponent" && directPlan.Files[0].Staged == direct &&
+            directPlan.Content.Name == source.Name && directPlan.Content.Dependencies.Length == 1,
+            "a pinned DLL-free ZIP retains its payload, display name and content loader requirement");
+        Reject(() => Stage(direct, null), "an unverified content archive remains manual");
+        Reject(() => Stage(direct, source, "unrelated.modcomponent"), "content reinstall cannot change its target");
+        void AddContent(string member, ZipArchiveMode mode)
+        {
+            using var stream = File.Open(wrapped, FileMode.OpenOrCreate);
+            using var zip = new ZipArchive(stream, mode);
+            using var input = File.OpenRead(raw);
+            using var output = zip.CreateEntry(member).Open();
+            input.CopyTo(output);
+        }
+        AddContent("Contents/Fixture.modcomponent", ZipArchiveMode.Create);
+        var wrappedPlan = Stage(wrapped, source);
+        Check(wrappedPlan.Main == "Fixture.modcomponent" && wrappedPlan.Files[0].Hash == DllPackage.Digest(raw) &&
+            wrappedPlan.Files[0].Staged != wrapped, "a pinned wrapper stages only its verified content member");
+        AddContent("Contents/Another.modcomponent", ZipArchiveMode.Update);
+        Reject(() => Stage(wrapped, source), "a wrapper with two unclassified content payloads stays manual");
+    }
+
+    private static void VerifyStandaloneOwnershipRecheck(string folder)
+    {
+        var directories = new DllPackage.PackageDirectories(folder, folder, folder);
+        Directory.CreateDirectory(directories.Ownership);
+        string file = Path.Combine(folder, "Reviewed.dll"), receipt = Path.Combine(directories.Ownership, "single-Reviewed.dll.json");
+        try
+        {
+            File.WriteAllText(file, "first payload");
+            long size = new FileInfo(file).Length;
+            string digest = DllPackage.Digest(file);
+            var member = new DllPackage.ManagedPackageMember("Reviewed.dll", "EntryPoint", size, digest);
+            var manifest = new DllPackage.ManagedPackageManifest(1, digest, "1.0.0", new[] { member }) { PublishedTag = "v1.0.0" };
+            File.WriteAllText(receipt, JsonSerializer.Serialize(manifest));
+            var row = new ModRow("Reviewed", "1.0.0", "Reviewed.dll", ModState.Enabled, file);
+            Check(row.PackageIntegrity == null && DllPackage.RecheckStandaloneOwnership(directories, row, size)?.State ==
+                DllPackage.PackageIntegrityState.Verified, "pending removal can verify exact standalone ownership from disk");
+            File.WriteAllText(file, "other payload");
+            Check(DllPackage.RecheckStandaloneOwnership(directories, row, size)?.State == DllPackage.PackageIntegrityState.Modified,
+                "same-size changes cannot reuse previous standalone ownership at shutdown");
+        }
+        finally
+        {
+            File.Delete(receipt);
+            File.Delete(file);
+            Directory.Delete(directories.Ownership);
+        }
+    }
+
+    private static void VerifyRetainedVariant(string folder, DllPackage.Asset example)
+    {
+        string path = Path.Combine(folder, "variant.stage");
+        DllPackage.Asset StageFixture()
+        {
+            File.WriteAllText(path, "verified archive fixture");
+            return example with { Digest = DllPackage.Digest(path), Size = new FileInfo(path).Length };
+        }
+        var asset = StageFixture();
+        using (var archive = new DllPackage.VerifiedVariantArchive(path, asset, CancellationToken.None))
+        {
+            Reject(() => archive.Take(asset with { Url = new Uri("https://github.com/example/other/archive.zip") },
+                CancellationToken.None).GetAwaiter().GetResult(), "variant selection requires the exact release URL");
+            Check(archive.Take(asset, CancellationToken.None).GetAwaiter().GetResult() == path,
+                "variant selection transfers ownership of the same staged file");
+        }
+        Check(File.Exists(path), "disposing the prior owner preserves a transferred stage");
+        asset = StageFixture();
+        using (var archive = new DllPackage.VerifiedVariantArchive(path, asset, CancellationToken.None))
+        {
+            File.WriteAllText(path, "tampered archive fixture");
+            Reject(() => archive.Take(asset, CancellationToken.None).GetAwaiter().GetResult(),
+                "changed staging bytes fail verification on reuse");
+        }
+        Check(!File.Exists(path), "a rejected stage is removed");
+        asset = StageFixture();
+        using var shutdown = new CancellationTokenSource();
+        using var pending = new DllPackage.VerifiedVariantArchive(path, asset, shutdown.Token);
+        shutdown.Cancel();
+        Check(!File.Exists(path), "shutdown discards a held variant before the next game session");
     }
 
     private static void VerifyLoaderVersionSemantics()

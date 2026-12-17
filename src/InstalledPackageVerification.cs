@@ -223,6 +223,26 @@ namespace TldModManager
             return new(package, state, damage);
         }
 
+        internal static InstalledPackageIntegrity RecheckStandaloneOwnership(PackageDirectories directories, ModRow row, long expectedSize)
+        {
+            if (row.ManagedPlugin || string.IsNullOrEmpty(row.File) || !SafeArchiveSegment(row.File) ||
+                !row.File.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) ||
+                !SamePackagePath(row.Path, Path.Combine(directories.Mods, row.File))) return null;
+            string receipt = Path.Combine(directories.Ownership, "single-" + row.File + ".json");
+            try
+            {
+                if (!File.Exists(receipt)) return null;
+                string path = VerifiedPackagePath(directories.Mods, row.File);
+                if (new FileInfo(path).Length != expectedSize) return null;
+                return InspectInstalledPackage(directories, ReadInstalledPackageReceipt(directories, receipt), full: true, CancellationToken.None);
+            }
+            catch (Exception error) when (IsOwnershipReadError(error))
+            {
+                System.Diagnostics.Trace.TraceWarning("Standalone package ownership recheck: " + error.Message);
+                return null;
+            }
+        }
+
         internal static PackageVerificationSummary VerifyInstalledPackages(PackageDirectories directories, List<ModRow> rows,
             IReadOnlySet<string> pending, bool full, CancellationToken token)
         {

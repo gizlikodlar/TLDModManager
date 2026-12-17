@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
+using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -13,6 +14,104 @@ namespace TldModManager
 {
     internal static partial class DllPackage
     {
+        // An on-demand proof reads only a small alternate executable. The install limits are independent.
+        private const long AlternativeInspectionBytes = 16 * 1024 * 1024;
+
+        internal static bool CanInspectReleaseAlternative(long primary, long alternate) =>
+            primary is > 0 and <= AlternativeInspectionBytes && alternate is > 0 and <= AlternativeInspectionBytes;
+
+        internal static async Task VerifyReleaseAlternative(Asset alternative, string file, string primaryPath,
+            PackageIdentity identity, CancellationToken token)
+        {
+            string archive = await Stage(null, alternative, (_, _) => { }, () => { }, token).ConfigureAwait(false);
+            string staged = archive + ".alternative.stage";
+            try
+            {
+                string name = Uri.UnescapeDataString(alternative.Url.Segments[^1]);
+                if (Path.GetExtension(name).Equals(".zip", StringComparison.OrdinalIgnoreCase))
+                {
+                    using var zip = OpenVerifiedZip(archive);
+                    var member = OnlyAlternativeDll(zip.Entries, entry =>
+                        {
+                            if (((entry.ExternalAttributes >> 16) & 0xF000) == 0xA000 ||
+                                (entry.ExternalAttributes & (int)FileAttributes.ReparsePoint) != 0)
+                                throw UnsupportedPackage("The alternative archive contains a linked member.");
+                            return entry.FullName;
+                        }, entry => entry.Length,
+                        entry => entry.FullName.EndsWith("/", StringComparison.Ordinal), file);
+                    await StageArchiveEntry(member, staged, new byte[64 * 1024], token).ConfigureAwait(false);
+                }
+                else
+                {
+                    _ = EmbeddedDependencies.Load("SharpCompress");
+                    ReadCompressedAlternative(archive, name, file, staged, token);
+                }
+
+                token.ThrowIfCancellationRequested();
+                var alternate = InspectInstallForReview(staged, identity.Version, new(), true);
+                using var primary = ReadPackageAssembly(primaryPath);
+                using var secondary = ReadPackageAssembly(staged);
+                if (identity.Plugin || alternate.Plugin || identity.Name != alternate.Name || identity.Author != alternate.Author ||
+                    identity.Assembly != alternate.Assembly || identity.TargetGame != alternate.TargetGame ||
+                    identity.Assembly + ".dll" != file || primary.Name.FullName != secondary.Name.FullName ||
+                    !new HashSet<string>(primary.MainModule.AssemblyReferences.Select(reference => reference.FullName), StringComparer.Ordinal)
+                        .SetEquals(secondary.MainModule.AssemblyReferences.Select(reference => reference.FullName)) ||
+                    !new HashSet<string>(identity.RequiredMods, StringComparer.OrdinalIgnoreCase).SetEquals(alternate.RequiredMods))
+                    throw UnsupportedPackage("The alternative archive does not contain the same mod identity and dependencies as the primary DLL.");
+            }
+            finally
+            {
+                DiscardStaging(staged);
+                DiscardStaging(archive);
+            }
+        }
+
+        private static T OnlyAlternativeDll<T>(IEnumerable<T> entries, Func<T, string> name, Func<T, long> length,
+            Func<T, bool> directory, string file) where T : class
+        {
+            T dll = null;
+            string folder = null, dllFolder = null;
+            foreach (T entry in entries)
+            {
+                string path = name(entry);
+                if (directory(entry))
+                {
+                    string candidate = path.TrimEnd('/');
+                    if (folder != null || length(entry) != 0 || !SafeAlternativeFolder(candidate))
+                        throw UnsupportedPackage("The alternative archive has an ambiguous directory layout.");
+                    folder = candidate;
+                    continue;
+                }
+                string[] parts = path.Split('/');
+                if (dll != null || length(entry) is <= 0 or > AlternativeInspectionBytes ||
+                    parts.Length > 2 || parts[^1] != file || parts.Length == 2 && !SafeAlternativeFolder(parts[0]))
+                    throw UnsupportedPackage("The alternative archive is not a single replacement for the primary DLL.");
+                dll = entry;
+                dllFolder = parts.Length == 2 ? parts[0] : "";
+            }
+            if (dll == null || folder != null && folder != dllFolder)
+                throw UnsupportedPackage("The alternative archive has no unambiguous replacement DLL.");
+            return dll;
+        }
+
+        private static bool SafeAlternativeFolder(string name) => SafeArchiveSegment(name) ||
+            // A localized folder name is only inspected. The proof always writes to a generated staging path.
+            name.Length is > 0 and <= 150 && name.All(char.IsLetterOrDigit) && name.Any(c => c > 127);
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void ReadCompressedAlternative(string archive, string name, string file, string staged, CancellationToken token)
+        {
+            using var input = File.OpenRead(archive);
+            using var compressed = ArchiveFactory.OpenArchive(input, ReaderOptions.ForExternalStream);
+            var format = Path.GetExtension(name).ToLowerInvariant() == ".rar" ? ArchiveType.Rar : ArchiveType.SevenZip;
+            if (compressed.Type != format || compressed.IsEncrypted || !compressed.IsComplete)
+                throw UnsupportedPackage("The alternative archive is incomplete, encrypted or has a mismatched format.");
+            var member = OnlyAlternativeDll(compressed.Entries, DecoderPath, entry => entry.Size, entry => entry.IsDirectory, file);
+            using var stream = member.OpenEntryStream();
+            StageArchiveEntry(stream, member.Size, unchecked((uint)member.Crc), staged,
+                new byte[64 * 1024], token).GetAwaiter().GetResult();
+        }
+
         internal static bool IsPackageArchive(string path) =>
             Path.GetExtension(path)?.ToLowerInvariant() is ".zip" or ".rar" or ".7z";
 
@@ -123,18 +222,6 @@ namespace TldModManager
                 throw new IOException("Linked, split, encrypted or unnamed archive entries are unsupported.");
             string name = entry.Key.Replace('\\', '/');
             return entry.IsDirectory && !name.EndsWith("/", StringComparison.Ordinal) ? name + "/" : name;
-        }
-
-        internal static bool IsContentArchive(string path, bool normalizedArchive = false)
-        {
-            using var zip = OpenVerifiedZip(path, normalizedArchive: normalizedArchive);
-            bool buildInfo = false;
-            foreach (var file in zip.Entries)
-            {
-                if (file.FullName.EndsWith(".dll", StringComparison.OrdinalIgnoreCase)) return false;
-                buildInfo |= file.FullName.Equals("buildinfo.json", StringComparison.OrdinalIgnoreCase);
-            }
-            return buildInfo;
         }
 
         internal static async Task<(string File, string Path, ArchiveLayout Layout)> StagePackageArchive(

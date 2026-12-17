@@ -853,9 +853,9 @@ namespace TldModManager
             ShowAdd(AddPage.Closed);
         }
 
-        private bool CanUninstallPackage(ModRow row) => !IsManager(row) &&
+        private bool CanUninstallPackage(ModRow row, bool recheckOwnership = false) => !IsManager(row) &&
             !row.ComponentActivationMismatch && !row.HasUnverifiedGeneratedComponents &&
-            (row.ManagedFlatPackage || row.HasGeneratedComponents || CanManage(row));
+            (row.ManagedFlatPackage || row.HasGeneratedComponents || CanManage(row, recheckOwnership));
 
         private static RemovalPlan CreateRemovalPlan(ModRow root, List<ModRow> ordered, bool removeDependents) =>
             new(root, removeDependents ? ordered : ordered.FindAll(IsEnabled), removeDependents);
@@ -913,14 +913,14 @@ namespace TldModManager
                     throw new IOException($"The pending package {dependent.Name} requires {plan.Root.Name} or one of its dependent mods. Resolve that change before confirming.");
         }
 
-        private void ValidateRemovalPlan(RemovalPlan plan)
+        private void ValidateRemovalPlan(RemovalPlan plan, bool recheckOwnership = false)
         {
             Check(plan.Root);
             foreach (var dependent in plan.Dependents) Check(dependent);
 
             void Check(ModRow row)
             {
-                if (plan.Removes(row) ? !CanUninstallPackage(row) : !CanMoveActivation(row))
+                if (plan.Removes(row) ? !CanUninstallPackage(row, recheckOwnership) : !CanMoveActivation(row))
                 {
                     var action = plan.Removes(row) ? "uninstall" : "disable";
                     throw new IOException($"Mod Manager cannot safely {action} {row.Name}. Review that package before continuing.");

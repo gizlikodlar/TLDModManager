@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
+using System.Threading.Tasks;
 using System.Security.Cryptography;
 using System.Threading;
 using UnityEngine;
@@ -13,12 +14,57 @@ namespace TldModManager
         internal sealed class ArchiveVariantRequired : IOException
         {
             internal string Digest { get; set; }
+            internal VerifiedVariantArchive Archive { get; set; }
             internal VariantInstructions Instructions { get; set; }
             internal readonly string[] Options;
             internal ArchiveVariantRequired(Dictionary<string, string>.KeyCollection options)
                 : base("This archive has alternative packages. Select one installation variant.")
             {
                 Options = new List<string>(options).ToArray();
+            }
+        }
+
+        internal sealed class VerifiedVariantArchive : IDisposable
+        {
+            private string path;
+            private readonly Asset source;
+            private readonly CancellationTokenRegistration shutdown;
+
+            internal VerifiedVariantArchive(string path, Asset source, CancellationToken shutdownToken)
+            {
+                this.path = path;
+                this.source = source;
+                shutdown = shutdownToken.Register(Release);
+            }
+
+            internal async Task<string> Take(Asset asset, CancellationToken token)
+            {
+                if (source.Url != asset.Url || source.Digest != asset.Digest || source.Size != asset.Size ||
+                    source.Version != asset.Version || source.Prerelease != asset.Prerelease)
+                    throw new IOException("The release changed after variant selection. Start the installation again.");
+                string staged = Interlocked.Exchange(ref path, null);
+                if (staged == null) throw new IOException("The verified archive is no longer staged. Start the installation again.");
+                try
+                {
+                    CheckImportPath(Path.GetDirectoryName(staged));
+                    CheckImportPath(staged);
+                    if (new FileInfo(staged).Length != asset.Size || await PackageDigest(staged, token).ConfigureAwait(false) != asset.Digest)
+                        throw new IOException("The staged archive changed after variant selection. Start the installation again.");
+                    return staged;
+                }
+                catch { DiscardStaging(staged); throw; }
+            }
+
+            private void Release()
+            {
+                string staged = Interlocked.Exchange(ref path, null);
+                if (staged != null) DiscardStaging(staged);
+            }
+
+            public void Dispose()
+            {
+                shutdown.Dispose();
+                Release();
             }
         }
 
@@ -142,6 +188,7 @@ namespace TldModManager
     {
         private ReleaseChecks.Entry? variantCatalogEntry;
         private string variantDigest;
+        private DllPackage.VerifiedVariantArchive variantArchive;
         private string[] archiveVariantOptions;
         private DllPackage.VariantInstructions variantInstructions;
         private string variantRecommendation, variantRecommendationReason;
@@ -149,6 +196,8 @@ namespace TldModManager
 
         private void CloseArchiveVariants()
         {
+            variantArchive?.Dispose();
+            variantArchive = null;
             variantCatalogEntry = null;
             variantDigest = null;
             archiveVariantOptions = null;
@@ -201,8 +250,10 @@ namespace TldModManager
             string digest = variantDigest;
             void Choose(string variant)
             {
+                var archive = variantArchive;
+                variantArchive = null;
                 CloseArchiveVariants();
-                PrepareCatalogInstall(entry, variant, digest);
+                PrepareCatalogInstall(entry, variant, digest, variantArchive: archive);
             }
 
             var rows = new List<DialogRow>

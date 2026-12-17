@@ -231,6 +231,7 @@ namespace TldModManager
                 RequiresMultipleFiles = verifiedPackage ? best.RequiresMultipleFiles :
                     entry.RequiresMultipleFiles || best.RequiresMultipleFiles,
                 PackageMembership = best.PackageMembership, UnifiedReleaseAsset = best.UnifiedReleaseAsset,
+                ArchiveAlternative = best.ArchiveAlternative,
                 UnifiedAssembly = best.UnifiedAssembly, InspectedAssetAssembly = best.InspectedAssetAssembly,
                 VerifiedContentMembers = best.VerifiedContentMembers,
                 IdentityAliases = best.IdentityAliases, RequiresDlc = best.RequiresDlc,

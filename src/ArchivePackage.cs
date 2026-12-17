@@ -122,26 +122,9 @@ namespace TldModManager
                     if (relative == "manifest.json" && entry.Length > 1024 * 1024)
                         throw new IOException("The archive manifest exceeds the 1 MiB size limit.");
                     string staged = archive + "." + files.Count + ".stage";
-                    using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-                    using (var input = entry.Open())
-                    using (var output = File.Open(staged, FileMode.CreateNew))
-                    {
-                        files.Add(new ArchiveFile(relative, staged, null));
-                        long total = 0;
-                        uint crc = uint.MaxValue;
-                        int count;
-                        while ((count = await input.ReadAsync(buffer, 0, buffer.Length, token)) != 0)
-                        {
-                            total += count;
-                            if (total > entry.Length) throw new IOException("The archive expands beyond its declared size.");
-                            hash.AppendData(buffer, 0, count);
-                            crc = UpdateZipCrc(crc, buffer, count);
-                            await output.WriteAsync(buffer, 0, count, token);
-                        }
-                        if (total != entry.Length) throw new IOException("An archive entry is incomplete.");
-                        if (~crc != entry.Crc32) throw new IOException("An archive entry failed its CRC-32 integrity check.");
-                    }
-                    files[^1] = new ArchiveFile(relative, staged, Convert.ToHexString(hash.GetHashAndReset()));
+                    files.Add(new ArchiveFile(relative, staged, null));
+                    string hash = await StageArchiveEntry(entry, staged, buffer, token);
+                    files[^1] = new ArchiveFile(relative, staged, hash);
                     if ((extension is "" or ".raw") && !IsRawUnityBundle(staged, allowMasked: extension == ".raw"))
                         throw UnsupportedPackage("Unrecognized Unity resource format: " + relative);
                     if (extension == ".modcomponent")
@@ -184,6 +167,34 @@ namespace TldModManager
                 foreach (var file in files) File.Delete(file.Staged);
                 throw;
             }
+        }
+
+        private static async Task<string> StageArchiveEntry(ZipArchiveEntry entry, string staged, byte[] buffer,
+            CancellationToken token)
+        {
+            using var input = entry.Open();
+            return await StageArchiveEntry(input, entry.Length, entry.Crc32, staged, buffer, token).ConfigureAwait(false);
+        }
+
+        private static async Task<string> StageArchiveEntry(Stream input, long length, uint crcExpected,
+            string staged, byte[] buffer, CancellationToken token)
+        {
+            using var output = File.Open(staged, FileMode.CreateNew);
+            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            long total = 0;
+            uint crc = uint.MaxValue;
+            int count;
+            while ((count = await input.ReadAsync(buffer, 0, buffer.Length, token).ConfigureAwait(false)) != 0)
+            {
+                total += count;
+                if (total > length) throw new IOException("The archive expands beyond its declared size.");
+                hash.AppendData(buffer, 0, count);
+                crc = UpdateZipCrc(crc, buffer, count);
+                await output.WriteAsync(buffer, 0, count, token).ConfigureAwait(false);
+            }
+            if (total != length) throw new IOException("An archive entry is incomplete.");
+            if (~crc != crcExpected) throw new IOException("An archive entry failed its CRC-32 integrity check.");
+            return Convert.ToHexString(hash.GetHashAndReset());
         }
 
         internal static async Task<ArchiveLayout> StageSplitRelease(string file, Asset asset, Action<long, long> progress,

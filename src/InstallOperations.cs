@@ -32,7 +32,11 @@ namespace TldModManager
                 {
                     operationEvents.Enqueue(() =>
                     {
-                        if (FinishAddWork(request, preparation, token)) return;
+                        if (FinishAddWork(request, preparation, token))
+                        {
+                            (error as DllPackage.ArchiveVariantRequired)?.Archive?.Dispose();
+                            return;
+                        }
                         addLoading = LoadingState.Failed;
                         addMessage = OperationError(error);
                         onFailure?.Invoke(error);
@@ -218,18 +222,22 @@ namespace TldModManager
         }
 
         private void PrepareCatalogInstall(ReleaseChecks.Entry entry, string variant = null, string variantDigest = null,
-            bool versionSelected = false)
+            bool versionSelected = false, DllPackage.VerifiedVariantArchive variantArchive = null)
         {
             var inventory = PendingInstallInventory();
             var entries = new List<ReleaseChecks.Entry>(compatibilityEntries);
             const bool extended = true;
-            if (addBusy) return;
-            var progress = new CatalogDownloadProgress(entry, variant, variantDigest, versionSelected);
+            if (addBusy) { variantArchive?.Dispose(); return; }
+            var progress = new CatalogDownloadProgress(entry, variant, variantDigest, versionSelected, variantArchive);
             catalogDownload = progress;
             catalogPreparation = CancellationTokenSource.CreateLinkedTokenSource(shutdown.Token);
             var planned = UnavailableInstallDependencies();
-            AddWork(async token => await FindCatalogInstallPlans(entry, inventory,
-                await DependencyCatalogEntries(entries, token, extended), planned, token, progress), options =>
+            AddWork(async token =>
+                {
+                    using var retainedArchive = variantArchive;
+                    return await FindCatalogInstallPlans(entry, inventory,
+                        await DependencyCatalogEntries(entries, token, extended), planned, token, progress);
+                }, options =>
                 {
                     catalogInstallChoices = options.Choices;
                     catalogBlockedRelease = options.Blocked;
@@ -244,6 +252,7 @@ namespace TldModManager
                         addMessage = default;
                         variantCatalogEntry = entry;
                         this.variantDigest = choice.Digest;
+                        this.variantArchive = choice.Archive;
                         archiveVariantOptions = choice.Options;
                         SetArchiveVariantInstructions(choice.Instructions);
                     }
@@ -334,7 +343,7 @@ namespace TldModManager
             int attempts = 0;
             try
             {
-                if (ReleaseChecks.HasUnifiedPackagePlan(entry) || DllPackage.IsComponentPath(file) ||
+                if (ReleaseChecks.HasUnifiedPackagePlan(entry) || entry.ArchiveAlternative.HasValue || DllPackage.IsComponentPath(file) ||
                     entry.PackagePlanError != null ||
                     DllPackage.HasSeparateCatalogVersion(entry) || DllPackage.HasCatalogPreviewTag(entry))
                 {
@@ -1006,9 +1015,13 @@ namespace TldModManager
             bool catalogComponent = DllPackage.HasSeparateCatalogVersion(entry);
             bool catalogPreview = DllPackage.HasCatalogPreviewTag(entry);
             bool unified = !candidate.HasValue && ReleaseChecks.HasUnifiedPackagePlan(entry);
+            var alternative = !candidate.HasValue && entry.UnifiedId != null && !entry.Custom && !entry.Plugin &&
+                entry.Eligible && !entry.Experimental && !entry.HasCatalogError && entry.CatalogError == null
+                ? entry.ArchiveAlternative : null;
             ReleaseChecks.VerifyUnifiedGameTarget(entry, ReleaseChecks.GameVersion);
-            if (unified) candidate = entry.UnifiedReleaseAsset;
-            string prefix = (candidate.HasValue && !unified) || catalogComponent || catalogPreview ? "" : DllPackage.ReleasePrefix(entry, version);
+            if (unified || alternative.HasValue) candidate = entry.UnifiedReleaseAsset;
+            string prefix = (candidate.HasValue && !unified) || catalogComponent || catalogPreview ||
+                (unified && DllPackage.IsComponentPath(entry.File)) ? "" : DllPackage.ReleasePrefix(entry, version);
             if (catalogPreview && !unified)
                 candidate = await DllPackage.CatalogPreviewRelease(entry, token);
             string expected = entry.File ?? "";
@@ -1051,7 +1064,7 @@ namespace TldModManager
                 verified.Count > 1 ? $"Multiple release assets match version {entry.Version}. Choose the correct package on GitHub." :
                 rejectedAsset ?? $"No matching DLL or supported archive release asset was found for version {entry.Version}.");
             var selected = verified[0];
-            if (entry.RequiresMultipleFiles && (selected.Asset.Companion == null || !SameName(entry.File, selected.File)))
+            if (entry.RequiresMultipleFiles && (!alternative.HasValue && selected.Asset.Companion == null || !SameName(entry.File, selected.File)))
                 throw new IOException("Manual package structure: the catalog requires multiple files and the release does not identify a verified complete package.");
             InstallDraft draft = default;
             try
@@ -1063,7 +1076,7 @@ namespace TldModManager
                 else if (selected.File.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
                     draft = await StageInstall(selected.File, selected.Asset, entry.Repository, inventory, token, planning,
                         CatalogTargetEvidence(entry, selected.File, selected.Asset), plugin: entry.Plugin, progress: progress,
-                        replacement: replacement, detectCatalogPlugin: unified && !selected.Asset.HasCompanionAssets);
+                        replacement: replacement, detectCatalogPlugin: unified && !selected.Asset.HasCompanionAssets, alternative: alternative);
                 else
                     draft = await StageZipInstall(selected.Asset, entry.Repository, inventory, token, planning,
                         CatalogTargetEvidence(entry, selected.File, selected.Asset), progress,
@@ -1093,7 +1106,7 @@ namespace TldModManager
                     !SameName(selected.File, draft.Identity.Assembly + ".dll") ||
                     !MatchesCatalogAuthor(entry.Author, draft.Identity.Author)))
                     throw new CatalogIdentityMismatch();
-                if (selected.Asset.Companion.HasValue && (!matches ||
+                if ((selected.Asset.Companion.HasValue || alternative.HasValue) && (!matches ||
                     !SameName(selected.File, draft.Identity.Assembly + ".dll") ||
                     !MatchesCatalogAuthor(entry.Author, draft.Identity.Author)))
                     throw new CatalogIdentityMismatch();
@@ -1108,7 +1121,7 @@ namespace TldModManager
                 if (draft.ReviewedExpectedVersion != null && (selected.Asset.CatalogBlocked || entry.Blocked))
                     throw new IOException("The selected release is marked incompatible with this game version.");
                 return draft with { Origin = entry.Repository, ReleaseAsset = selected.File, TagPrefix = prefix,
-                    CanonicalDependencyId = VerifiedDraftId(entry, draft, selected.File),
+                    CanonicalDependencyId = VerifiedDraftId(entry, draft, selected.File, alternative.HasValue),
                     CatalogPreviewTag = preview ? draft.OriginalReleaseTag ?? entry.Tag : null,
                     TestedLoader = ModVersion.Parse(entry.Version) == ModVersion.Parse(draft.Identity.Version) ? entry.Loader ?? "" : "",
                     CatalogGameStatus = ModVersion.Parse(entry.Version) == ModVersion.Parse(draft.Identity.Version) ? entry.Status : null,
@@ -1168,31 +1181,34 @@ namespace TldModManager
             CancellationToken token, bool planning, ReleaseChecks.Entry? targetEvidence = null, CatalogDownloadProgress progress = null,
             DllPackage.ArchiveLayout replacement = null)
         {
-            string archive = await StageInstallAsset(asset, token, progress);
+            if (progress?.Variant != null && asset.Digest != progress.VariantDigest)
+                throw new IOException("The release changed after variant selection. Start the installation again.");
+            string archive = progress?.VariantArchive != null
+                ? await progress.VariantArchive.Take(asset, token)
+                : await StageInstallAsset(asset, token, progress);
+            string retained = null;
             try
             {
-                if (progress?.Variant != null && asset.Digest != progress.VariantDigest)
-                    throw new IOException("The release changed after variant selection. Start the installation again.");
                 string originalName = asset.Backup ?? asset.Url?.AbsolutePath;
                 string normalized = DllPackage.NormalizePackageArchive(archive, originalName, token);
                 try
                 {
-                    if (normalized != archive && targetEvidence is ReleaseChecks.Entry entry &&
-                        DllPackage.IsContentArchive(normalized, normalizedArchive: true))
+                    var source = targetEvidence is ReleaseChecks.Entry entry ? CatalogContentSource(entry, entry.File) : null;
+                    var content = await DllPackage.TryStageContentArchive(normalized, normalized != archive, asset.Digest,
+                        asset.Version, source, replacement?.Main, token);
+                    if (content != null)
                     {
-                        string file = Path.ChangeExtension(entry.File, ".modcomponent");
-                        if (inventory.Exists(row => SameName(row.File, file)))
+                        var member = content.Files[0];
+                        if (inventory.Exists(row => SameName(row.File, content.Main)))
+                        {
+                            if (member.Staged != normalized) DropDraft(member.Staged);
                             throw new IOException("A ModComponent already occupies this file name.");
-                        var content = new DllPackage.ContentMetadata(entry.Name, entry.Author, entry.Repository, entry.Dependencies)
-                            { ArchiveAsset = entry.File };
-                        var layout = await DllPackage.StageContent(normalized, file, DllPackage.Digest(normalized),
-                            asset.Version, content, token);
-                        layout.ArchiveHash = asset.Digest;
-                        layout.PublishedTag = DllPackage.PublishedReleaseTag(asset);
-                        var member = layout.Files[0];
-                        normalized = archive;
-                        return new InstallDraft(file, member.Staged, member.Hash, layout.Content.Identity(asset.Version),
-                            origin, Package: layout) { RemoteArchive = true, OriginalReleaseTag = layout.PublishedTag };
+                        }
+                        content.ArchiveHash = asset.Digest;
+                        content.PublishedTag = DllPackage.PublishedReleaseTag(asset);
+                        retained = member.Staged;
+                        return new InstallDraft(content.Main, member.Staged, member.Hash, content.Content.Identity(asset.Version),
+                            origin, Package: content) { RemoteArchive = true, OriginalReleaseTag = content.PublishedTag };
                     }
                     var extracted = await DllPackage.StageVariantArchive(normalized, token, replacing: replacement,
                         selectedVariant: replacement?.Variant ?? progress?.Variant,
@@ -1223,7 +1239,7 @@ namespace TldModManager
                         throw;
                     }
                 }
-                finally { if (normalized != archive) DropDraft(normalized); }
+                finally { if (normalized != archive && normalized != retained) DropDraft(normalized); }
             }
             catch (DllPackage.ArchiveVariantRequired choice)
             {
@@ -1235,6 +1251,9 @@ namespace TldModManager
                     if (choice.Instructions == default)
                         choice.Instructions = DllPackage.ParseVariantInstructions(choice.Options,
                             await DllPackage.ReadTaggedVariantInstructions(asset, token));
+                    token.ThrowIfCancellationRequested();
+                    choice.Archive = new DllPackage.VerifiedVariantArchive(archive, asset, shutdown.Token);
+                    archive = null;
                 }
                 throw;
             }
@@ -1243,7 +1262,7 @@ namespace TldModManager
                 if (asset.Url != null && !asset.MissingPublishedChecksum) error.Data["SHA-256 integrity"] = true;
                 throw;
             }
-            finally { DropDraft(archive); }
+            finally { if (archive != null && archive != retained) DropDraft(archive); }
         }
 
         internal static string NormalizeCatalogName(string value) =>
@@ -1467,11 +1486,11 @@ namespace TldModManager
 
         private async Task<InstallDraft> StageInstall(string file, DllPackage.Asset asset, string origin, List<ModRow> inventory, CancellationToken token, bool planning = false,
             ReleaseChecks.Entry? targetEvidence = null, bool plugin = false, CatalogDownloadProgress progress = null,
-            ModRow replacement = null, bool detectCatalogPlugin = false)
+            ModRow replacement = null, bool detectCatalogPlugin = false, DllPackage.Asset? alternative = null)
         {
             if (replacement == null) DllPackage.InstallTarget(file);
             else DllPackage.VerifyDependencyReplacementTarget(file, replacement);
-            if (asset.HasCompanionAssets && (asset.Companion == null || plugin))
+            if (asset.HasCompanionAssets && (asset.Companion == null && alternative == null || plugin))
                 throw new IOException("Manual package structure: the release includes separate game assets that cannot be matched safely.");
             DllPackage.ArchiveLayout package = null;
             string path;
@@ -1495,6 +1514,8 @@ namespace TldModManager
                     reviewVersionMismatch: targetEvidence.HasValue);
                 if (replacement != null && replacement.ManagedPlugin != identity.Plugin)
                     throw new IOException("The release changes the installed dependency's Mods or Plugins target.");
+                if (alternative is DllPackage.Asset possibleAlternative)
+                    await DllPackage.VerifyReleaseAlternative(possibleAlternative, file, path, identity, token);
                 RejectUnverifiedManager(asset, identity);
                 if (package != null && !SameName(file, identity.Assembly + ".dll"))
                     throw new CatalogIdentityMismatch();
@@ -1725,8 +1746,9 @@ namespace TldModManager
                     item.ReleaseAsset ?? item.File, item.TagPrefix, item.Prereleases, item.AliasTag)
             };
 
-        private static string VerifiedDraftId(ReleaseChecks.Entry entry, InstallDraft draft, string asset) =>
-            ReleaseChecks.HasUnifiedPackagePlan(entry) && SameName(entry.Repository, draft.Origin) &&
+        private static string VerifiedDraftId(ReleaseChecks.Entry entry, InstallDraft draft, string asset,
+            bool verifiedAlternative = false) =>
+            (ReleaseChecks.HasUnifiedPackagePlan(entry) || verifiedAlternative) && SameName(entry.Repository, draft.Origin) &&
                 SameName(entry.File, asset) && entry.Tag == draft.OriginalReleaseTag &&
                 ModVersion.Parse(entry.Version) == ModVersion.Parse(draft.Identity.Version) &&
                 (entry.InspectedAssetAssembly == null || SameName(entry.InspectedAssetAssembly, draft.Identity.Assembly)) &&

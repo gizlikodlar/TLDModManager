@@ -140,6 +140,7 @@ namespace TldModManager
                         InspectedAssetAssembly = verifiedPackageMetadata ? UnifiedField(packageMetadata, "assembly") : null,
                         UnifiedReleaseAsset = package,
                         PackageMembership = membership,
+                        ArchiveAlternative = ReadArchiveAlternative(repo, tag, file, release, asset, package),
                         PackagePlanError = oversized
                             ? $"Package size is outside the supported range (maximum {DllPackage.MaxAssetBytes(file):N0} bytes)."
                             : package.Digest == null && expectedDigest != null
@@ -308,9 +309,33 @@ namespace TldModManager
 
         internal static bool HasUnifiedPackagePlan(Entry entry) =>
             !IsManagerEntry(entry) && entry.UnifiedId != null && entry.Eligible && !entry.Blocked && entry.PackagePlanError == null &&
-            entry.PackageMembership is "singleReleaseAsset" or "publisherDeclaredIndependent" or "publisherDeclaredMembers" &&
+            (entry.PackageMembership is "singleReleaseAsset" or "publisherDeclaredIndependent" or "publisherDeclaredMembers" ||
+                entry.PackageMembership == "singleModComponent" && DllPackage.IsComponentPath(entry.File) && !entry.RequiresMultipleFiles) &&
             entry.UnifiedReleaseAsset.Url != null && IsUnifiedDigest(entry.UnifiedReleaseAsset.Digest) &&
             (!entry.UnifiedReleaseAsset.HasCompanionAssets || entry.UnifiedReleaseAsset.Companion != null);
+
+        private static DllPackage.Asset? ReadArchiveAlternative(string repo, string tag, string file,
+            JsonElement release, JsonElement asset, DllPackage.Asset primary)
+        {
+            if (UnifiedField(release, "packageMembership") != "requiresReview" ||
+                !file.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) || primary.HashSource != "githubAssetDigest" ||
+                primary.GitHubPrerelease || UnifiedLong(release, "releaseId") <= 0 || UnifiedLong(asset, "id") is not > 0 ||
+                !release.TryGetProperty("otherAssets", out var assets) || assets.ValueKind != JsonValueKind.Array ||
+                assets.GetArrayLength() != 1) return null;
+
+            var candidate = assets[0];
+            string name = UnifiedField(candidate, "name");
+            long size = UnifiedLong(candidate, "size");
+            if (name == null || !DllPackage.IsPackageArchive(name) || !ValidUnifiedAsset(repo, tag, name, candidate) ||
+                !DllPackage.CanInspectReleaseAlternative(primary.Size, size) || UnifiedLong(candidate, "id") <= 0 ||
+                UnifiedLong(candidate, "id") == UnifiedLong(asset, "id") ||
+                UnifiedAssetDigest(candidate, out string provenance) is not string digest || provenance != "githubAssetDigest") return null;
+            var url = new Uri(UnifiedField(candidate, "url"));
+            if (DllPackage.PublishedReleaseTag(primary) != tag ||
+                Uri.UnescapeDataString(url.Segments[^2].TrimEnd('/')) != tag ||
+                Uri.UnescapeDataString(url.Segments[^1]) != name) return null;
+            return new DllPackage.Asset(primary.Version, digest.ToUpperInvariant(), url, size, null) { HashSource = provenance };
+        }
 
         internal static string PreserveUnifiedPackageRestrictions(string json, List<Entry> entries, List<Entry> previous)
         {

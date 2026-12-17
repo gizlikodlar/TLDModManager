@@ -214,8 +214,18 @@ namespace TldModManager
             string stage = await Stage(null, release, (_, _) => { }, () => { }, token).ConfigureAwait(false);
             if (!archive) return new[] { new ArchiveFile(main.Target, stage, main.Hash) };
             var extractedFiles = new List<ArchiveFile>();
+            bool retainStage = false;
             try
             {
+                if (layout.Content != null)
+                {
+                    var content = await StageRecordedContentArchive(stage, layout.Main, release, layout.Content, token).ConfigureAwait(false);
+                    extractedFiles = content.Files;
+                    if (extractedFiles[0].Hash != main.Hash)
+                        throw new IOException("The original archive does not match the installed content SHA-256.");
+                    retainStage = extractedFiles[0].Staged == stage;
+                    return extractedFiles;
+                }
                 var extracted = await StagePackageArchive(stage, source.Asset, token, layout).ConfigureAwait(false);
                 extractedFiles = extracted.Layout.Files;
                 if (extracted.Layout.Settings is ArchiveFile settings) DiscardStaging(settings.Staged);
@@ -230,7 +240,7 @@ namespace TldModManager
                 foreach (var file in extractedFiles) DiscardStaging(file.Staged);
                 throw;
             }
-            finally { DiscardStaging(stage); }
+            finally { if (!retainStage) DiscardStaging(stage); }
         }
 
         internal static void DiscardInstalledRepair(PackageRepairOperation operation)

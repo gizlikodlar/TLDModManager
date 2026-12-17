@@ -52,12 +52,15 @@ namespace TldModManager
             internal readonly ReleaseChecks.Entry Entry;
 
             internal readonly string Variant, VariantDigest;
+            internal readonly DllPackage.VerifiedVariantArchive VariantArchive;
             internal readonly bool VersionSelected;
-            internal CatalogDownloadProgress(ReleaseChecks.Entry entry, string variant, string variantDigest, bool versionSelected)
+            internal CatalogDownloadProgress(ReleaseChecks.Entry entry, string variant, string variantDigest, bool versionSelected,
+                DllPackage.VerifiedVariantArchive variantArchive)
             {
                 Entry = entry;
                 Variant = variant;
                 VariantDigest = variantDigest;
+                VariantArchive = variantArchive;
                 VersionSelected = versionSelected || variant != null;
             }
             internal bool Matches(ReleaseChecks.Entry entry) =>

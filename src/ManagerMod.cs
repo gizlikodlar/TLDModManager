@@ -581,6 +581,7 @@ namespace TldModManager
             if (ReferenceEquals(escapeOwner, this)) escapeOwner = null;
             if (ReferenceEquals(menuTransitionOwner, this)) menuTransitionOwner = null;
             shutdown.Cancel();
+            CloseArchiveVariants();
             releaseCancellation?.Dispose();
             shutdown.Dispose();
             UpdatePointerCapture(false);

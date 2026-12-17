@@ -378,23 +378,24 @@ namespace TldModManager
         private const string ManualPackageMessage =
             "This package was installed outside Mod Manager. Follow the publisher's instructions to update or remove it.";
 
-        private ReleaseChecks.Entry ManualPackage(ModRow row)
+        private ReleaseChecks.Entry ManualPackage(ModRow row, bool recheckOwnership = false)
         {
             if (sources.TryGetValue(row, out var discovery) && discovery.CatalogDiscovery is ReleaseChecks.Entry entryHint &&
-                (entryHint.RequiresMultipleFiles || DllPackage.IsPackageArchive(entryHint.File)) &&
-                DllPackage.OwnedArchive(row) == null) return entryHint;
+                (entryHint.RequiresMultipleFiles || DllPackage.IsPackageArchive(entryHint.File)))
+                return ReleaseChecks.OwnsReviewedStandalone(entryHint, row, recheckOwnership) || DllPackage.OwnedArchive(row) != null
+                    ? default : entryHint;
             if (!sources.TryGetValue(row, out var source) || source.Assets == null ||
                 !source.Assets.Exists(asset => asset.MatchesInstalled))
                 return default;
             foreach (var entry in compatibilityEntries)
-                if (ReleaseChecks.MatchesManualPackage(entry, row, source.Repository))
+                if (ReleaseChecks.MatchesManualPackage(entry, row, source.Repository, recheckOwnership))
                     return DllPackage.OwnedArchive(row) == null ? entry : default;
             return default;
         }
 
-        private bool CanManage(ModRow row) => row.ManagedFlatPackage ? !row.ComponentActivationMismatch && IsEnabled(row) :
+        private bool CanManage(ModRow row, bool recheckOwnership = false) => row.ManagedFlatPackage ? !row.ComponentActivationMismatch && IsEnabled(row) :
             row.HasGeneratedComponents ? IsEnabled(row) && !row.HasUnverifiedGeneratedComponents && !row.ComponentActivationMismatch :
-            ManualPackage(row).Repository == null && (DllPackage.Supports(row) || DllPackage.OwnedArchive(row) != null);
+            ManualPackage(row, recheckOwnership).Repository == null && (DllPackage.Supports(row) || DllPackage.OwnedArchive(row) != null);
 
         private static List<DllPackage.Asset> LocalBackups(ModRow row) =>
             row.ManagedFlatPackage ? DllPackage.FlatBackups(row) :
@@ -1424,16 +1425,16 @@ namespace TldModManager
                                 if (!SameName(releaseAsset, installedPackage.Content.ArchiveAsset ?? row.File) ||
                                     !SameName(repository, installedPackage.Content.Repository))
                                     throw new IOException("The release does not match the managed ModComponent publisher and asset.");
-                                string normalized = installedPackage.Content.ArchiveAsset == null
-                                    ? path : DllPackage.NormalizePackageArchive(path, releaseAsset, token);
-                                if (normalized != path)
+                                var content = installedPackage.Content;
+                                newPackage = content.ArchiveAsset == null
+                                    ? await DllPackage.StageContent(path, row.File, asset.Digest, asset.Version, content, token)
+                                    : await DllPackage.StageRecordedContentArchive(path, row.File, asset, content, token);
+                                string payload = newPackage.Files[0].Staged;
+                                if (payload != path)
                                 {
                                     DropDraft(path);
-                                    path = normalized;
+                                    path = payload;
                                 }
-                                newPackage = await DllPackage.StageContent(path, row.File,
-                                    installedPackage.Content.ArchiveAsset == null ? asset.Digest : DllPackage.Digest(path),
-                                    asset.Version, installedPackage.Content, token);
                                 newPackage.ArchiveHash = asset.Digest;
                                 newPackage.PublishedTag = DllPackage.PublishedReleaseTag(asset);
                             }
@@ -1856,7 +1857,7 @@ namespace TldModManager
             var current = CreateRemovalPlan(plan.Root, graph.DependentsInRemovalOrder(plan.Root), plan.RemoveDependents);
             if (!new HashSet<ModRow>(plan.Dependents).SetEquals(current.Dependents))
                 throw new IOException($"The dependents of {plan.Root.Name} changed. Review the uninstall again.");
-            ValidateRemovalPlan(current);
+            ValidateRemovalPlan(current, recheckOwnership: true);
             return current;
         }
 

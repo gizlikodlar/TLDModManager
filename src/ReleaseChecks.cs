@@ -63,6 +63,7 @@ namespace TldModManager
             internal string UnifiedAssembly { get; init; } = null;
             internal string InspectedAssetAssembly { get; init; } = null;
             internal DllPackage.Asset UnifiedReleaseAsset { get; init; } = default;
+            internal DllPackage.Asset? ArchiveAlternative { get; init; } = null;
             internal string PackageMembership { get; init; } = null;
             internal bool RequiresDlc { get; init; } = false;
             internal string MinimumGame { get; init; } = null;
@@ -442,12 +443,24 @@ namespace TldModManager
             return uri.AbsoluteUri;
         }
 
-        internal static bool MatchesManualPackage(Entry entry, ModRow row, string verifiedRepository) =>
+        internal static bool MatchesManualPackage(Entry entry, ModRow row, string verifiedRepository, bool recheckOwnership = false) =>
             entry.RequiresMultipleFiles && !string.IsNullOrEmpty(verifiedRepository) &&
             !(IsManagerRow(row) && string.Equals(verifiedRepository, "gizlikodlar/TLDModManager", StringComparison.OrdinalIgnoreCase)) &&
             string.Equals(entry.Repository, verifiedRepository, StringComparison.OrdinalIgnoreCase) &&
             string.Equals(entry.File, row.File, StringComparison.OrdinalIgnoreCase) &&
-            entry.MatchesCatalogName(row.Name);
+            entry.MatchesCatalogName(row.Name) && !OwnsReviewedStandalone(entry, row, recheckOwnership);
+
+        internal static bool OwnsReviewedStandalone(Entry entry, ModRow row, bool recheckOwnership = false) =>
+            entry.ArchiveAlternative.HasValue && ModVersion.Parse(row.Version) == ModVersion.Parse(entry.Version) &&
+            (recheckOwnership
+                ? DllPackage.RecheckStandaloneOwnership(DllPackage.PackageDirectories.Current, row, entry.UnifiedReleaseAsset.Size)
+                : row.PackageIntegrity) is
+                { State: DllPackage.PackageIntegrityState.Verified } integrity &&
+            !integrity.Package.Plugin && !integrity.Package.Layout.SplitRelease && integrity.Package.Members.Count == 1 &&
+            integrity.Package.Layout.Content == null && integrity.Package.Layout.PublishedTag == entry.Tag &&
+            ModVersion.Parse(integrity.Package.Version) == ModVersion.Parse(entry.Version) &&
+            string.Equals(integrity.Package.EntryPoint, entry.File, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(integrity.Package.Members[0].Hash, entry.UnifiedReleaseAsset.Digest, StringComparison.OrdinalIgnoreCase);
 
         private static string Text(JsonElement element, string property) =>
             element.ValueKind == JsonValueKind.Object && element.TryGetProperty(property, out var field) &&
