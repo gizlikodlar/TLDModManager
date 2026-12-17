@@ -1033,6 +1033,15 @@ namespace TldModManager
                 throw new IOException("The release DLL publisher does not match the installed mod.");
         }
 
+        internal static void VerifyCatalogPublisher(string candidatePath, ReleaseChecks.Entry publisher)
+        {
+            using var candidate = ReadPackageAssembly(candidatePath);
+            if (!string.Equals(candidate.Name.Name, publisher.InspectedAssetAssembly, StringComparison.OrdinalIgnoreCase) ||
+                !MatchesMelonName(candidate, publisher.IdentityAliases?[0] ?? publisher.Name) ||
+                !ManagerMod.MatchesCatalogAuthor(publisher.Author, ReadMelonAuthor(candidate)))
+                throw new IOException("The release DLL does not match the verified catalog publisher and mod identity.");
+        }
+
         private static string ReadMelonAuthor(AssemblyDefinition assembly)
         {
             foreach (var attribute in assembly.CustomAttributes)

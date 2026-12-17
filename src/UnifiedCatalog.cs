@@ -271,7 +271,8 @@ namespace TldModManager
                     !DllPackage.IsSupportedAssetSize(file, UnifiedLong(item, "size")) ||
                     ModVersion.Parse(version) == null || string.IsNullOrWhiteSpace(tag) || !IsUnifiedDigest(digest) ||
                     UnifiedLong(item, "assetId") <= 0 || UnifiedLong(item, "releaseId") <= 0) continue;
-                result.Add(new(file, tag, version, digest));
+                bool standalone = item.TryGetProperty("standaloneDll", out var role) && role.ValueKind == JsonValueKind.True;
+                result.Add(new(file, tag, version, digest, UnifiedLong(item, "releaseId"), UnifiedLong(item, "assetId"), standalone));
             }
             return result.Count == 0 ? null : result.ToArray();
         }
@@ -745,6 +746,35 @@ namespace TldModManager
             try { return UnifiedEquals(DllPackage.DiscoveryDigest(row.Path), candidate.GitHubDigest); }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return false; }
         }
+
+        internal static bool MatchesOwnedStandalonePredecessor(ModRow row, Entry candidate, SourceOptions installed, string digest)
+        {
+            var ids = candidate.UnifiedReleaseAsset.ReleaseIds;
+            if (!ids.Complete || !HasUnifiedPackagePlan(candidate) || candidate.Experimental || candidate.Blocked ||
+                !candidate.SingleDll || candidate.Plugin || candidate.RequiresMultipleFiles ||
+                candidate.VerifiedPredecessors == null || !IsUnifiedDigest(candidate.GitHubDigest) ||
+                !UnifiedEquals(candidate.GitHubDigest, candidate.UnifiedReleaseAsset.Digest) ||
+                !UnifiedEquals(candidate.Repository, installed.Repository) ||
+                !UnifiedEquals(candidate.File, installed.Asset) || !UnifiedEquals(candidate.File, row.File) ||
+                !UnifiedEquals(candidate.InspectedAssetAssembly, row.RepositoryIdentity?.Assembly) ||
+                string.IsNullOrEmpty(candidate.InspectedAssetAssembly) ||
+                ManagerMod.NormalizeCatalogName(row.Name ?? "") != ManagerMod.NormalizeCatalogName(candidate.Name) ||
+                ModVersion.Parse(row.Version) is not ModVersion current || current.IsPrerelease ||
+                !(ModVersion.Parse(candidate.Version) > current)) return false;
+
+            string tag = DllPackage.ReadOwnedStandaloneTag(row, digest);
+            if (tag == null || installed.PublishedTag != null && installed.PublishedTag != tag) return false;
+            bool matched = false;
+            foreach (var prior in candidate.VerifiedPredecessors)
+            {
+                if (!prior.StandaloneDll || prior.ReleaseId == ids.Release || prior.AssetId == ids.Asset ||
+                    prior.Tag != tag || prior.Tag == candidate.Tag || !UnifiedEquals(prior.File, installed.Asset) ||
+                    !UnifiedEquals(prior.Digest, digest) || ModVersion.Parse(prior.Version) != current) continue;
+                if (matched) return false;
+                matched = true;
+            }
+            return matched;
+        }
         private static bool UnifiedInstalledMatchesArchive(ModRow row, Entry candidate)
         {
             bool split = candidate.UnifiedReleaseAsset.Companion.HasValue;
@@ -841,6 +871,9 @@ namespace TldModManager
                     bool verifiedSource = asset && (matchingRepositoryId && requiredId == candidate.UnifiedId ||
                         verifiedInstalledRelease.UnifiedId == candidate.UnifiedId &&
                         UnifiedEquals(verifiedInstalledRelease.Repository, candidate.Repository));
+                    if (!verifiedSource && installedSource == null && !exactAuthor && name && assembly && boundAsset &&
+                        candidate.VerifiedPredecessors != null && !installedPreviewOnly)
+                        verifiedSource = MatchesLegacyStandaloneSource(row, candidate, options);
                     if (installedPreviewOnly ? !archiveProof && !dllProof :
                         (!name || !exactAuthor) && !archiveProof && !dllProof && !verifiedSource) continue;
                 }
@@ -850,6 +883,15 @@ namespace TldModManager
                     selected = candidate;
             }
             return selected;
+        }
+
+        private static bool MatchesLegacyStandaloneSource(ModRow row, Entry candidate, SourceOptions options)
+        {
+            var installed = InstallReceipt(row);
+            if (!UnifiedEquals(options.Repository, installed.Repository) || !UnifiedEquals(options.Asset, installed.Asset))
+                return false;
+            try { return MatchesOwnedStandalonePredecessor(row, candidate, installed, DllPackage.DiscoveryDigest(row.Path)); }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return false; }
         }
     }
 }

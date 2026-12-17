@@ -75,6 +75,7 @@ internal static class RepositoryConnectionTests
             VerifyNotificationDismissal(folder);
             VerifyRetainedPlanSelection(folder);
             VerifyStartupDependencySelection(folder);
+            VerifyOwnedStandaloneSuccessor(folder);
             var local = MakeFixture(folder, args[0], "local", "SelectingBad", "Selecting Bad", "1.1.0-test.1", "TestAuthor");
             var stable = MakeFixture(folder, args[0], "stable", "SelectingBad", "Selecting Bad", "1.1.0", "TestAuthor");
             var wrong = MakeFixture(folder, args[0], "wrong", "OtherMod", "Other Mod", "1.1.0", "TestAuthor");
@@ -117,6 +118,64 @@ internal static class RepositoryConnectionTests
             Directory.Delete(folder);
         }
         Console.WriteLine($"{passed}/{passed} passed");
+    }
+
+    private static void VerifyOwnedStandaloneSuccessor(string folder)
+    {
+        const string file = "EvidenceFixture.dll", repository = "owner/evidence";
+        string mods = Path.Combine(folder, "Mods");
+        string ownership = Path.Combine(DllPackage.Root, "PackageInventory");
+        string userData = Path.GetDirectoryName(DllPackage.Root);
+        bool hadUserData = Directory.Exists(userData);
+        string path = Path.Combine(mods, file);
+        string receipt = Path.Combine(ownership, "single-" + file + ".json");
+        Directory.CreateDirectory(mods);
+        Directory.CreateDirectory(ownership);
+        File.WriteAllText(path, "the installed package bytes");
+        try
+        {
+            string oldHash = DllPackage.Digest(path), newHash = new string('B', 64);
+            var row = new ModRow("Evidence Fixture", "1.0.0", file, ModState.Enabled, path)
+                { RepositoryIdentity = new Inventory.RepositoryIdentity("EvidenceFixture", "Historical Author") };
+            var member = new DllPackage.ManagedPackageMember(file, "EntryPoint", new FileInfo(path).Length, oldHash);
+            var manifest = new DllPackage.ManagedPackageManifest(1, new string('A', 64), row.Version, new[] { member })
+                { PublishedTag = "v1.0.0" };
+            File.WriteAllText(receipt, JsonSerializer.Serialize(manifest));
+            var prior = new ReleaseChecks.SourceOptions(repository, file, "", false);
+            var release = new ReleaseChecks.Entry(repository, file, row.Name, "1.1.0", null, null, true, false, "Current Author",
+                Array.Empty<string>(), true, null, "v1.1.0")
+            {
+                UnifiedId = "proven-track", InspectedAssetAssembly = "EvidenceFixture", GitHubDigest = newHash,
+                PackageMembership = "singleReleaseAsset",
+                UnifiedReleaseAsset = new("1.1.0", newHash, new Uri($"https://github.com/{repository}/releases/download/v1.1.0/{file}"),
+                    1000, null) { ReleaseIds = new(1, 3, 5) },
+                VerifiedPredecessors = new[] { new ReleaseChecks.VerifiedPredecessor(file, "v1.0.0", row.Version, oldHash, 2, 4, true) }
+            };
+            Check(ReleaseChecks.MatchesOwnedStandalonePredecessor(row, release, prior, oldHash),
+                "legacy standalone receipt without a tag can use the exact owned tag and verified catalog predecessor");
+            Check(!ReleaseChecks.MatchesOwnedStandalonePredecessor(row, release, prior with { Repository = "fork/evidence" }, oldHash),
+                "a fork cannot reuse standalone predecessor evidence");
+            Check(!ReleaseChecks.MatchesOwnedStandalonePredecessor(row, release, prior with { PublishedTag = "1.0.0" }, oldHash),
+                "a different exact installed tag is rejected");
+            Check(!ReleaseChecks.MatchesOwnedStandalonePredecessor(row, release with { InspectedAssetAssembly = "OtherMod" }, prior, oldHash),
+                "another assembly sharing the repository cannot use the predecessor");
+            Check(!ReleaseChecks.MatchesOwnedStandalonePredecessor(row, release with { VerifiedPredecessors = null }, prior, oldHash),
+                "legacy ownership without remote predecessor evidence cannot verify a publisher change");
+            Check(!ReleaseChecks.MatchesOwnedStandalonePredecessor(row, release, prior, newHash),
+                "modified installed bytes cannot match standalone ownership");
+            File.Delete(receipt);
+            Check(!ReleaseChecks.MatchesOwnedStandalonePredecessor(row, release, prior, oldHash),
+                "an unowned mod cannot use legacy publisher continuity");
+        }
+        finally
+        {
+            File.Delete(receipt);
+            File.Delete(path);
+            Directory.Delete(mods);
+            Directory.Delete(ownership);
+            Directory.Delete(DllPackage.Root);
+            if (!hadUserData) Directory.Delete(userData);
+        }
     }
 
     private static void VerifyPublisherReleaseInitialization()

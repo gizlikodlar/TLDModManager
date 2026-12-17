@@ -102,6 +102,25 @@ namespace TldModManager
         internal static ArchiveLayout ReadInstalledFlat(ModRow row) => HasFlatOwnership(row)
             ? ReadFlatReceipt(Path.Combine(Root, "PackageInventory", "flat-" + row.File + ".json")) : null;
 
+        internal static string ReadOwnedStandaloneTag(ModRow row, string digest)
+        {
+            if (!SupportsStandaloneLocation(row) || !SafeArchiveSegment(row.File) || row.ManagedFlatPackage ||
+                row.ManagedPlugin || row.HasGeneratedComponents || row.HasUnverifiedGeneratedComponents ||
+                row.ComponentActivationMismatch) return null;
+            var directories = PackageDirectories.Current;
+            string path = Path.Combine(directories.Ownership, "single-" + row.File + ".json");
+            try
+            {
+                if (!File.Exists(path)) return null;
+                var package = ReadInstalledPackageReceipt(directories, path);
+                var member = package.Members[0];
+                return SamePackagePath(member.Target, row.File) && member.Hash == digest &&
+                    ModVersion.Parse(package.Version) == ModVersion.Parse(row.Version) &&
+                    member.Size == new FileInfo(row.Path).Length ? package.Layout.PublishedTag : null;
+            }
+            catch (Exception error) when (IsOwnershipReadError(error)) { return null; }
+        }
+
         private static ArchiveLayout ReadFlatReceipt(string receipt)
         {
             CheckImportPath(Path.GetDirectoryName(receipt));

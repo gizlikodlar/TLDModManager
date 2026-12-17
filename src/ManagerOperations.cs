@@ -1481,7 +1481,12 @@ namespace TldModManager
                         if (receipt.Original != DllPackage.Digest(row.Path) || receipt.Revision != ReleaseChecks.SourceRevision(row) ||
                             ReleaseChecks.IsDisconnected(row))
                             throw new IOException("The installed DLL or catalog source changed during verification.");
-                        DllPackage.VerifyPublisher(row.Path, path);
+                        if (pinnedPackage is ReleaseChecks.Entry successor &&
+                            ReleaseChecks.MatchesOwnedStandalonePredecessor(row, successor,
+                                ReleaseChecks.InstallReceipt(row, receipt.Original), receipt.Original))
+                            DllPackage.VerifyCatalogPublisher(path, successor);
+                        else
+                            DllPackage.VerifyPublisher(row.Path, path);
                         EnsureCatalogAllowsInstall(currentCatalog, row.Name, releaseAsset, version, repository);
                         if (pinnedPackage is ReleaseChecks.Entry published)
                             discoveryReceipt = (receipt.Options with

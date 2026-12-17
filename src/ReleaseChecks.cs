@@ -88,7 +88,8 @@ namespace TldModManager
             internal LoaderVersionRequirement[] LoaderRequirements { get; init; } = null;
             internal bool UnsupportedLoaderRequirement { get; init; } = false;
         }
-        internal readonly record struct VerifiedPredecessor(string File, string Tag, string Version, string Digest);
+        internal readonly record struct VerifiedPredecessor(string File, string Tag, string Version, string Digest,
+            long ReleaseId, long AssetId, bool StandaloneDll);
         internal readonly record struct GamePackageVariant(string File, string MinimumGame, string MaximumGame,
             DllPackage.Asset Asset, bool ManualOnly, JsonElement Evidence);
         internal readonly record struct Report(Result[] Releases, List<Entry> Catalog, DllPackage.MetadataStatistics Metadata, CatalogStatistics CatalogHttp);
