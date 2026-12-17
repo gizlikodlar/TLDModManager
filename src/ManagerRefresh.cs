@@ -16,6 +16,7 @@ namespace TldModManager
         private (string Reason, DateTimeOffset EnteredAt, AutomaticCheckInterval Interval)? pendingMenuEntry;
         private Task<UpdateCheckHistory> historyLoad;
         private Task<List<ModRow>> inventoryRefresh;
+        private long inventoryActivityId;
         private bool inventoryRefreshFull;
         private DllPackage.PackageVerificationSummary inventoryVerification;
         private IReadOnlySet<string> inventoryPendingPaths;
@@ -94,6 +95,7 @@ namespace TldModManager
         private void RequestInventoryRefresh(bool fullVerification = false)
         {
             if (inventoryRefresh != null) return;
+            inventoryActivityId = StartLauncherActivity(VerificationActivity);
             try
             {
                 var loaded = Inventory.CaptureLoaded();
@@ -133,9 +135,12 @@ namespace TldModManager
                 manualPackageVerificationRequested |= inventoryRefreshFull;
                 dependencyScanRequested = true;
                 AdoptInventory(task.Result, queueReleaseChecks: !inventoryRefreshFull);
-                ReportLauncherCompletion(inventoryVerification.Message);
+                bool succeeded = !inventoryVerification.Deferred && inventoryVerification.Damaged == 0 && inventoryVerification.Unverified == 0;
+                FinishLauncherActivity(inventoryActivityId, succeeded);
+                if (!succeeded) ReportLauncherMessage(inventoryVerification.Message, MessageKind.Warning);
             }
             else if (task.IsFaulted) InventoryFailed(task.Exception.GetBaseException());
+            else FinishLauncherActivity(inventoryActivityId, false);
         }
 
         private void RefreshInventory()
@@ -214,7 +219,8 @@ namespace TldModManager
         private void InventoryFailed(Exception error)
         {
             inventoryError = FileAccessIssue(error, "installed mod files", "read");
-            ReportLauncherCompletion(inventoryError, MessageKind.Error);
+            FinishLauncherActivity(inventoryActivityId, false);
+            ReportLauncherMessage(inventoryError, MessageKind.Error);
             LoggerInstance.Warning(error.Message);
         }
 

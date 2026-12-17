@@ -36,33 +36,47 @@ internal static class LauncherMessageMotionTests
             Check(labels[0] == "Checking.<color=#00000000>..</color>" &&
                 labels[1] == "Checking..<color=#00000000>.</color>" && labels[2] == "Checking...",
                 "All activity variants reserve three dot glyphs without showing all three.");
-            messages.ObserveActivity(labels, 20);
-            messages.ObserveActivity(labels, 26);
-            Check(messages.ActiveIndex == 0 && messages.IsVisible(0, 26) && messages.Rows[1].Message == null,
-                "Long-running work has one visible white row without repeated insertion.");
-            messages.Publish(new("Completed.", ManagerMod.MessageKind.Success, 26.01));
-            messages.ObserveActivity(null, 26.01);
-            Check(messages.Rows[0].Kind == ManagerMod.MessageKind.Success && messages.Rows[1].Activity == labels &&
-                messages.ActiveIndex == -1 && messages.IsVisible(1, 26.01 + duration),
-                "A successful result keeps the white start as the previous row.");
-            Check(!messages.IsVisible(1, 30.02), "The previous start fades four seconds after inactivity.");
+            long check = messages.Start(labels, 20);
+            Check(messages.Rows[0].Active && messages.IsVisible(0, 26) && messages.Rows[1].Message == null,
+                "Long-running work has one visible white row.");
+            messages.Finish(check, true, 26.01);
+            Check(messages.Rows[0].Succeeded && !messages.Rows[0].Active && messages.Rows[0].Message == labels[^1] &&
+                messages.Rows[1].Message == null && messages.IsVisible(0, 26.01 + duration),
+                "A successful result marks the start in place without another row.");
+            Check(!messages.IsVisible(0, 30.02), "The completed start fades after four seconds.");
 
             messages.Clear();
-            messages.ObserveActivity(labels, 40);
+            long failed = messages.Start(labels, 40);
+            long other = messages.Start(labels, 40);
+            messages.Finish(failed, false, 40);
             messages.Publish(new("Failed.", ManagerMod.MessageKind.Error, 40));
-            messages.ObserveActivity(null, 40);
-            messages.ObserveActivity(labels, 40);
+            Check(messages.Rows[0].Kind == ManagerMod.MessageKind.Error && messages.Rows[1].Active &&
+                messages.Rows[1].Id == other && !messages.Rows[2].Succeeded && !messages.Rows[2].Active,
+                "A same-frame failure cannot end another operation with the same label.");
+            string[] phase = ManagerMod.ActivityLabels("Verifying");
+            messages.SetPhase(other, phase);
+            Check(messages.Rows[1].Id == other && messages.Rows[1].Activity == phase && messages.Rows[3].Message == null,
+                "Changing a phase keeps the operation's original row.");
+            messages.Finish(other, true, 40);
+            Check(messages.Rows[1].Succeeded && messages.Rows[1].Message == phase[^1] && messages.Rows[3].Message == null,
+                "Completing a fast concurrent operation updates only its own row.");
             messages.Publish(new("Try again.", ManagerMod.MessageKind.Warning, 40));
-            messages.ObserveActivity(null, 40);
-            Check(messages.Rows[0].Kind == ManagerMod.MessageKind.Warning && messages.Rows[1].Activity == labels &&
-                messages.Rows[2].Kind == ManagerMod.MessageKind.Error && messages.Rows[3].Activity == labels,
-                "Starts, errors and warnings from the same frame retain publication order and style.");
+            Check(messages.Rows[0].Kind == ManagerMod.MessageKind.Warning && messages.Rows[1].Kind == ManagerMod.MessageKind.Error,
+                "Errors and warnings retain their own rows and publication order.");
             messages.Motion.InsertRows(row * 4, row * 4, 40);
-            Check(row * 2, messages.Motion.Position(40 + duration / 2), "Mixed same-frame messages share the eased displacement.");
+            Check(row * 2, messages.Motion.Position(40 + duration / 2), "Mixed messages share the eased displacement.");
             Check(0, messages.Motion.Position(40 + duration), "Mixed messages settle together after 450 ms.");
             messages.Clear();
-            Check(messages.ActiveIndex == -1 && !messages.IsVisible(0, 40), "Leaving the menu clears the history and active row.");
-            Console.WriteLine("17 launcher message transition checks passed.");
+            long next = messages.Start(labels, 41);
+            messages.Finish(other, true, 41);
+            Check(messages.Rows[0].Id == next && messages.Rows[0].Active && !messages.Rows[0].Succeeded,
+                "A late completion after leaving the menu cannot mark a new row.");
+            long oldest = next;
+            for (int i = 0; i < messages.Rows.Length; i++) messages.Start(labels, 42);
+            messages.Finish(oldest, true, 42);
+            Check(messages.Rows[0].Active && !messages.Rows[0].Succeeded,
+                "A completion for an evicted row cannot mark another operation.");
+            Console.WriteLine("21 launcher message transition checks passed.");
             return 0;
         }
         catch (Exception error)

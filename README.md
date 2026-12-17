@@ -160,7 +160,7 @@ Mod Manager checks its official GitHub release stream and requires a published S
 
 ### Read the launcher counters
 
-The **Mods** launcher shows separate counts for available updates, changes awaiting restart and failed operations. The spinner appears during checks, downloads, verification and preparation. Activity and result messages appear in the same rolling history beside the launcher, with color indicating the type of message.
+The **Mods** launcher shows separate counts for available updates, changes awaiting restart and failed operations. The spinner appears during checks, downloads, verification and preparation. A green check beside the activity marks success. Warnings and errors show their own messages in the same rolling history.
 
 ### Review notifications and toasts
 

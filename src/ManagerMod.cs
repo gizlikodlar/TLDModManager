@@ -23,6 +23,7 @@ namespace TldModManager
         private CancellationTokenSource releaseCancellation;
         private bool activeCheckIsAutomatic;
         private int releaseResultIndex;
+        private long releaseActivityId;
         private bool menuSeen;
         private bool CheckingForUpdates => releaseCheck != null || pendingCheckReason != null;
         private int readingUpdateCatalog;
@@ -45,22 +46,25 @@ namespace TldModManager
             label + "..."
         };
 
-        private LauncherActivity CurrentLauncherActivity(bool includeCompleted = false)
+        private string[] ReleaseActivityLabels() => Volatile.Read(ref readingUpdateCatalog) != 0 ? CatalogActivity : UpdateActivity;
+
+        private string[] TransferActivityLabels(ModRow row) => IsManager(row) ? ManagerUpdateActivity :
+            transfers.TryGetValue(row, out var transfer) && transfer.Phase == TransferPhase.Downloading && transfer.Received >= 0
+                ? DownloadActivity : VerificationActivity;
+
+        private LauncherActivity CurrentLauncherActivity()
         {
-            bool InProgress(Task task) => task != null && (includeCompleted || !task.IsCompleted);
-            if (InProgress(inventoryRefresh)) return new(VerificationActivity, menuEntryPreparing);
-            if (InProgress(packageRepairTask)) return new(VerificationActivity);
+            if (inventoryRefresh is { IsCompleted: false }) return new(VerificationActivity, menuEntryPreparing);
+            if (packageRepairTask is { IsCompleted: false }) return new(VerificationActivity);
             if (releaseCheck != null)
-                return new(Volatile.Read(ref readingUpdateCatalog) != 0 ? CatalogActivity : UpdateActivity, menuEntryPreparing);
-            if (InProgress(dependencyScan)) return new(DependencyActivity, menuEntryPreparing);
-            if (preparingTransferRow is ModRow row && InProgress(activeTransfer))
-                return new(IsManager(row) ? ManagerUpdateActivity :
-                    transfers.TryGetValue(row, out var transfer) && transfer.Phase == TransferPhase.Downloading && transfer.Received >= 0
-                        ? DownloadActivity : VerificationActivity);
+                return new(ReleaseActivityLabels(), menuEntryPreparing);
+            if (dependencyScan is { IsCompleted: false }) return new(DependencyActivity, menuEntryPreparing);
+            if (preparingTransferRow is ModRow row && activeTransfer is { IsCompleted: false })
+                return new(TransferActivityLabels(row));
             if (catalogDownload != null && addBusy && catalogDownload.Percent != DownloadInactive)
                 return new(DownloadActivity);
             if (restartStartFrame.HasValue || exitPlanPreparation != null) return new(RestartActivity);
-            if (InProgress(journalScan)) return new(RecoveryActivity);
+            if (journalScan is { IsCompleted: false }) return new(RecoveryActivity);
             if (loadingSources.Count != 0) return new(CatalogActivity);
             if (connections != 0 || checkingReinstall.Count != 0) return new(RepositoryActivity);
             if (importingPackage != null) return new(VerificationActivity);
@@ -312,8 +316,6 @@ namespace TldModManager
                 if (menuReadyFrame < 0) menuReadyFrame = Time.frameCount;
                 visible = Time.frameCount > menuReadyFrame;
             }
-            // Observe work before its main-thread completion clears the task, even if it finished between renders.
-            if (visible) launcherMessages.ObserveActivity(CurrentLauncherActivity(includeCompleted: true).Labels, Time.unscaledTimeAsDouble);
             CompleteExitPlanPreparation();
             if (exitPlanPreparation != null) return;
             CompleteOperations();
@@ -338,7 +340,10 @@ namespace TldModManager
                 inventoryRefresh == null && releaseCheck == null && pendingMenuEntry == null &&
                 dependencyScan is not { IsCompleted: false }))
                 menuEntryPreparing = false;
-            launcherMessages.ObserveActivity(CurrentLauncherActivity(includeCompleted: true).Labels, Time.unscaledTimeAsDouble);
+            if (releaseCheck != null) launcherMessages.SetPhase(releaseActivityId, ReleaseActivityLabels());
+            if (preparingTransferRow != null) launcherMessages.SetPhase(transferActivityId, TransferActivityLabels(preparingTransferRow));
+            if (catalogDownload != null && addBusy && catalogDownload.Percent != DownloadInactive)
+                launcherMessages.SetPhase(addActivityId, DownloadActivity);
 
             progress = Mathf.MoveTowards(progress, open ? 1 : 0, Time.unscaledDeltaTime / .23f);
             var mouse = Input.mousePosition;
@@ -375,6 +380,7 @@ namespace TldModManager
             releaseCancellation = CancellationTokenSource.CreateLinkedTokenSource(shutdown.Token);
             var token = releaseCancellation.Token;
             void CatalogLoading(bool loading) => Volatile.Write(ref readingUpdateCatalog, loading ? 1 : 0);
+            releaseActivityId = StartLauncherActivity(UpdateActivity);
             releaseCheck = Task.Run<Task<ReleaseChecks.Report>>(() => targets != null
                 ? ReleaseChecks.ReadChangedAsync(snapshot, allowAutomatic, includeDisabled, interval, token, CatalogLoading)
                 : automatic
@@ -420,8 +426,7 @@ namespace TldModManager
                         break;
                 }
                 if (releaseResultIndex < report.Releases.Length) return;
-                if (!report.CatalogHttp.Stale && report.CatalogHttp.RequestIssue == null)
-                    ReportLauncherCompletion("Update check completed.");
+                FinishLauncherActivity(releaseActivityId, !report.CatalogHttp.Stale && report.CatalogHttp.RequestIssue == null);
             }
             else if (releaseCheck.IsFaulted)
             {
@@ -429,9 +434,11 @@ namespace TldModManager
                 string message = error is System.IO.IOException or UnauthorizedAccessException or System.Text.Json.JsonException
                     ? FileAccessIssue(error, "local update data", "read") : "Could not check for updates.";
                 PublishNotification("catalog:unified", "Update check failed", message, NotificationLevel.Warning);
-                ReportLauncherCompletion(message, MessageKind.Warning);
+                FinishLauncherActivity(releaseActivityId, false);
+                ReportLauncherMessage(message, MessageKind.Warning);
                 LoggerInstance.Warning(error.Message);
             }
+            else FinishLauncherActivity(releaseActivityId, false);
             LoggerInstance.Msg($"Release metadata check complete: {CheckedReleaseCount}/{rows.Count} checked, {AvailableUpdateCount()} updates.");
             releaseCheck = null;
             releaseCancellation.Dispose();
@@ -450,7 +457,7 @@ namespace TldModManager
                     : stats.RequestIssue == null ? null : stats.RequestIssue + " The last verified catalog is still in use.";
                 if (stats.CacheIssue != null) message = message == null ? stats.CacheIssue : message + " " + stats.CacheIssue;
                 PublishNotification("catalog:unified", "Unified Catalog", message, NotificationLevel.Warning);
-                ReportLauncherCompletion(message, MessageKind.Warning);
+                ReportLauncherMessage(message, MessageKind.Warning);
                 LoggerInstance.Msg($"Unified Catalog: {stats.ExtendedRequests} direct JSON requests, cache hit {stats.CacheHit}, stale {stats.Stale}.");
                 return;
             }

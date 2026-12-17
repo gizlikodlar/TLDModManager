@@ -578,6 +578,7 @@ namespace TldModManager
             connectionLoadingRow = row;
             connectionLoading = LoadingState.Begin();
             connections++;
+            long activityId = StartLauncherActivity(RepositoryActivity);
             _ = Task.Run(async () =>
             {
                 try
@@ -599,6 +600,7 @@ namespace TldModManager
                     {
                         connections--;
                         findingAssets = false;
+                        FinishLauncherActivity(activityId, choices.Count != 0);
                         if (row != connectionRow || !editing || input != connectionInput ||
                             prefix != prefixInput.Trim() || currentAsset != assetInput) return;
                         if (tag != null && !catalogOnly)
@@ -609,6 +611,7 @@ namespace TldModManager
                         if (choices.Count == 0)
                         {
                             connectionMessage = new("No verifiable release assets match this repository or filter.", MessageKind.Warning);
+                            ReportLauncherMessage(connectionMessage.Text, connectionMessage.Kind);
                             return;
                         }
                         if (match != null && (!forceSelection || choices.Count == 1) &&
@@ -634,6 +637,7 @@ namespace TldModManager
                     {
                         connections--;
                         findingAssets = false;
+                        FinishLauncherActivity(activityId, false);
                         if (row == connectionRow && input == connectionInput) connectionMessage = OperationError(error);
                     });
                 }
@@ -765,18 +769,20 @@ namespace TldModManager
             connectionLoadingRow = review.Result.Row;
             connectionLoading = LoadingState.Begin();
             connections++;
+            long activityId = StartLauncherActivity(RepositoryActivity);
             _ = Task.Run(() =>
             {
                 try
                 {
                     var result = ReleaseChecks.ApproveConnection(review);
-                    operationEvents.Enqueue(() => { connections--; CompleteConnection(result); });
+                    operationEvents.Enqueue(() => { connections--; FinishLauncherActivity(activityId, ReleaseChecks.IsCurrent(result)); CompleteConnection(result); });
                 }
                 catch (Exception error)
                 {
                     operationEvents.Enqueue(() =>
                     {
                         connections--;
+                        FinishLauncherActivity(activityId, false);
                         if (connectionRow == review.Result.Row) connectionMessage = OperationError(error);
                     });
                 }
@@ -807,6 +813,7 @@ namespace TldModManager
             connectionLoadingRow = row;
             connectionLoading = LoadingState.Begin();
             connections++;
+            long activityId = StartLauncherActivity(RepositoryActivity);
             var token = shutdown.Token;
             var entries = new List<ReleaseChecks.Entry>(compatibilityEntries);
             const bool extended = true;
@@ -827,6 +834,7 @@ namespace TldModManager
                     operationEvents.Enqueue(() =>
                     {
                         connections--;
+                        FinishLauncherActivity(activityId, ReleaseChecks.IsCurrent(result) && (result.Error == null || result.CatalogIdentity.HasValue));
                         if (entries.Exists(entry => entry.CatalogError == null) && compatibilityEntries.Count == 0)
                             compatibilityEntries = entries;
                             InvalidateExitPlan();
@@ -846,6 +854,7 @@ namespace TldModManager
                     operationEvents.Enqueue(() =>
                     {
                         connections--;
+                        FinishLauncherActivity(activityId, false);
                         if (connectionRow == row) connectionMessage = OperationError(error);
                         LoggerInstance.Warning($"{row.Name} source: {error.Message}");
                     });
@@ -864,15 +873,17 @@ namespace TldModManager
             var catalog = new List<ReleaseChecks.Entry>(compatibilityEntries);
             var loading = remoteHistoryLoading = LoadingState.Begin();
             remoteHistoryRow = row;
+            long activityId = StartLauncherActivity(DetailsActivity);
             TrackLauncherWork(Task.Run(async () =>
             {
                 ReleaseChecks.Result verified;
                 try { verified = await ReleaseChecks.VerifyOnDemand(row, source.Repository, catalog, revision, shutdown.Token); }
-                catch (OperationCanceledException) { return; }
+                catch (OperationCanceledException) { operationEvents.Enqueue(() => FinishLauncherActivity(activityId, false)); return; }
                 catch (Exception error)
                 {
                     operationEvents.Enqueue(() =>
                     {
+                        FinishLauncherActivity(activityId, false);
                         if (remoteHistoryLoading == loading && remoteHistoryRow == row)
                             remoteHistoryLoading = LoadingState.Failed;
                         LoggerInstance.Warning("Release history: " + error.Message);
@@ -881,6 +892,7 @@ namespace TldModManager
                 }
                 operationEvents.Enqueue(() =>
                 {
+                    FinishLauncherActivity(activityId, verified.Error == null && verified.Assets.Count != 0);
                     if (remoteHistoryLoading != loading || remoteHistoryRow != row) return;
                     remoteHistoryLoading = LoadingState.Complete();
                     if ((reviewUpdate == null ? history != row : !inventoryRows.Contains(row)) || !ReleaseChecks.IsCurrent(verified) ||
@@ -958,6 +970,7 @@ namespace TldModManager
             historyLoading = LoadingState.Begin();
             sources.TryGetValue(row, out var source);
             var remote = source.Assets ?? new List<DllPackage.Asset>();
+            long activityId = StartLauncherActivity(DetailsActivity);
             TrackLauncherWork(Task.Run(() =>
             {
                 try
@@ -968,6 +981,7 @@ namespace TldModManager
                     var result = BuildHistoryVersions(row.Version, remote, backups);
                     operationEvents.Enqueue(() =>
                     {
+                        FinishLauncherActivity(activityId, request == historyRequest && history == row);
                         if (request != historyRequest || history != row) return;
                         historyVersions = result;
                         historyLoading = LoadingState.Complete(result.Length == 0);
@@ -977,6 +991,7 @@ namespace TldModManager
                 {
                     operationEvents.Enqueue(() =>
                     {
+                        FinishLauncherActivity(activityId, false);
                         if (request == historyRequest && history == row) historyLoading = LoadingState.Failed;
                         LoggerInstance.Warning("Version history: " + error.Message);
                     });
@@ -1169,6 +1184,7 @@ namespace TldModManager
             var catalog = new List<ReleaseChecks.Entry>(compatibilityEntries);
             var stamp = row.FileStamp;
             var token = preparation.Token;
+            long activityId = StartLauncherActivity(RepositoryActivity);
             _ = Task.Run(async () =>
             {
                 try
@@ -1176,11 +1192,12 @@ namespace TldModManager
                     var verified = await ReleaseChecks.VerifyOnDemand(row, repository, catalog, revision, token);
                     operationEvents.Enqueue(() =>
                     {
-                        if (FinishReinstallCheck(row, preparation, token)) return;
+                        if (FinishReinstallCheck(row, preparation, token)) { FinishLauncherActivity(activityId, false); return; }
                         if (!inventoryRows.Contains(row) || !Equals(stamp, row.FileStamp) ||
                             !ReleaseChecks.IsCurrent(verified) || ReleaseChecks.SourceRevision(row) != revision ||
                             !string.Equals(ReleaseChecks.Options(row).Repository, repository, StringComparison.OrdinalIgnoreCase))
                         {
+                            FinishLauncherActivity(activityId, false);
                             reinstallMessages[row] = new("The installed mod or its repository changed. Try again.", MessageKind.Warning);
                             return;
                         }
@@ -1188,10 +1205,12 @@ namespace TldModManager
                             item.Url != null && item.Digest != null);
                         if (verified.Error != null || match.Digest == null || verified.InstalledDigest == null)
                         {
+                            FinishLauncherActivity(activityId, false);
                             reinstallMessages[row] = new(verified.Error ?? message, MessageKind.Warning);
                             return;
                         }
                         RecordSource(verified with { ObservedFile = stamp });
+                        FinishLauncherActivity(activityId, true);
                         reinstallMessages.Remove(row);
                         if (history == row && CanManage(row) && !Busy(row) && !staged.ContainsKey(row) && !IsRemovalQueued(row))
                             ReviewTransfer(row, match, "Reinstall");
@@ -1201,6 +1220,7 @@ namespace TldModManager
                 {
                     operationEvents.Enqueue(() =>
                     {
+                        FinishLauncherActivity(activityId, false);
                         if (!FinishReinstallCheck(row, preparation, token)) reinstallMessages[row] = OperationError(error);
                     });
                 }
@@ -1272,6 +1292,8 @@ namespace TldModManager
             transferKinds.Remove(row);
         }
 
+        private long transferActivityId;
+
         private void StartTransfer(ModRow row, DllPackage.Asset asset)
         {
             if ((!row.ManagedFlatPackage && !row.HasGeneratedComponents && ManualPackage(row).Repository != null) || (IsCatalogCandidate(asset) && UpdateCandidate(row, asset.Version) != asset))
@@ -1332,6 +1354,7 @@ namespace TldModManager
             preparingTransferRow = row;
             transferPreparation = preparation;
             var token = preparation?.Token ?? shutdown.Token;
+            long activityId = transferActivityId = StartLauncherActivity(TransferActivityLabels(row));
             activeTransfer = Task.Run(async () =>
             {
                 string path = null;
@@ -1629,6 +1652,7 @@ namespace TldModManager
                         FinishTransferPreparation(preparation);
                         if (preparation != null && token.IsCancellationRequested)
                         {
+                            FinishLauncherActivity(activityId, false);
                             if (requirements != null) DiscardInstallPlan(requirements);
                             DiscardPreparedFiles(path, newPackage);
                             ClearCancelledTransfer(row);
@@ -1638,7 +1662,7 @@ namespace TldModManager
                             asset with { Version = version, TestedLoader = "", CatalogCompatible = false };
                         var prepared = new PreparedTransfer(row, reviewedAsset, path, digest, newPackage, requirements,
                             expectedVersion, repository, releaseAsset, discoveryReceipt, requiresDlc);
-                        ReportLauncherCompletion(IsManager(row) ? "Mod Manager update prepared." : "Package verification completed.");
+                        FinishLauncherActivity(activityId, true);
                         if (preparedUpdateBatch != null)
                         {
                             preparedUpdateBatch.Add(prepared);
@@ -1656,6 +1680,7 @@ namespace TldModManager
                     DiscardPreparedFiles(path, newPackage);
                     operationEvents.Enqueue(() =>
                     {
+                        FinishLauncherActivity(activityId, false);
                         FinishTransferPreparation(preparation);
                         if (preparation != null && token.IsCancellationRequested)
                         {
@@ -1674,7 +1699,7 @@ namespace TldModManager
                         if (error.Message == DllPackage.WrongMod) attempts.Remove(row);
                         LoggerInstance.Warning($"{row.Name} transfer: {error.Message}");
                         var message = OperationError(error);
-                        ReportLauncherCompletion(message.Text, message.Kind);
+                        ReportLauncherMessage(message.Text, message.Kind);
                         if (CountsAsOperationFailure(error))
                             PublishNotification("failure:" + row.File, "Mod operation failed", FriendlyError(error),
                                 NotificationLevel.Error, row.Name, "details");
@@ -1716,6 +1741,7 @@ namespace TldModManager
         private Exception exitPreparationError;
         private bool exitPlanDirty;
         private bool restartAfterPreparation;
+        private long restartActivityId;
         private bool CanRequestRestart => !exitPlanHandled && !restartStartFrame.HasValue && !PreparingOperations;
         private bool HasExitOperations => staged.Count != 0 || removalPlans.Count != 0 ||
             queuedPackageRepairs.Count != 0 || activationIntent.Count != 0 || newInstalls.Count != 0;
@@ -1731,6 +1757,7 @@ namespace TldModManager
         {
             // UI callbacks stop changing the reviewed queue while the worker reads it. Game updates keep running.
             exitPlanDirty = false;
+            if (!restartAfterPreparation) restartActivityId = StartLauncherActivity(RestartActivity);
             exitPlanPreparation = Task.Run(BuildExitOperations, shutdown.Token);
         }
 
@@ -1740,19 +1767,25 @@ namespace TldModManager
             exitPlanPreparation = null;
             if (task.IsCompletedSuccessfully) preparedExitOperations = task.Result;
             else if (task.IsFaulted) exitPreparationError = task.Exception.GetBaseException();
-            if (!restartAfterPreparation) return;
+            if (!restartAfterPreparation)
+            {
+                FinishLauncherActivity(restartActivityId, task.IsCompletedSuccessfully);
+                return;
+            }
             restartAfterPreparation = false;
             PrepareRestart();
         }
 
         private void RestartGame()
         {
-            if (CanRequestRestart) restartStartFrame = Time.frameCount + 2;
+            if (!CanRequestRestart) return;
+            restartActivityId = StartLauncherActivity(RestartActivity);
+            restartStartFrame = Time.frameCount + 2;
         }
 
         private void PrepareRestart()
         {
-            if (!CanRequestRestart || TryOpenPendingRecovery()) return;
+            if (!CanRequestRestart || TryOpenPendingRecovery()) { FinishLauncherActivity(restartActivityId, false); return; }
             if (HasExitOperations && preparedExitOperations == null && exitPreparationError == null)
             {
                 restartAfterPreparation = true;
@@ -1763,10 +1796,13 @@ namespace TldModManager
             catch (Exception error)
             {
                 interactionError = "Restart could not be prepared. " + FriendlyError(error);
+                FinishLauncherActivity(restartActivityId, false);
+                ReportLauncherMessage(interactionError, MessageKind.Warning);
                 LoggerInstance.Error("Could not prepare Mod Manager restart: " + error);
                 return;
             }
             exitPlanHandled = true;
+            FinishLauncherActivity(restartActivityId, true);
             RequestGameExit();
         }
 

@@ -55,6 +55,7 @@ namespace TldModManager
             detailsLoading = LoadingState.Begin();
             int generation = detailsGeneration;
             var inventory = new List<ModRow>(rows);
+            long activityId = StartLauncherActivity(DetailsActivity);
             TrackLauncherWork(System.Threading.Tasks.Task.Run(() =>
             {
                 try
@@ -62,6 +63,7 @@ namespace TldModManager
                     var graph = DllPackage.ReadDependencies(inventory, catalog);
                     operationEvents.Enqueue(() =>
                     {
+                        FinishLauncherActivity(activityId, generation == detailsGeneration);
                         if (generation != detailsGeneration) return;
                         dependencyGraph ??= graph;
                         detailsLoading = LoadingState.Complete();
@@ -71,6 +73,7 @@ namespace TldModManager
                 {
                     operationEvents.Enqueue(() =>
                     {
+                        FinishLauncherActivity(activityId, false);
                         if (generation != detailsGeneration) return;
                         detailsLoading = LoadingState.Failed;
                         LoggerInstance.Warning("Mod dependencies: " + error.Message);

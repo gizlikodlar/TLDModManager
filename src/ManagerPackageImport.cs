@@ -16,6 +16,7 @@ namespace TldModManager
             const bool extended = true;
             importingPackage = row;
             importMessages.Remove(row);
+            long activityId = StartLauncherActivity(VerificationActivity);
             _ = Task.Run(async () =>
             {
                 string error = null;
@@ -34,7 +35,12 @@ namespace TldModManager
                 operationEvents.Enqueue(() =>
                 {
                     importingPackage = null;
-                    if (error != null) importMessages[row] = error;
+                    FinishLauncherActivity(activityId, error == null);
+                    if (error != null)
+                    {
+                        importMessages[row] = error;
+                        ReportLauncherMessage(error, MessageKind.Error);
+                    }
                     else
                     {
                         InvalidateDependencyDetails();

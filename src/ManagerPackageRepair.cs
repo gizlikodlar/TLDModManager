@@ -12,6 +12,7 @@ namespace TldModManager
         private Vector2 packageRepairScroll;
         private Task<DllPackage.PackageRepairOperation> packageRepairTask;
         private ModRow preparingPackageRepair;
+        private long repairActivityId;
 
         private bool HasQueuedRepair(ModRow row) => row.Path != null && queuedPackageRepairs.ContainsKey(row.Path);
         private bool IsPreparingRepair(ModRow row) => row.Path != null && preparingPackageRepair != null &&
@@ -36,6 +37,7 @@ namespace TldModManager
                     if (!CanPreparePackageRepair(row)) return;
                     preparingPackageRepair = row;
                     var token = shutdown.Token;
+                    repairActivityId = StartLauncherActivity(VerificationActivity);
                     packageRepairTask = Task.Run<Task<DllPackage.PackageRepairOperation>>(() =>
                         DllPackage.StageInstalledRepair(DllPackage.PackageDirectories.Current, row, integrity, token), token).Unwrap();
                 });
@@ -47,17 +49,17 @@ namespace TldModManager
             var row = preparingPackageRepair;
             packageRepairTask = null;
             preparingPackageRepair = null;
+            FinishLauncherActivity(repairActivityId, task.IsCompletedSuccessfully);
             if (task.IsCompletedSuccessfully)
             {
                 queuedPackageRepairs[row.Path] = task.Result;
                 InvalidateExitPlan();
-                ReportLauncherCompletion("Package repair queued for restart.");
             }
             else if (task.IsFaulted)
             {
                 var error = task.Exception.GetBaseException();
                 interactionError = row.Name + " repair could not be prepared. " + FriendlyError(error);
-                ReportLauncherCompletion(interactionError, OperationError(error).Kind);
+                ReportLauncherMessage(interactionError, OperationError(error).Kind);
                 LoggerInstance.Warning("Package repair could not be prepared: " + error);
             }
         }

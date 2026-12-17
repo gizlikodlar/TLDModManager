@@ -17,7 +17,7 @@
             },
             {
                 "Title": "Installation and interface",
-                "Body": "Follow download and verification progress after confirming an install. Backspace works with automatic search focus, dismissible notices can be cleared individually, and activity and result messages transition together beside Mods."
+                "Body": "Follow download and verification progress after confirming an install. Backspace works with automatic search focus and dismissible notices can be cleared individually. Successful launcher activities gain a green check on the same line."
             },
             {
                 "Title": "About",

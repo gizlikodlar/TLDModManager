@@ -26,24 +26,46 @@ namespace TldModManager
     public sealed partial class ManagerMod
     {
         private const float LauncherMessageRowHeight = 26f;
+        private const float LauncherCheckWidth = 23f;
         internal sealed class LauncherMessageHistory
         {
             internal const double FadeSeconds = 4;
-            internal readonly record struct Row(string Message, MessageKind Kind, double At, string[] Activity = null, float Height = 0);
+            internal readonly record struct Row(string Message, MessageKind Kind, double At, string[] Activity = null,
+                long Id = 0, bool Active = false, bool Succeeded = false, float Height = 0);
             internal readonly Row[] Rows = new Row[5];
-            internal int ActiveIndex { get; private set; } = -1;
             internal LauncherMessageMotion Motion;
-            private string[] activity;
+            private long nextId;
 
-            internal void ObserveActivity(string[] labels, double now)
+            internal long Start(string[] labels, double now)
             {
-                if (ReferenceEquals(activity, labels)) return;
-                if (ActiveIndex >= 0) Rows[ActiveIndex] = Rows[ActiveIndex] with { Message = Text(ActiveIndex, now), At = now };
-                activity = labels;
-                ActiveIndex = -1;
-                if (labels == null) return;
-                Publish(new(labels[^1], MessageKind.Information, now, labels));
-                ActiveIndex = 0;
+                long id = ++nextId;
+                Publish(new(labels[^1], MessageKind.Information, now, labels, id, Active: true));
+                return id;
+            }
+
+            internal void SetPhase(long id, string[] labels)
+            {
+                int index = ActiveRow(id);
+                if (index < 0 || ReferenceEquals(Rows[index].Activity, labels)) return;
+                var row = Rows[index];
+                Rows[index] = row with { Message = labels[^1], Activity = labels, Height = row.Height == 0 ? 0 : -1 };
+            }
+
+            internal void Finish(long id, bool succeeded, double now)
+            {
+                int index = ActiveRow(id);
+                if (index < 0) return;
+                var row = Rows[index];
+                Rows[index] = row with { Message = succeeded ? row.Activity[^1] : Text(row, now), At = now,
+                    Active = false, Succeeded = succeeded };
+            }
+
+            private int ActiveRow(long id)
+            {
+                if (id != 0)
+                    for (int index = 0; index < Rows.Length; index++)
+                        if (Rows[index].Id == id && Rows[index].Active) return index;
+                return -1;
             }
 
             internal void Publish(Row row)
@@ -51,20 +73,17 @@ namespace TldModManager
                 if (string.IsNullOrWhiteSpace(row.Message)) return;
                 Array.Copy(Rows, 0, Rows, 1, Rows.Length - 1);
                 Rows[0] = row;
-                if (ActiveIndex >= 0 && ++ActiveIndex == Rows.Length) ActiveIndex = -1;
             }
 
             internal bool IsVisible(int index, double now) => Rows[index].Message != null &&
-                (index == ActiveIndex || now - Rows[index].At < FadeSeconds);
+                (Rows[index].Active || now - Rows[index].At < FadeSeconds);
 
-            internal string Text(int index, double now) => index == ActiveIndex
-                ? activity[(int)(now * 3) % activity.Length] : Rows[index].Message;
+            internal static string Text(Row row, double now) => row.Active
+                ? row.Activity[(int)((now - row.At) * 3) % row.Activity.Length] : row.Message;
 
             internal void Clear()
             {
                 Array.Clear(Rows, 0, Rows.Length);
-                activity = null;
-                ActiveIndex = -1;
                 Motion = default;
             }
         }
@@ -73,7 +92,14 @@ namespace TldModManager
         private GUIStyle launcherMessageStyle, launcherActivityStyle;
         private float launcherMessageWidth;
 
-        private void ReportLauncherCompletion(string message, MessageKind kind = MessageKind.Success)
+        private long StartLauncherActivity(string[] labels) => visible ? launcherMessages.Start(labels, Time.unscaledTimeAsDouble) : 0;
+
+        private void FinishLauncherActivity(long id, bool succeeded)
+        {
+            if (id != 0) launcherMessages.Finish(id, succeeded, Time.unscaledTimeAsDouble);
+        }
+
+        private void ReportLauncherMessage(string message, MessageKind kind)
         {
             if (visible) launcherMessages.Publish(new(message, kind, Time.unscaledTimeAsDouble));
         }
@@ -94,10 +120,18 @@ namespace TldModManager
                     if (top < area.yMax)
                     {
                         var color = row.Activity != null ? Ink : MessageColor(row.Kind);
-                        if (index != launcherMessages.ActiveIndex)
-                            color.a *= 1 - Mathf.SmoothStep(0, 1, (float)((now - row.At) / LauncherMessageHistory.FadeSeconds));
-                        Note(new Rect(0, top, area.width, row.Height - 3), launcherMessages.Text(index, now), color,
+                        float opacity = row.Active ? 1 : 1 - Mathf.SmoothStep(0, 1, (float)((now - row.At) / LauncherMessageHistory.FadeSeconds));
+                        color.a *= opacity;
+                        float width = row.Activity == null ? area.width : Mathf.Max(0, area.width - LauncherCheckWidth);
+                        Note(new Rect(0, top, width, row.Height - 3), LauncherMessageHistory.Text(row, now), color,
                             row.Activity == null ? launcherMessageStyle : launcherActivityStyle);
+                        if (row.Succeeded)
+                        {
+                            var checkColor = SuccessColor;
+                            checkColor.a *= opacity;
+                            Text(new Rect(width, top, LauncherCheckWidth, row.Height - 3), "✓", 19, checkColor,
+                                alignment: TextAnchor.LowerRight);
+                        }
                     }
                     bottom = top;
                 }
@@ -117,9 +151,10 @@ namespace TldModManager
             {
                 if (!launcherMessages.IsVisible(index, now)) continue;
                 var row = launcherMessages.Rows[index];
-                if (row.Height == 0 || widthChanged)
+                if (row.Height <= 0 || widthChanged)
                 {
-                    float height = Mathf.Max(LauncherMessageRowHeight, NoteHeight(row.Message, width,
+                    float textWidth = row.Activity == null ? width : Mathf.Max(0, width - LauncherCheckWidth);
+                    float height = Mathf.Max(LauncherMessageRowHeight, NoteHeight(row.Message, textWidth,
                         row.Activity == null ? launcherMessageStyle : launcherActivityStyle));
                     if (row.Height == 0) insertedHeight += height;
                     launcherMessages.Rows[index] = row = row with { Height = height };

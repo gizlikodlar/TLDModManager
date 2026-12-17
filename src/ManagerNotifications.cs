@@ -20,6 +20,7 @@ namespace TldModManager
         private IReadOnlySet<string> dependencyPendingPaths;
         private List<ReleaseChecks.Entry> dependencyCatalog;
         private bool dependencyScanRequested;
+        private long dependencyActivityId, journalActivityId;
         private Task<Dictionary<string, string>> journalScan;
         private bool restartMenuReported;
         private float nextJournalScan;
@@ -79,6 +80,7 @@ namespace TldModManager
             if (dependencyScan != null && dependencyScan.IsCompleted)
             {
                 bool current = ReferenceEquals(scannedDependencyInventory, dependencyInventory);
+                FinishLauncherActivity(dependencyActivityId, current && dependencyScan.IsCompletedSuccessfully);
                 if (dependencyScan.IsCompletedSuccessfully && current)
                 {
                     var result = dependencyScan.Result;
@@ -89,13 +91,12 @@ namespace TldModManager
                             Notifications.Set(resolved.Key, null, null, default);
                     ApplyPackageVerificationReport(result.Verification);
                     LoggerInstance.Msg($"Local dependency check: {result.Issues.Count} issues, scan {result.Milliseconds:F1} ms, notification update {clock.Elapsed.TotalMilliseconds:F1} ms.");
-                    ReportLauncherCompletion("Dependency check completed.");
                 }
                 else if (dependencyScan.IsFaulted)
                 {
                     var message = "Dependency scan failed: " + dependencyScan.Exception.GetBaseException().Message;
                     LoggerInstance.Warning(message);
-                    if (current) ReportLauncherCompletion(message, MessageKind.Warning);
+                    if (current) ReportLauncherMessage(message, MessageKind.Warning);
                     if (current)
                         ApplyPackageVerificationReport(PackageVerificationReport.Create(dependencyVerification,
                             dependencyInventory, dependencyPendingPaths, null));
@@ -117,6 +118,7 @@ namespace TldModManager
                 var manual = Notifications.Items.FindAll(item => !item.Resolved && item.Dependency != null)
                     .ConvertAll(item => (item.Key, Dependency: item.Dependency.Value));
                 var token = shutdown.Token;
+                dependencyActivityId = StartLauncherActivity(DependencyActivity);
                 dependencyScan = Task.Run(() =>
                 {
                     var clock = System.Diagnostics.Stopwatch.StartNew();
@@ -256,6 +258,7 @@ namespace TldModManager
             if (journalScan != null)
             {
                 if (!journalScan.IsCompleted) return;
+                FinishLauncherActivity(journalActivityId, journalScan.IsCompletedSuccessfully);
                 if (journalScan.IsCompletedSuccessfully)
                     foreach (var result in journalScan.Result)
                     {
@@ -288,6 +291,7 @@ namespace TldModManager
             var pending = Notifications.Items.FindAll(item => !item.Resolved && item.Key.StartsWith(prefix, StringComparison.Ordinal));
             if (pending.Count == 0) return;
             string root = DllPackage.Root;
+            journalActivityId = StartLauncherActivity(RecoveryActivity);
             journalScan = Task.Run(() =>
             {
                 var results = new Dictionary<string, string>();

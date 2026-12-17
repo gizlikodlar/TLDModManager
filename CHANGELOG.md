@@ -3,7 +3,7 @@
 - Improve package and dependency matching for verified DLLs, plugins, and content packages. Reuse compatible dependencies already installed, and keep experimental releases out of automatic dependency updates.
 - Show current and newer versions for identified catalog sources. Manage Mod shows verification details and a review path for eligible updates. Show disconnected and unknown sources separately. Verified release history supports updates from older managed packages.
 - Preserve user settings when installing into a folder that already contains them. Improve recovery access, restart reporting, and support for long installation paths.
-- Keep installation progress visible through download and verification. Expand search keyboard support, improve notification dismissal, and keep activity, success, warning, and error messages in the same animated history beside Mods.
+- Keep installation progress visible through download and verification. Expand search keyboard support, improve notification dismissal, and show successful launcher activity with an inline green check. Warnings and errors stay in the same animated history.
 - Add About in Global Settings with the running version and the project repository.
 
 # TLD Mod Manager v1.4.3 Hotfix

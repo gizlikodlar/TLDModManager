@@ -118,6 +118,7 @@ namespace TldModManager
                     cached.RequestIssue == current.RequestIssue && cached.CacheIssue == current.CacheIssue)) return;
             if (!loadingSources.TryAdd(source.Url, LoadingState.Begin())) return;
             var token = shutdown.Token;
+            long activityId = StartLauncherActivity(CatalogActivity);
             _ = Task.Run(async () =>
             {
                 SourceResult result;
@@ -140,7 +141,11 @@ namespace TldModManager
                                 RawRequests = result.RawRequests + unified.RawRequests };
                     }
                 }
-                catch (OperationCanceledException) { operationEvents.Enqueue(() => loadingSources.Remove(source.Url)); return; }
+                catch (OperationCanceledException)
+                {
+                    operationEvents.Enqueue(() => { loadingSources.Remove(source.Url); FinishLauncherActivity(activityId, false); });
+                    return;
+                }
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidDataException or HttpRequestException)
                 {
                     result = new SourceResult(cached.Entries ?? new(), DateTimeOffset.UtcNow.AddMinutes(1), true,
@@ -150,8 +155,8 @@ namespace TldModManager
                 {
                     loadingSources.Remove(source.Url);
                     sourceResults[source.Url] = result;
-                    if (!result.Failed) ReportLauncherCompletion("Catalog loaded.");
-                    else ReportLauncherCompletion(result.RequestIssue, MessageKind.Warning);
+                    FinishLauncherActivity(activityId, !result.Failed);
+                    if (result.Failed) ReportLauncherMessage(result.RequestIssue, MessageKind.Warning);
                     if (selectedSource == ExtendedCommunityUrl && source.Url == ExtendedCommunityUrl)
                     {
                         compatibilityEntries = result.Entries;

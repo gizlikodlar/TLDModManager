@@ -8,6 +8,8 @@ namespace TldModManager
 {
     public sealed partial class ManagerMod
     {
+        private long addActivityId;
+
         private void AddWork<T>(Func<CancellationToken, Task<T>> work, Action<T> finish, Action<T> discard = null, Action<Exception> onFailure = null,
             CancellationTokenSource preparation = null)
         {
@@ -16,6 +18,7 @@ namespace TldModManager
             addBusy = true;
             addLoading = LoadingState.Begin();
             addMessage = default;
+            long activityId = addActivityId = StartLauncherActivity(DetailsActivity);
             _ = Task.Run(async () =>
             {
                 try
@@ -24,14 +27,24 @@ namespace TldModManager
                     operationEvents.Enqueue(() =>
                     {
                         bool cancelled = FinishAddWork(request, preparation, token);
-                        if (cancelled) discard?.Invoke(result);
-                        else finish(result);
+                        bool succeeded = false;
+                        try
+                        {
+                            if (cancelled) discard?.Invoke(result);
+                            else
+                            {
+                                finish(result);
+                                succeeded = result is not null && addLoading.Phase != LoadingPhase.Failed;
+                            }
+                        }
+                        finally { FinishLauncherActivity(activityId, succeeded); }
                     });
                 }
                 catch (Exception error)
                 {
                     operationEvents.Enqueue(() =>
                     {
+                        FinishLauncherActivity(activityId, false);
                         if (FinishAddWork(request, preparation, token))
                         {
                             (error as DllPackage.ArchiveVariantRequired)?.Archive?.Dispose();
@@ -39,7 +52,7 @@ namespace TldModManager
                         }
                         addLoading = LoadingState.Failed;
                         addMessage = OperationError(error);
-                        if (onFailure == null) ReportLauncherCompletion(addMessage.Text, addMessage.Kind);
+                        if (onFailure == null) ReportLauncherMessage(addMessage.Text, addMessage.Kind);
                         onFailure?.Invoke(error);
                         LoggerInstance.Warning("Add Mod: " + error.Message);
                     });
@@ -905,7 +918,6 @@ namespace TldModManager
                 draftInstall = default;
                 RefreshInventory();
                 ShowAdd(reviewReturn == AddPage.Catalog ? AddPage.Catalog : AddPage.Closed);
-                ReportLauncherCompletion("Package queued. Files change when you restart or quit.");
             }, onFailure: FailInstallConfirmation);
         }
 
@@ -957,7 +969,7 @@ namespace TldModManager
         {
             addLoading = LoadingState.Failed;
             var message = OperationError(error);
-            ReportLauncherCompletion(message.Text, message.Kind);
+            ReportLauncherMessage(message.Text, message.Kind);
             addMessage = default;
             var review = installReview ??= BuildInstallReview();
             review.Details.Insert(0, new DialogRow(message.Text, Tint: MessageColor(message.Kind)));
@@ -1568,7 +1580,7 @@ namespace TldModManager
                 PublishNotification("install:" + name, "Mod installation blocked", FriendlyError(error),
                     NotificationLevel.Error, name, rows.Exists(row => row.Name == name) ? "manage" : null);
             if (error is not OperationCanceledException)
-                ReportLauncherCompletion(installErrorMessage, manual != null || !countInstallFailure ? MessageKind.Warning : MessageKind.Error);
+                ReportLauncherMessage(installErrorMessage, manual != null || !countInstallFailure ? MessageKind.Warning : MessageKind.Error);
             errorDialogScroll = UnityEngine.Vector2.zero;
             addMessage = default;
         }
