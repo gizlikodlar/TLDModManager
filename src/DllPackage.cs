@@ -1058,11 +1058,12 @@ namespace TldModManager
 
         internal static DependencyGraph ReadDependencies(List<ModRow> rows) => ReadDependencies(rows, new());
 
-        internal static DependencyGraph ReadDependencies(List<ModRow> rows, List<ReleaseChecks.Entry> catalog)
+        internal static DependencyGraph ReadDependencies(List<ModRow> rows, List<ReleaseChecks.Entry> catalog,
+            Func<ModRow, DependencyRequirement, ModRow> selectedProvider = null)
         {
             var graph = new DependencyGraph();
             var names = new Dictionary<string, List<ModRow>>(StringComparer.OrdinalIgnoreCase);
-            var requirements = new Dictionary<ModRow, HashSet<string>>();
+            var requirements = new Dictionary<ModRow, HashSet<DependencyRequirement>>();
             var runtime = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())
                 if (!assembly.IsDynamic && !string.IsNullOrEmpty(assembly.Location) &&
@@ -1072,22 +1073,32 @@ namespace TldModManager
             {
                 graph.Add(row);
                 if (string.IsNullOrEmpty(row.Path)) continue;
-                if (row.ContentOnly)
+                var required = new HashSet<DependencyRequirement>();
+                requirements[row] = required;
+                try { required.UnionWith(InstalledComponentRequirements(row)); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
                 {
-                    if (row.Content != null) requirements[row] = new HashSet<string>(row.Content.Dependencies, StringComparer.OrdinalIgnoreCase);
-                    continue;
+                    // An unreadable content member must not hide the DLL's required dependencies.
+                    graph.MarkMissing(row, "Unreadable content dependency metadata");
                 }
                 try
                 {
+                    if (row.ContentOnly)
+                    {
+                        foreach (string name in row.Content?.Dependencies ?? Array.Empty<string>())
+                            if (!System.Linq.Enumerable.Any(required, item => item.MatchesContentName(name))) required.Add(new(name));
+                        continue;
+                    }
                     var metadata = row.Dependencies ?? Inventory.ReadDependencyMetadata(row.Path);
                     if (metadata == null)
                     {
                         graph.MarkMissing(row, "Unreadable dependency metadata");
                         continue;
                     }
-                    requirements[row] = new HashSet<string>(ReleaseChecks.RequiredDependencies(catalog, row, metadata).Keys,
-                        StringComparer.OrdinalIgnoreCase);
-                    if (row.ManagedSplitRelease) requirements[row].Add(SplitContentLoader);
+                    foreach (var dependency in ReleaseChecks.RequiredDependencies(catalog, row, metadata))
+                        if (dependency.Value != null || !System.Linq.Enumerable.Any(required, item => item.MatchesContentName(dependency.Key)))
+                            required.Add(new(dependency.Key, dependency.Value));
+                    if (row.ManagedSplitRelease) required.Add(new(SplitContentLoader));
                     foreach (var name in new[] { metadata.Name, row.Name, Path.GetFileNameWithoutExtension(row.File) })
                     {
                         if (string.IsNullOrWhiteSpace(name)) continue;
@@ -1095,18 +1106,33 @@ namespace TldModManager
                         if (!matches.Contains(row)) matches.Add(row);
                     }
                 }
-                catch (Exception error) when (error is IOException or UnauthorizedAccessException or BadImageFormatException or AssemblyResolutionException or InvalidOperationException)
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or BadImageFormatException or
+                    AssemblyResolutionException or InvalidOperationException)
                 {
                     graph.MarkMissing(row, "Unreadable dependency metadata");
                 }
             }
 
             foreach (var entry in requirements)
-                foreach (var name in entry.Value)
+                foreach (var requirement in entry.Value)
                 {
-                    names.TryGetValue(name, out var matches);
-                    if (matches == null && !(entry.Key.Dependencies?.Required.TryGetValue(name, out var reference) == true && reference != null))
-                        matches = ReleaseChecks.ResolveDependencyAlias(catalog, rows, name);
+                    string name = requirement.Name;
+                    var selected = selectedProvider?.Invoke(entry.Key, requirement);
+                    List<ModRow> matches = null;
+                    if (selected != null) matches = new() { selected };
+                    else if (requirement.ContentMember)
+                    {
+                        try { matches = ReleaseChecks.ResolveDependencyProviders(catalog, rows, requirement); }
+                        catch (IOException) { graph.MarkMissing(entry.Key, name + " (ownership conflict)"); continue; }
+                    }
+                    else if (names.TryGetValue(name, out matches) && requirement.AssemblyVersion != null)
+                        matches = matches.FindAll(row => string.Equals((row.Dependencies ?? Inventory.ReadDependencyMetadata(row.Path))?.Name,
+                            name, StringComparison.OrdinalIgnoreCase));
+                    else if (matches == null && requirement.AssemblyVersion == null)
+                    {
+                        try { matches = ReleaseChecks.ResolveDependencyAlias(catalog, rows, name); }
+                        catch (IOException) { graph.MarkMissing(entry.Key, name + " (ambiguous)"); continue; }
+                    }
                     if (matches?.Count > 0)
                     {
                         if (matches.Count == 1)
@@ -1120,7 +1146,7 @@ namespace TldModManager
                         }
                         else graph.MarkMissing(entry.Key, name + " (ambiguous)");
                     }
-                    else if (!runtime.Contains(name) && !HasRuntimeAssembly(name))
+                    else if (requirement.ContentMember || !runtime.Contains(name) && !HasRuntimeAssembly(name))
                         graph.MarkMissing(entry.Key, name);
                 }
             return graph;
@@ -1150,7 +1176,7 @@ namespace TldModManager
             {
                 var package = ReadInstalledFlat(row);
                 if (package?.Content == null) return false;
-                VerifyContentDependencies(package, rows);
+                VerifyContentDependencies(package, rows, owner: row);
                 return true;
             }
             using var target = ReadPackageAssembly(row.Path);

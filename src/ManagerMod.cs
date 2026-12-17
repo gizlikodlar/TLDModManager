@@ -11,7 +11,7 @@ using UnityEngine;
 [assembly: AssemblyVersion("1.4.3.0")]
 [assembly: AssemblyFileVersion("1.4.3.0")]
 [assembly: AssemblyInformationalVersion("1.4.3")]
-[assembly: MelonInfo(typeof(TldModManager.ManagerMod), "TLD Mod Manager", "1.4.3", "gizlikodlar")]
+[assembly: MelonInfo(typeof(TldModManager.ManagerMod), "TLD Mod Manager", "1.4.4-dev.1", "gizlikodlar")]
 [assembly: MelonGame("Hinterland", "TheLongDark")]
 
 namespace TldModManager

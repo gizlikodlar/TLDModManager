@@ -39,6 +39,8 @@ namespace TldModManager
         internal bool PendingPackageChange;
         internal Inventory.RepositoryIdentity RepositoryIdentity;
         internal ReleaseChecks.SourceOptions? PreparedSource { get; init; }
+        internal string PreparedDependencyId { get; init; }
+        internal DllPackage.ArchiveLayout PreparedPackage { get; init; }
 
         internal ModRow(string name, string version, string file, ModState state, string path)
         {

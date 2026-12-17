@@ -94,7 +94,9 @@ namespace TldModManager
                     string installedVersion = null;
                     if (!identities.ContainsKey(required.Key) && required.Value == null)
                     {
-                        var aliases = ReleaseChecks.ResolveDependencyAlias(catalog, inventory, required.Key);
+                        List<ModRow> aliases;
+                        try { aliases = ReleaseChecks.ResolveDependencyAlias(catalog, inventory, required.Key); }
+                        catch (IOException) { continue; }
                         if (aliases.Count == 1)
                         {
                             var row = aliases[0];

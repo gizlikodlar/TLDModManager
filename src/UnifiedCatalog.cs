@@ -177,6 +177,8 @@ namespace TldModManager
                             System.Version.TryParse(UnifiedField(packageMetadata, "assemblyVersion"), out var inspectedVersion)
                             ? inspectedVersion : null,
                         InspectedAssetHash = verifiedPackageMetadata ? inspectedDigest : null,
+                        VerifiedContentMembers = verifiedPackageMetadata && IsUnifiedDigest(package.Digest) &&
+                            UnifiedEquals(package.Digest, inspectedDigest) ? UnifiedNames(packageMetadata, "componentMembers") : null,
                         RequiredAssemblyVersions = verifiedPackageMetadata ? ReadRequiredAssemblyVersions(release, releaseDependencies) : null,
                         LoaderRequirements = verifiedPackageMetadata ? ReadLoaderRequirements(packageMetadata) : null,
                         UnsupportedLoaderRequirement = verifiedPackageMetadata &&

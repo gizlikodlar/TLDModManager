@@ -34,6 +34,7 @@ namespace TldModManager
             internal List<DllPackage.PackageComponentInfo> Components { get; init; } = null;
             internal ModRow ReplacedDependency { get; init; } = null;
             internal string OriginalDependencyHash { get; init; } = null;
+            internal string CanonicalDependencyId { get; init; } = null;
         }
         private readonly record struct RemovedPackage(string File, string Path, string Hash, string Name, string Version, DateTime Archived, DllPackage.ArchiveLayout Package = null, string AliasTag = null);
         private AddPage addPage;
@@ -636,6 +637,8 @@ namespace TldModManager
                     details.Add(new DialogRow(dependency.Name, "Enable", Green, Divider: true));
                 foreach (var dependency in draftPlan.AlreadyInstalled)
                     details.Add(new DialogRow(dependency, "Already installed", Green, Divider: true));
+                foreach (var dependency in draftPlan.AlreadyQueued)
+                    details.Add(new DialogRow(dependency, "Already queued", Green, Divider: true));
             }
             foreach (var candidate in packages) AddSplitReleaseFiles(candidate.Package, details);
             if (!string.IsNullOrWhiteSpace(addMessage.Text)) details.Add(new DialogRow(addMessage.Text, Tint: MessageColor(addMessage.Kind)));

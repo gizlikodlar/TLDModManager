@@ -28,6 +28,8 @@ namespace TldModManager
         internal readonly record struct PackageComponentInfo(string File, string Version, bool RequiresDlc,
             IReadOnlyList<string> Dependencies);
 
+        private static readonly Dictionary<string, PackageComponentInfo> ComponentMetadata = new(StringComparer.OrdinalIgnoreCase);
+
         internal static bool PackageRequiresDlc(ArchiveLayout package, CancellationToken token) =>
             ReadPackageComponents(package, token).Exists(component => component.RequiresDlc);
 
@@ -39,33 +41,104 @@ namespace TldModManager
             {
                 if (!IsComponentPath(file.Relative)) continue;
                 token.ThrowIfCancellationRequested();
-                using var archive = OpenVerifiedZip(file.Staged, ComponentZipEntryLimit);
-                var component = new PackageComponentInfo(file.Relative, null, false, new[] { SplitContentLoader });
-                foreach (var entry in archive.Entries)
-                {
-                    if (!entry.FullName.Equals("buildinfo.json", StringComparison.OrdinalIgnoreCase)) continue;
-                    if (entry.Length > 64 * 1024) throw new IOException("ModComponent BuildInfo exceeds its size limit.");
-                    using var stream = entry.Open();
-                    using var document = JsonDocument.Parse(stream);
-                    if (document.RootElement.ValueKind != JsonValueKind.Object)
-                        throw new IOException("ModComponent BuildInfo must be a JSON object.");
-                    bool needsDlc = false;
-                    if (document.RootElement.TryGetProperty("RequiresDLC", out var requirement))
-                    {
-                        needsDlc = requirement.ValueKind == JsonValueKind.True;
-                        if (!needsDlc && requirement.ValueKind != JsonValueKind.False)
-                            throw new IOException("ModComponent BuildInfo contains an invalid DLC requirement.");
-                    }
-                    string version = document.RootElement.TryGetProperty("Version", out var value) &&
-                        value.ValueKind == JsonValueKind.String ? value.GetString() : null;
-                    var dependencies = new List<string> { SplitContentLoader };
-                    dependencies.AddRange(ReadContentRequirements(document.RootElement));
-                    component = new(file.Relative, ModVersion.Parse(version) != null ? version : null, needsDlc, dependencies);
-                    break;
-                }
-                result.Add(component);
+                result.Add(ReadComponentInfo(file));
             }
             return result;
+        }
+
+        private static PackageComponentInfo ReadComponentInfo(ArchiveFile file)
+        {
+            lock (ComponentMetadata)
+                if (file.Hash != null && ComponentMetadata.TryGetValue(file.Hash, out var cached))
+                    return cached with { File = file.Relative };
+
+            using var archive = OpenVerifiedZip(file.Staged, ComponentZipEntryLimit);
+            var component = new PackageComponentInfo(file.Relative, null, false, new[] { SplitContentLoader });
+            foreach (var entry in archive.Entries)
+            {
+                if (!entry.FullName.Equals("buildinfo.json", StringComparison.OrdinalIgnoreCase)) continue;
+                if (entry.Length > 64 * 1024) throw new IOException("ModComponent BuildInfo exceeds its size limit.");
+                using var stream = entry.Open();
+                using var document = JsonDocument.Parse(stream);
+                if (document.RootElement.ValueKind != JsonValueKind.Object)
+                    throw new IOException("ModComponent BuildInfo must be a JSON object.");
+                bool needsDlc = false;
+                if (document.RootElement.TryGetProperty("RequiresDLC", out var requirement))
+                {
+                    needsDlc = requirement.ValueKind == JsonValueKind.True;
+                    if (!needsDlc && requirement.ValueKind != JsonValueKind.False)
+                        throw new IOException("ModComponent BuildInfo contains an invalid DLC requirement.");
+                }
+                string version = document.RootElement.TryGetProperty("Version", out var value) &&
+                    value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+                var dependencies = new List<string> { SplitContentLoader };
+                dependencies.AddRange(ReadContentRequirements(document.RootElement));
+                component = new(file.Relative, ModVersion.Parse(version) != null ? version : null, needsDlc, dependencies);
+                break;
+            }
+            if (file.Hash != null)
+                lock (ComponentMetadata)
+                {
+                    if (ComponentMetadata.Count >= 512) ComponentMetadata.Clear();
+                    ComponentMetadata[file.Hash] = component;
+                }
+            return component;
+        }
+
+        internal static IEnumerable<ArchiveFile> VerifiedContentFiles(ModRow row, string requiredFile = null)
+        {
+            if (row.Path == null || row.ComponentActivationMismatch || row.HasUnverifiedGeneratedComponents) yield break;
+            var package = row.PreparedPackage ?? (row.PendingPackageChange ? null : ReadInstalledFlat(row) ?? OwnedArchive(row));
+            if (package?.Files == null || !string.Equals(package.Main, row.File, StringComparison.OrdinalIgnoreCase)) yield break;
+            string root = Path.GetDirectoryName(row.Path);
+            if (!package.Flat && row.PreparedPackage == null) root = Path.GetDirectoryName(root);
+            bool checkedOwner = row.PreparedPackage != null;
+            foreach (var member in package.Files)
+            {
+                if (!IsComponentPath(member.Relative) || requiredFile != null &&
+                    !string.Equals(Path.GetFileNameWithoutExtension(member.Relative),
+                        DependencyRequirement.ContentKey(requiredFile), StringComparison.OrdinalIgnoreCase)) continue;
+                string path = row.PreparedPackage == null ? ArchiveBackupPath(root, package, member.Relative, allowMissing: true) : member.Staged;
+                if (path != null && File.Exists(path) && string.Equals(DiscoveryDigest(path), member.Hash, StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!checkedOwner)
+                    {
+                        var main = package.Files.Find(file => string.Equals(file.Relative, package.Main, StringComparison.OrdinalIgnoreCase));
+                        if (main.Hash == null || !string.Equals(DiscoveryDigest(row.Path), main.Hash, StringComparison.OrdinalIgnoreCase)) yield break;
+                        checkedOwner = true;
+                    }
+                    yield return member with { Staged = path };
+                }
+            }
+        }
+
+        internal static bool HasVerifiedContentMember(ModRow row, string name) => VerifiedContentMemberDigest(row, name) != null;
+
+        internal static string VerifiedContentMemberDigest(ModRow row, string name)
+        {
+            try
+            {
+                using var matches = VerifiedContentFiles(row, name).GetEnumerator();
+                if (!matches.MoveNext()) return null;
+                string digest = matches.Current.Hash;
+                return !matches.MoveNext() ? digest : null;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException) { return null; }
+        }
+
+        internal static IEnumerable<DependencyRequirement> ComponentRequirements(IEnumerable<PackageComponentInfo> components)
+        {
+            if (components == null) yield break;
+            foreach (var component in components)
+                foreach (string name in component.Dependencies)
+                    yield return new(name, ContentMember: !string.Equals(name, SplitContentLoader, StringComparison.OrdinalIgnoreCase));
+        }
+
+        internal static IEnumerable<DependencyRequirement> InstalledComponentRequirements(ModRow row)
+        {
+            foreach (var file in VerifiedContentFiles(row))
+                foreach (var requirement in ComponentRequirements(new[] { ReadComponentInfo(file) }))
+                    yield return requirement;
         }
 
         // A ModComponent file is itself a content archive. Validate it without expanding it

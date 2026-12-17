@@ -83,17 +83,26 @@ namespace TldModManager
         private static string NormalizeContentName(string value) =>
             string.Concat(Array.FindAll((value ?? "").ToCharArray(), char.IsLetterOrDigit));
 
-        internal static void VerifyContentDependencies(ArchiveLayout package, List<ModRow> inventory)
+        internal static void VerifyContentDependencies(ArchiveLayout package, List<ModRow> inventory,
+            List<ReleaseChecks.Entry> catalog = null, ModRow owner = null)
         {
+            if (package == null) return;
+            catalog ??= new();
             var missing = new List<string>();
-            foreach (string dependency in package.Content.Dependencies)
+            var members = new List<DependencyRequirement>(owner == null
+                ? ComponentRequirements(ReadPackageComponents(package, CancellationToken.None))
+                : InstalledComponentRequirements(owner));
+            foreach (string dependency in package.Content?.Dependencies ?? Array.Empty<string>())
+                if (!members.Exists(item => item.MatchesContentName(dependency))) members.Add(new(dependency));
+            foreach (var requirement in members)
             {
-                int matches = 0;
-                foreach (var row in inventory)
-                    if (row.State == ModState.Enabled && row.Path != null && !row.ContentOnly &&
-                        (string.Equals(row.Name, dependency, StringComparison.OrdinalIgnoreCase) ||
-                        HasAssemblyName(row, dependency))) matches++;
-                if (matches != 1) missing.Add(dependency);
+                if (requirement.ContentMember && package.Files.Exists(file => IsComponentPath(file.Relative) &&
+                    string.Equals(Path.GetFileNameWithoutExtension(file.Relative), DependencyRequirement.ContentKey(requirement.Name),
+                        StringComparison.OrdinalIgnoreCase) &&
+                    (owner == null ? file.Staged != null && string.Equals(DiscoveryDigest(file.Staged), file.Hash, StringComparison.OrdinalIgnoreCase) :
+                        HasVerifiedContentMember(owner, requirement.Name)))) continue;
+                if (ReleaseChecks.ResolveDependencyProviders(catalog, inventory, requirement).FindAll(row => row.State == ModState.Enabled).Count != 1)
+                    missing.Add(requirement.Name);
             }
             if (missing.Count != 0) throw new MissingModDependencies(missing.ToArray());
         }

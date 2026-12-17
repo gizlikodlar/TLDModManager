@@ -37,6 +37,7 @@ namespace TldModManager
             internal string CatalogGame { get; init; } = null;
             internal string[] IdentityAliases { get; init; } = null;
             internal string[] CatalogAliases { get; init; } = null;
+            internal string[] VerifiedContentMembers { get; init; } = null;
             internal bool MatchesCatalogName(string name, bool trimBang = false)
             {
                 string Key(string value) => trimBang ? value?.Trim().TrimEnd('!') : value?.Trim();
@@ -379,20 +380,8 @@ namespace TldModManager
                     yield return name;
         }
 
-        internal static List<ModRow> ResolveDependencyAlias(List<Entry> catalog, List<ModRow> inventory, string name)
-        {
-            string id = null;
-            foreach (var entry in catalog)
-            {
-                if (entry.UnifiedId == null || entry.Custom || !entry.MatchesCatalogName(name) &&
-                    !string.Equals(entry.UnifiedAssembly, name, StringComparison.OrdinalIgnoreCase)) continue;
-                if (id != null && entry.UnifiedId != id) return new();
-                id = entry.UnifiedId;
-            }
-            if (id == null) return new();
-            return inventory.FindAll(row => row.Path != null &&
-                MatchUnified(row, row.PreparedSource ?? Options(row), catalog, installedVersionOnly: true).UnifiedId == id);
-        }
+        internal static List<ModRow> ResolveDependencyAlias(List<Entry> catalog, List<ModRow> inventory, string name) =>
+            ResolveDependencyProviders(catalog, inventory, new(name), aliasOnly: true);
 
         internal static Dictionary<string, Version> RequiredDependencies(List<Entry> catalog, ModRow row,
             Inventory.DependencyMetadata metadata)

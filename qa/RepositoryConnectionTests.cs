@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Text.Json;
 using System.Threading;
 using Mono.Cecil;
 using TldModManager;
@@ -23,7 +24,13 @@ internal static class RepositoryConnectionTests
         throw new Exception(name);
     }
 
-    public static void Main(string[] args)
+    public static int Main(string[] args)
+    {
+        try { Run(args); return 0; }
+        catch (Exception error) { Console.Error.WriteLine(error); return 1; }
+    }
+
+    private static void Run(string[] args)
     {
         var installed = ModVersion.Parse("1.1.0-test.1");
         Check(ModVersion.Parse("1.1.0") > installed, "Selecting Bad stable is an upgrade from test.1");
@@ -77,6 +84,8 @@ internal static class RepositoryConnectionTests
             Reject(() => DllPackage.VerifyIdentity(row, wrong, candidate.Version), "wrong repository DLL identity rejected");
             Reject(() => DllPackage.VerifyPublisher(local, author), "wrong DLL author rejected");
             Reject(() => DllPackage.VerifyIdentity(row, stable, row.Version), "tag and DLL version mismatch rejected");
+            VerifyDependencyIdentity(stable, wrong, folder);
+            if (args.Length > 1) AuditCatalogDependencies(args[1]);
         }
         finally
         {
@@ -84,9 +93,95 @@ internal static class RepositoryConnectionTests
             File.Delete(Path.Combine(folder, "stable.dll"));
             File.Delete(Path.Combine(folder, "wrong.dll"));
             File.Delete(Path.Combine(folder, "author.dll"));
+            File.Delete(Path.Combine(folder, "RequiredContent.modcomponent"));
             Directory.Delete(folder);
         }
         Console.WriteLine($"{passed}/{passed} passed");
+    }
+
+    private static void VerifyDependencyIdentity(string provider, string other, string folder)
+    {
+        var entry = new ReleaseChecks.Entry("example/winter-tools", "WinterTools.zip", "Winter's Tools", "1.1.0",
+            null, null, true, false, "TestAuthor", Array.Empty<string>(), false, null)
+        {
+            UnifiedId = "winter-tools", CatalogAliases = new[] { "WintersTools" }, InspectedAssetAssembly = "SelectingBad"
+        };
+        var catalog = new List<ReleaseChecks.Entry> { entry };
+        var alias = new DependencyRequirement("winter'stools");
+        Check(ReleaseChecks.DependencyCatalogId(catalog, alias) == entry.UnifiedId,
+            "punctuation and spacing resolve to a single catalog identity");
+        var row = new ModRow("Winter's Tools", "1.1.0", "SelectingBad.dll", ModState.Disabled, provider)
+            { PreparedDependencyId = entry.UnifiedId };
+        var different = new ModRow("Unrelated mod", "1.1.0", "OtherMod.dll", ModState.Enabled, other)
+            { PreparedDependencyId = "unrelated", PendingPackageChange = true };
+        var inventory = new List<ModRow> { row, different };
+        var matches = ReleaseChecks.ResolveDependencyProviders(catalog, inventory, alias);
+        Check(matches.Count == 1 && matches[0] == row && matches[0].State == ModState.Disabled,
+            "the recorded canonical identity finds the disabled provider without matching the CLR name");
+        Check(ReleaseChecks.ResolveDependencyProviders(catalog, inventory,
+            new DependencyRequirement(alias.Name, new Version(1, 0))).Count == 0,
+            "a catalog alias cannot satisfy a CLR assembly reference");
+        catalog.Add(entry with { UnifiedId = "other-package", Repository = "example/monorepo" });
+        Reject(() => ReleaseChecks.DependencyCatalogId(catalog, alias), "ambiguous canonical aliases are rejected");
+        catalog.RemoveAt(1);
+
+        const string component = "RequiredContent.modcomponent";
+        string file = Path.Combine(folder, component);
+        File.WriteAllText(file, "owned resource fixture");
+        string digest = DllPackage.Digest(file);
+        var archive = new DllPackage.ArchiveLayout { Folder = "", Main = row.File,
+            Files = new() { new(component, file, digest) } };
+        var memberOwner = new ModRow(row.Name, row.Version, row.File, ModState.Enabled, provider)
+            { PreparedPackage = archive, PreparedDependencyId = entry.UnifiedId };
+        var requirement = new DependencyRequirement(component, ContentMember: true);
+        Check(ReleaseChecks.ResolveDependencyProviders(catalog, new() { memberOwner, different }, requirement)
+            .Find(item => item == memberOwner) != null, "the owned content member resolves to its package");
+        Check(!DllPackage.HasVerifiedContentMember(different, component), "an unowned filename cannot satisfy a content requirement");
+        var secondOwner = new ModRow(different.Name, different.Version, different.File, ModState.Disabled, other)
+            { PendingPackageChange = true,
+              PreparedPackage = new DllPackage.ArchiveLayout { Folder = "", Main = different.File, Files = archive.Files } };
+        Check(ReleaseChecks.ResolveDependencyProviders(catalog, new() { memberOwner, secondOwner }, requirement).Count == 2,
+            "ambiguous content owners remain distinguishable for the caller to reject");
+        var asset = new DllPackage.Asset("1.1.0", new string('a', 64),
+            new Uri("https://github.com/example/winter-tools/releases/download/v1.1.0/WinterTools.zip"), 32, null);
+        catalog[0] = entry with { PackageMembership = "singleReleaseAsset", UnifiedReleaseAsset = asset,
+            VerifiedContentMembers = new[] { "resources/" + component } };
+        Check(ReleaseChecks.DependencyCatalogId(catalog, requirement) == entry.UnifiedId,
+            "verified release member evidence maps its filename to the owning package");
+        Reject(() => ReleaseChecks.ResolveDependencyProviders(catalog, new() { secondOwner }, requirement),
+            "an identical member name owned by an unverified package fails a canonical requirement");
+        File.WriteAllText(file, "changed resource fixture");
+        Check(!DllPackage.HasVerifiedContentMember(memberOwner, component), "a changed content member hash is rejected");
+    }
+
+    private static void AuditCatalogDependencies(string snapshot)
+    {
+        using var document = JsonDocument.Parse(File.ReadAllText(snapshot));
+        var catalog = ReleaseChecks.ReadUnifiedEntries(document.RootElement);
+        int total = 0, canonical = 0, withoutIdentity = 0, ambiguous = 0;
+        foreach (var entry in catalog)
+            foreach (string dependency in ReleaseChecks.CatalogRequiredNames(entry))
+            {
+                total++;
+                try
+                {
+                    if (ReleaseChecks.DependencyCatalogId(catalog, new(dependency)) == null)
+                    {
+                        withoutIdentity++;
+                        Console.WriteLine("NO CANONICAL ID " + entry.Name + " / " + dependency);
+                    }
+                    else canonical++;
+                }
+                catch (IOException)
+                {
+                    ambiguous++;
+                    Console.WriteLine("AMBIGUOUS " + entry.Name + " / " + dependency);
+                }
+            }
+        Console.WriteLine($"Catalog coverage: {document.RootElement.GetProperty("mods").GetArrayLength()} mods, " +
+            $"{catalog.Count} entries, {total} requirements, {canonical} with a unique canonical ID, " +
+            $"{withoutIdentity} without a canonical ID, {ambiguous} ambiguous.");
+        Check(total == canonical + withoutIdentity + ambiguous && total > 0, "all catalog requirements were classified");
     }
 
     private static string MakeFixture(string folder, string template, string file, string assemblyName,

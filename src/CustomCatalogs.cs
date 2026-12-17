@@ -232,6 +232,7 @@ namespace TldModManager
                     entry.RequiresMultipleFiles || best.RequiresMultipleFiles,
                 PackageMembership = best.PackageMembership, UnifiedReleaseAsset = best.UnifiedReleaseAsset,
                 UnifiedAssembly = best.UnifiedAssembly, InspectedAssetAssembly = best.InspectedAssetAssembly,
+                VerifiedContentMembers = best.VerifiedContentMembers,
                 IdentityAliases = best.IdentityAliases, RequiresDlc = best.RequiresDlc,
                 Author = verifiedPackage ? best.Author ?? entry.Author : entry.Author,
                 MinimumGame = best.MinimumGame, MaximumGame = best.MaximumGame,

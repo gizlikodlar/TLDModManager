@@ -249,6 +249,7 @@ namespace TldModManager
                     combined.Items.Add(item);
                 }
                 combined.Enable.UnionWith(plan.Enable);
+                combined.Dependencies.AddRange(plan.Dependencies);
             }
             var inventory = rows.FindAll(row => !IsRemovalQueued(row));
             foreach (var row in combined.Enable)
@@ -267,16 +268,18 @@ namespace TldModManager
             {
                 var row = entry.Key;
                 var version = stagedArchives.TryGetValue(row, out var archive) ? archive.Version : DllPackage.ReadModVersion(staged[row].Path);
-                if (archive?.Content != null) DllPackage.VerifyContentDependencies(archive, projected);
-                else DllPackage.VerifyTransfer(row, staged[row].Path, version, projected, false);
+                DllPackage.VerifyContentDependencies(archive, projected, DependencyEntries);
+                if (archive?.Content == null) DllPackage.VerifyTransfer(row, staged[row].Path, version, projected, false);
             }
             foreach (var item in combined.Items)
                 if (item.ReplacedDependency != null) AddDependencyReplacementOperations(operations, item);
                 else operations.Add(DllPackage.InstallOperation(item.File, item.Path, item.Hash, item.Origin,
                     item.ReleaseAsset, item.TagPrefix, item.Prereleases, item.Package, item.AliasTag,
                     item.Identity, item.OriginalReleaseTag));
+            var dependencyMoves = new List<object>();
             foreach (var row in combined.Enable)
-                operations.Add(DllPackage.CreateOperation(row, false, true, null, null));
+                CollectActivationMove(operations, dependencyMoves, row, true);
+            FlushActivationMoves(operations, dependencyMoves);
         }
 
         private void CompleteOperations()
@@ -1510,19 +1513,19 @@ namespace TldModManager
                         var catalogs = await DependencyCatalogEntries(currentCatalog, token, extended).ConfigureAwait(false);
                         requirements = await PlanCatalogInstall(default, inventory, catalogs, new(), token,
                             repairRequirements: new List<string>(requirementsToResolve).ToArray(),
-                            repairConsumer: newPackage?.Content == null ? path : null).ConfigureAwait(false);
+                            repairConsumer: path, repairPackage: newPackage).ConfigureAwait(false);
                         var projected = DependencyPlanInventory(requirements, inventory);
                         VerifyPreparedPackage(projected);
                         DllPackage.VerifySplitContentDependency(newPackage, projected);
                     }
                     void VerifyPreparedPackage(List<ModRow> peers)
                     {
-                        if (newPackage?.Content != null) DllPackage.VerifyContentDependencies(newPackage, peers);
-                        else DllPackage.VerifyTransfer(row, path, version, peers, asset.Backup != null, targetEvidence);
+                        var catalog = CombineDependencyEntries(currentCatalog);
+                        DllPackage.VerifyContentDependencies(newPackage, peers, catalog);
+                        if (newPackage?.Content == null) DllPackage.VerifyTransfer(row, path, version, peers, asset.Backup != null, targetEvidence);
                         if (pinnedPackage is not ReleaseChecks.Entry declared ||
                             ModVersion.Parse(declared.Version) != ModVersion.Parse(version) || newPackage?.Content != null)
                             return;
-                        var catalog = CombineDependencyEntries(currentCatalog);
                         var optional = Inventory.ReadDependencyMetadata(path)?.Optional;
                         var unavailable = new List<string>();
                         foreach (string dependency in ReleaseChecks.CatalogRequiredNames(declared))
