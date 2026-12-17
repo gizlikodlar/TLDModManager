@@ -38,7 +38,7 @@ namespace TldModManager
     public sealed partial class ManagerMod
     {
         private enum GlobalPage { Closed, Settings, News, Notifications, GitHub }
-        private enum SettingsSection { UpdateChecks, GitHubQuota, ColorTheme, Notifications, Effects }
+        private enum SettingsSection { UpdateChecks, GitHubQuota, ColorTheme, Notifications, Effects, About }
         private GlobalPage globalPage;
         private SettingsSection settingsSection;
         private Texture2D treeIcon, newsIcon, categoryChevron;
@@ -67,6 +67,7 @@ namespace TldModManager
             string version = Info?.Version ??
                 typeof(ManagerMod).Assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
             versionLabel = "v" + version;
+            aboutVersionLabel = "Version " + version;
             try { unreadNews = !File.Exists(SeenVersionPath) || File.ReadAllText(SeenVersionPath).Trim() != versionLabel; }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException) { unreadNews = true; }
         }
@@ -121,7 +122,7 @@ namespace TldModManager
         {
             bool news = globalPage == GlobalPage.News;
             string title = news ? "What's New" : "Global Settings";
-            Rect popup = DialogBounds(news ? 700 : 710);
+            Rect popup = DialogBounds(news ? 700 : settingsSection == SettingsSection.About ? 920 : 710);
             DrawModalSurface(popup, title, 16);
             float x = popup.x + 26, width = popup.width - 52;
             if (CloseButton(popup)) { CloseGlobalPage(); return; }
@@ -153,6 +154,7 @@ namespace TldModManager
             SettingsSectionButton(new Rect(x, top + 96, sidebarWidth, 40), "Color Theme", SettingsSection.ColorTheme);
             SettingsSectionButton(new Rect(x, top + 144, sidebarWidth, 40), "Notifications", SettingsSection.Notifications);
             SettingsSectionButton(new Rect(x, top + 192, sidebarWidth, 40), "Effects", SettingsSection.Effects);
+            SettingsSectionButton(new Rect(x, top + 240, sidebarWidth, 40), "About", SettingsSection.About);
             Rounded(new Rect(x + sidebarWidth + gap / 2, top, 1, height), Border, radius: 0);
             var view = new Rect(x + sidebarWidth + gap, top, width - sidebarWidth - gap, height);
             if (settingsSection == SettingsSection.UpdateChecks) DrawUpdateSettings(view);
@@ -182,6 +184,7 @@ namespace TldModManager
                 if (Click(track, hint))
                     settingsDraft = settingsDraft with { HolidaySnowEffect = !settingsDraft.HolidaySnowEffect };
             }
+            else if (settingsSection == SettingsSection.About) DrawAbout(view);
             else DrawThemeSettings(view);
 
             Rule(x, footerTop, width);

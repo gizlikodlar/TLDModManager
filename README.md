@@ -147,6 +147,10 @@ Use **Notifications** settings to control toasts. Open **Effects > Holiday Snow 
 
 <img src="docs/images/v1.4.0/settings.png" width="660" alt="Global Settings Effects panel with Holiday Snow Effect turned off">
 
+### About
+
+Open **About** to see the installed Manager version, learn about the project, and open its GitHub repository.
+
 ### What's New
 
 Open **What's New** in the panel header for the in-game release summary. The full version history is in the [changelog](CHANGELOG.md).

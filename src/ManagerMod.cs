@@ -38,18 +38,6 @@ namespace TldModManager
         private static readonly string[] DetailsActivity = ActivityLabels("Loading mod details");
         private static readonly string[] RepositoryActivity = ActivityLabels("Checking repository");
         private readonly GUIContent launcherTitle = new("Mods");
-        private const float LauncherCompletionSeconds = 4f;
-        private readonly record struct LauncherCompletion(string Message, double At);
-        private readonly LauncherCompletion[] launcherCompletions = new LauncherCompletion[5];
-        private float launcherCompletionLift;
-
-        private void ReportLauncherCompletion(string message)
-        {
-            if (!visible) return;
-            Array.Copy(launcherCompletions, 0, launcherCompletions, 1, launcherCompletions.Length - 1);
-            launcherCompletions[0] = new(message, Time.unscaledTimeAsDouble);
-        }
-
         private static string[] ActivityLabels(string label) => new[] { label + ".", label + "..", label + "..." };
 
         private LauncherActivity CurrentLauncherActivity()
@@ -251,8 +239,7 @@ namespace TldModManager
         {
             menuReadyFrame = -1;
             if (!visible) return;
-            Array.Clear(launcherCompletions, 0, launcherCompletions.Length);
-            launcherCompletionLift = 0;
+            ResetLauncherMessages();
             visible = false;
             open = false;
             progress = 0;
@@ -339,8 +326,6 @@ namespace TldModManager
             ShowReadyPackageVerification();
             if (exitPlanDirty && inventoryRefresh == null && !PreparingOperations && !exitPlanHandled)
                 StartExitPlanPreparation();
-            launcherCompletionLift = Mathf.MoveTowards(launcherCompletionLift,
-                CurrentLauncherActivity().Labels != null ? 1 : 0, Time.unscaledDeltaTime * 7);
             if (menuEntryPreparing && (Time.realtimeSinceStartupAsDouble >= menuEntryLauncherDeadline ||
                 inventoryRefresh == null && releaseCheck == null && pendingMenuEntry == null &&
                 dependencyScan is not { IsCompleted: false }))
@@ -731,32 +716,11 @@ namespace TldModManager
 
                 float titleX = x + iconWidth + titleGap;
                 DrawLauncherLabel(titleX, center + 17, titleWidth, "Mods", 29, activity.BlocksLauncher ? Muted : Ink, true);
-                if (checking || Event.current.type == EventType.Repaint)
+                if (Event.current.type == EventType.Repaint)
                 {
                     float statusLeft = Mathf.Max(12, launcher.x - 400);
                     var status = new Rect(statusLeft, launcher.y, Mathf.Max(0, launcher.x - statusLeft - 14), launcher.height);
-                    if (checking)
-                    {
-                        int dots = (int)(Time.unscaledTimeAsDouble * 3) % activity.Labels.Length;
-                        Text(status, activity.Labels[dots], 19, Ink, alignment: TextAnchor.LowerRight);
-                    }
-                    if (Event.current.type == EventType.Repaint)
-                    {
-                        double now = Time.unscaledTimeAsDouble;
-                        float lift = checking ? 1 : launcherCompletionLift;
-                        float completionOffset = 26 * lift;
-                        for (int i = 0; i < launcherCompletions.Length; i++)
-                        {
-                            var row = launcherCompletions[i];
-                            float elapsed = (float)(now - row.At);
-                            if (row.Message == null || elapsed >= LauncherCompletionSeconds) break;
-                            var completion = SuccessColor;
-                            completion.a *= 1 - Mathf.SmoothStep(0, 1, elapsed / LauncherCompletionSeconds);
-                            var completionArea = status;
-                            completionArea.y -= completionOffset + 26 * i;
-                            Text(completionArea, row.Message, 18, completion, alignment: TextAnchor.LowerRight);
-                        }
-                    }
+                    DrawLauncherMessages(status, activity.Labels, Time.unscaledTimeAsDouble);
                 }
                 float badgeX = titleX + titleWidth + badgeGap;
                 if (updates > 0)
