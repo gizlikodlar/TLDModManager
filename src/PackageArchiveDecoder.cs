@@ -94,9 +94,7 @@ namespace TldModManager
             return dll;
         }
 
-        private static bool SafeAlternativeFolder(string name) => SafeArchiveSegment(name) ||
-            // A localized folder name is only inspected. The proof always writes to a generated staging path.
-            name.Length is > 0 and <= 150 && name.All(char.IsLetterOrDigit) && name.Any(c => c > 127);
+        internal static bool SafeAlternativeFolder(string name) => SafeArchiveSegment(name, localized: true);
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         private static void ReadCompressedAlternative(string archive, string name, string file, string staged, CancellationToken token)

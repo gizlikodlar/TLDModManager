@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -14,7 +15,12 @@ namespace TldModManager
     internal static partial class DllPackage
     {
         private static IOException UnsupportedPackage(string reason) => new IOException("Manual package structure: " + reason);
+        private const int MaxVerifiedSettingsBytes = 64 * 1024;
         internal readonly record struct ArchiveFile(string Relative, string Staged, string Hash);
+        internal sealed class ExistingPackageDirectory
+        {
+            public string SettingsHash { get; init; }
+        }
         internal sealed class ArchiveLayout
         {
             public string Folder { get; init; }
@@ -31,6 +37,7 @@ namespace TldModManager
             public string ResourceRoot { get; init; }
             public string SettingsHash { get; init; }
             public ArchiveFile? Settings { get; init; }
+            public ExistingPackageDirectory ExistingDirectory { get; init; }
         }
 
         internal static async Task<(string File, string Path, ArchiveLayout Layout)> StageArchive(
@@ -155,12 +162,11 @@ namespace TldModManager
                 }
                 if (folder.Length == 0 || !manifest)
                     throw UnsupportedPackage("Multi-file archives need a single named folder with a MelonLoader manifest.json.");
-                string target = Path.Combine(MelonEnvironment.ModsDirectory, folder);
                 if (replacing != null && folder != replacing.Folder)
                     throw new IOException("The replacement archive changes the package folder.");
-                if (replacing == null && (Directory.Exists(target) || File.Exists(target)))
-                    throw new IOException("The package folder is already occupied: " + folder);
-                return (main, mainPath, new ArchiveLayout { Folder = folder, Main = main, Files = files });
+                var existingDirectory = replacing == null ? InspectInstallDirectory(folder, main, mainPath, files) : null;
+                return (main, mainPath, new ArchiveLayout
+                    { Folder = folder, Main = main, Files = files, ExistingDirectory = existingDirectory });
             }
             catch
             {
@@ -316,23 +322,72 @@ namespace TldModManager
             int index = files.FindIndex(file => string.Equals(file.Relative, name, StringComparison.OrdinalIgnoreCase));
             if (index < 0) return;
             var settings = files[index];
-            using var assembly = ReadPackageAssembly(mainPath);
             // ModSettings owns this sidecar. Never install it over the live user file
             // or include it in the package ownership and repair records.
-            bool usesModSettings = false;
-            foreach (var reference in assembly.MainModule.AssemblyReferences)
-                if (reference.Name == "ModSettings")
-                {
-                    usesModSettings = true;
-                    break;
-                }
-            if (!usesModSettings || new FileInfo(settings.Staged).Length > 64 * 1024) return;
+            if (!UsesModSettings(mainPath) || new FileInfo(settings.Staged).Length > MaxVerifiedSettingsBytes) return;
             using (var stream = File.OpenRead(settings.Staged))
             using (var json = JsonDocument.Parse(stream))
                 if (json.RootElement.ValueKind != JsonValueKind.Object)
                     throw UnsupportedPackage("A ModSettings default must be a JSON object.");
             File.Delete(settings.Staged);
             files.RemoveAt(index);
+        }
+
+        private static bool UsesModSettings(string mainPath)
+        {
+            using var assembly = ReadPackageAssembly(mainPath);
+            foreach (var reference in assembly.MainModule.AssemblyReferences)
+                if (reference.Name == "ModSettings") return true;
+            return false;
+        }
+
+        private static ExistingPackageDirectory InspectInstallDirectory(string folder, string main, string mainPath,
+            List<ArchiveFile> files)
+        {
+            string target = Path.Combine(MelonEnvironment.ModsDirectory, folder);
+            string receipt = Path.Combine(Root, "PackageInventory", folder + ".json");
+            string disabled = Path.Combine(Root, "Disabled", "Mods", folder);
+            if (Attributes(receipt).HasValue || Attributes(disabled).HasValue)
+                throw new IOException("The disabled package location or ownership record is occupied: " + folder);
+            if (Attributes(target) is not FileAttributes targetAttributes) return null;
+            if ((targetAttributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory)
+                throw new IOException("The package destination is a file or a linked folder: " + folder);
+            CheckImportPath(MelonEnvironment.ModsDirectory);
+            string settings = Path.ChangeExtension(main, ".json");
+            string hash = null;
+            foreach (string path in Directory.EnumerateFileSystemEntries(target))
+            {
+                if (hash != null || (File.GetAttributes(path) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0 ||
+                    !string.Equals(Path.GetFileName(path), settings, StringComparison.OrdinalIgnoreCase) ||
+                    files.Exists(file => string.Equals(file.Relative, settings, StringComparison.OrdinalIgnoreCase)) ||
+                    !UsesModSettings(mainPath))
+                    throw new IOException("The package folder contains an unowned file or a conflicting package member: " + Path.GetFileName(path));
+                using var stream = File.OpenRead(path);
+                if (stream.Length > MaxVerifiedSettingsBytes)
+                    throw new IOException("The existing settings file exceeds the verification limit: " + settings);
+                try
+                {
+                    using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true, leaveOpen: true);
+                    using var json = JsonDocument.Parse(reader.ReadToEnd());
+                    if (json.RootElement.ValueKind != JsonValueKind.Object)
+                        throw new IOException("The existing settings must be a JSON object: " + settings);
+                }
+                catch (JsonException error)
+                {
+                    throw new IOException("The existing settings file is not valid JSON: " + settings, error);
+                }
+                stream.Position = 0;
+                using var sha256 = SHA256.Create();
+                hash = Convert.ToHexString(sha256.ComputeHash(stream));
+            }
+            return new ExistingPackageDirectory { SettingsHash = hash };
+
+            static FileAttributes? Attributes(string path)
+            {
+                try { return File.GetAttributes(path); }
+                catch (FileNotFoundException) { return null; }
+                catch (DirectoryNotFoundException) { return null; }
+            }
         }
 
         private static void ValidatePrivateLibraries(string mainPath, string main, List<ArchiveFile> files, CancellationToken token)
@@ -432,14 +487,16 @@ namespace TldModManager
             }
         }
 
-        private static bool SafeArchiveSegment(string part)
+        private static bool SafeArchiveSegment(string part, bool localized = false)
         {
             if (part.Length == 0 || part.Length > 150 || part[0] == '.' || part.EndsWith(".", StringComparison.Ordinal) ||
                 part != part.Trim() || part.Contains((char)92) || part.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0) return false;
             foreach (char c in part)
-                if (!(c is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9' or ' ' or '_' or '.' or '-' or '!'))
+                if (!(c is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9' or ' ' or '_' or '.' or '-' or '!') &&
+                    !(localized && char.IsLetterOrDigit(c)))
                     return false;
-            if (!(part[0] is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9' or '!')) return false;
+            if (!(part[0] is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9' or '!') &&
+                !(localized && char.IsLetterOrDigit(part[0]))) return false;
             string device = part.Split('.')[0].TrimEnd(' ').ToUpperInvariant();
             return device is not ("CON" or "PRN" or "AUX" or "NUL") &&
                 !(device.Length == 4 && (device.StartsWith("COM", StringComparison.Ordinal) || device.StartsWith("LPT", StringComparison.Ordinal)) &&
@@ -478,7 +535,7 @@ namespace TldModManager
             }
         }
 
-        internal static ArchiveLayout StageArchivedLayout(string root, ArchiveLayout package)
+        internal static ArchiveLayout StageArchivedLayout(string root, ArchiveLayout package, bool restoring = false)
         {
             if (package?.Files == null) throw new IOException("The package backup has no ownership manifest.");
             var files = new List<ArchiveFile>();
@@ -509,10 +566,14 @@ namespace TldModManager
                     File.Copy(source, staged);
                     if (Digest(staged) != package.SettingsHash) throw new IOException("The archived settings failed verification.");
                 }
+                var existingDirectory = restoring && !package.Flat
+                    ? InspectInstallDirectory(package.Folder, package.Main,
+                        files.Find(item => string.Equals(item.Relative, package.Main, StringComparison.OrdinalIgnoreCase)).Staged, files)
+                    : null;
                 return new ArchiveLayout { Folder = package.Folder, Main = package.Main, Files = files,
                     Version = package.Version, ArchiveHash = package.ArchiveHash, PublishedTag = package.PublishedTag,
                     SplitRelease = package.SplitRelease, Content = package.Content, Variant = package.Variant,
-                    ResourceRoot = package.ResourceRoot, Settings = settings };
+                    ResourceRoot = package.ResourceRoot, Settings = settings, ExistingDirectory = existingDirectory };
             }
             catch
             {

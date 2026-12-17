@@ -338,6 +338,11 @@ namespace TldModManager
             return (denied && (exhausted || (int)response.StatusCode == 429 || reset.HasValue)) ? now.AddMinutes(1) : null;
         }
 
+        internal readonly record struct CatalogReleaseIds(long Repository, long Release, long Asset)
+        {
+            internal bool Complete => Repository > 0 && Release > 0 && Asset > 0;
+        }
+
         internal readonly record struct Asset(string Version, string Digest, Uri Url, long Size, string Backup, bool CatalogCompatible = false, bool CatalogBlocked = false, bool Prerelease = false, bool MatchesInstalled = false, string ArchiveBackup = null, bool HasCompanionAssets = false, bool MissingPublishedChecksum = false, string TestedLoader = null)
         {
             internal bool HasPayload => Digest != null || (MissingPublishedChecksum && Url != null);
@@ -345,6 +350,7 @@ namespace TldModManager
             internal bool SharedRepository { get; init; } = false;
             internal string VariantNotes { get; init; } = null;
             internal string HashSource { get; init; } = null;
+            internal CatalogReleaseIds ReleaseIds { get; init; } = default;
             internal ReleaseCompanion? Companion { get; init; } = null;
             internal string PackageDigest => Companion?.PackageDigest ?? Digest;
         }

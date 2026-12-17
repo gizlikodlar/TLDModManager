@@ -580,21 +580,57 @@ function PublishPackageManifest($manifest) {
     Record 'PackageManifestVerified' '' $path $expected
 }
 
-function InstallPackageDirectory($job, [string]$Mods, [string]$currentSettings, [string]$currentSettingsHash) {
+function ExistingPackageSettings($job) {
+    $digest = [string]$job.Package.ExistingDirectory.SettingsHash
+    if (!$digest) { return }
+    $name = [IO.Path]::ChangeExtension($job.Package.Main, '.json')
+    if ($digest -cnotmatch '^[A-F0-9]{64}$' -or ($job.Package.Files | Where-Object Relative -EQ $name)) {
+        throw 'Invalid preserved package settings.'
+    }
+    $path = PackagePath $name $job.Destination
+    if (!(Test-Path -LiteralPath $path -PathType Leaf) -or (Digest $path) -cne $digest) {
+        throw 'The existing package settings changed after review.'
+    }
+    return $path
+}
+
+function CheckPackageInstallDestination($job, [string]$Mods) {
     $package = $job.Package
     if ($package.Folder.Contains('/') -or (PackagePath $package.Folder $Mods) -ne $job.Destination) {
         throw 'Invalid package destination.'
     }
+    RequireChild $job.Destination $Mods
     $inventory = Join-Path $root 'PackageInventory'
     RequireChild $inventory $root
-    New-Item -ItemType Directory -Path $inventory -Force | Out-Null
     $receipt = PackagePath ($package.Folder + '.json') $inventory
     $disabledMods = Join-Path $root 'Disabled\Mods'
     $otherRoot = if ($Mods -eq $disabledMods) { [string]$batch.Mods } else { $disabledMods }
-    if ((Test-Path -LiteralPath $job.Destination) -or (Test-Path -LiteralPath $receipt) -or
-        (Test-Path -LiteralPath (PackagePath $package.Folder $otherRoot))) {
-        throw 'The package folder or its ownership record is occupied.'
+    RequireChild $otherRoot (Split-Path -Parent $otherRoot)
+    if ((Test-Path -LiteralPath $receipt) -or (Test-Path -LiteralPath (PackagePath $package.Folder $otherRoot))) {
+        throw 'The opposite package location or its ownership record is occupied.'
     }
+    if (!$package.ExistingDirectory) {
+        if (Test-Path -LiteralPath $job.Destination) { throw 'The install destination is occupied.' }
+        return
+    }
+    if ($job.Kind -ne 'Install' -or !(Test-Path -LiteralPath $job.Destination -PathType Container)) {
+        throw 'The existing package folder changed after review.'
+    }
+    $settings = ExistingPackageSettings $job
+    foreach ($entry in Get-ChildItem -LiteralPath $job.Destination -Force) {
+        if ($entry.FullName -ine $settings) {
+            throw "The existing package folder contains an unowned entry: $($entry.Name)"
+        }
+    }
+    return $settings
+}
+
+function InstallPackageDirectory($job, [string]$Mods, [string]$currentSettings, [string]$currentSettingsHash) {
+    $package = $job.Package
+    $preserved = CheckPackageInstallDestination $job $Mods
+    $inventory = Join-Path $root 'PackageInventory'
+    New-Item -ItemType Directory -Path $inventory -Force | Out-Null
+    $receipt = PackagePath ($package.Folder + '.json') $inventory
     $work = Join-Path $Mods ('.' + [Guid]::NewGuid().ToString('N'))
     $draftReceipt = Join-Path $inventory ('.' + [Guid]::NewGuid().ToString('N') + '.tmp')
     RequireChild $work $Mods
@@ -609,7 +645,7 @@ function InstallPackageDirectory($job, [string]$Mods, [string]$currentSettings, 
             [IO.File]::Copy($file.Staged, $target)
             if ((Digest $target) -ne $file.Hash) { throw 'A package copy failed SHA-256 verification.' }
         }
-        if (!$currentSettings -and $package.Settings) {
+        if (!$preserved -and !$currentSettings -and $package.Settings) {
             $currentSettings = $package.Settings.Staged
             $currentSettingsHash = $package.Settings.Hash
             RequireChild $currentSettings (Join-Path $root 'Staging')
@@ -618,12 +654,42 @@ function InstallPackageDirectory($job, [string]$Mods, [string]$currentSettings, 
             $settingsTarget = PackagePath ([IO.Path]::ChangeExtension($package.Main, '.json')) $work
             if ((Digest $currentSettings) -ne $currentSettingsHash) { throw 'Package settings failed SHA-256 verification.' }
             [IO.File]::Copy($currentSettings, $settingsTarget)
+            if ((Digest $settingsTarget) -ne $currentSettingsHash) { throw 'Package settings copy failed SHA-256 verification.' }
         }
         $main = PackagePath $package.Main $work
         if ((Digest $main) -ne $job.Hash) { throw 'The mod DLL failed SHA-256 verification.' }
         PackageReceiptJson $package | Set-Content -LiteralPath $draftReceipt -Encoding UTF8
+        [void](CheckPackageInstallDestination $job $Mods)
         AssertGameStopped
-        [IO.Directory]::Move($work, $job.Destination)
+        if ($package.ExistingDirectory) {
+            # Publish into the existing directory without rewriting the live settings file.
+            # The recovery snapshot already covers each destination. Publish the entry DLL last.
+            $members = @($package.Files | Where-Object Relative -CNE $package.Main | ForEach-Object Relative)
+            if ($currentSettings) { $members += [IO.Path]::ChangeExtension($package.Main, '.json') }
+            $members += $package.Main
+            foreach ($relative in $members) {
+                RequireChild $job.Destination $Mods
+                $source = PackagePath $relative $work
+                $target = PackagePath $relative $job.Destination
+                $parent = Split-Path -Parent $target
+                New-Item -ItemType Directory -Path $parent -Force | Out-Null
+                RequireChild $target $parent
+                Record 'PackageMemberPublishStarted' $source $target (Digest $source)
+                AssertGameStopped
+                [IO.File]::Move($source, $target)
+            }
+            [void](CheckOwnedPackage $package $job.Destination -AllowSettings:([bool]($preserved -or $currentSettings)))
+            if ($preserved) {
+                [void](ExistingPackageSettings $job)
+            } elseif ($currentSettings) {
+                $installedSettings = PackagePath ([IO.Path]::GetFileName($settingsTarget)) $job.Destination
+                if ((Digest $installedSettings) -cne $currentSettingsHash) {
+                    throw 'Restored package settings changed during publication.'
+                }
+            }
+        } else {
+            [IO.Directory]::Move($work, $job.Destination)
+        }
         Record 'PackageReceiptPublishStarted' $draftReceipt $receipt (Digest $draftReceipt)
         AssertGameStopped
         [IO.File]::Move($draftReceipt, $receipt)
@@ -807,6 +873,8 @@ function ApplyInstallGroup($job, [string]$Mods) {
                 RequireChild $rollback $root
                 New-Item -ItemType Directory -Path $rollback -Force | Out-Null
                 if ($item.Package) {
+                    # Mixed recovery rolls back only the files published into a pre-existing folder.
+                    if ($item.Package.ExistingDirectory) { continue }
                     $remove = [pscustomobject]@{Package=$item.Package; Source=(PackagePath $item.Package.Main $item.Destination); Original=$item.Hash}
                     [void](RemovePackageDirectory $remove $Mods $rollback)
                 } else {
@@ -1291,6 +1359,12 @@ function TestBatchPreflight {
             return
         }
         if ($job.Kind -eq 'Install') {
+            if ($job.Package) {
+                [void](CheckPackageInstallDestination $job $mods)
+                if ($state.ContainsKey($job.Destination)) { throw 'Preflight: duplicate package install destination.' }
+                $state[$job.Destination] = $job.Hash
+                return
+            }
             $locations = StandaloneRoots $mods $job.Manifest
             RequireChild $job.Destination $locations.Active
             AssertPluginInstallTarget $mods $job.Destination $job.Manifest
@@ -1553,6 +1627,13 @@ function GetRecoveryStates($leaves) {
         GetState (PackagePath ($package.Folder + '.json') (Join-Path $root 'PackageInventory'))
     }
     function AddPackage($job, [string]$settingsHash) {
+        if ($job.Package.ExistingDirectory) {
+            $preserved = CheckPackageInstallDestination $job $mods
+            if ($preserved -and (GetState $preserved).Before -cne $job.Package.ExistingDirectory.SettingsHash) {
+                throw 'The existing package settings changed before the recovery snapshot.'
+            }
+            if ($preserved) { $settingsHash = $job.Package.ExistingDirectory.SettingsHash }
+        }
         foreach ($file in $job.Package.Files) { SetState (GetState (PackagePath $file.Relative $job.Destination)) $file.Hash }
         if (!$settingsHash -and $job.Package.Settings) { $settingsHash = $job.Package.Settings.Hash }
         if ($settingsHash) {
@@ -1733,6 +1814,15 @@ function Invoke-MixedRecovery([string]$action) {
     } | Where-Object { $_.Phase -eq 'RecoverySnapshotVerified' -and $_.Hash -eq $snapshotHash } | Select-Object -First 1
     if (!$sealed) { throw 'Recovery snapshot has no verified journal record.' }
     $mods = [IO.Path]::GetFullPath($batch.Mods)
+    $preservedDirectories = @{}
+    foreach ($job in @(GetRecoveryLeaves $batch.Operations | Where-Object { $_.Package.ExistingDirectory })) {
+        RequireChild $job.Destination $mods
+        if (!(Test-Path -LiteralPath $job.Destination -PathType Container)) {
+            throw 'The pre-existing package folder changed after the transaction began.'
+        }
+        [void](ExistingPackageSettings $job)
+        $preservedDirectories[$job.Destination] = $true
+    }
     $repairTargets = @{}
     foreach ($job in @(GetRecoveryLeaves $batch.Operations | Where-Object Kind -EQ 'RepairPackage')) {
         $repair = ReadPackageRepair $job $mods
@@ -1809,7 +1899,7 @@ function Invoke-MixedRecovery([string]$action) {
         if ($actual -ne $wanted) { throw "Final recovery state changed: $($file.Path)" }
     }
     foreach ($directory in $inspectedDirectories) {
-        if ((Test-Path -LiteralPath $directory -PathType Container) -and
+        if (!$preservedDirectories.ContainsKey($directory) -and (Test-Path -LiteralPath $directory -PathType Container) -and
             !(Get-ChildItem -LiteralPath $directory -Force | Select-Object -First 1)) {
             AssertGameStopped
             [IO.Directory]::Delete($directory, $false)

@@ -1066,6 +1066,7 @@ namespace TldModManager
             var selected = verified[0];
             if (entry.RequiresMultipleFiles && (!alternative.HasValue && selected.Asset.Companion == null || !SameName(entry.File, selected.File)))
                 throw new IOException("Manual package structure: the catalog requires multiple files and the release does not identify a verified complete package.");
+            var targetEvidence = CatalogTargetEvidence(entry, selected.File, selected.Asset);
             InstallDraft draft = default;
             try
             {
@@ -1075,11 +1076,11 @@ namespace TldModManager
                     draft = await StageContentInstall(entry, selected.File, selected.Asset, inventory, token, planning, progress);
                 else if (selected.File.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
                     draft = await StageInstall(selected.File, selected.Asset, entry.Repository, inventory, token, planning,
-                        CatalogTargetEvidence(entry, selected.File, selected.Asset), plugin: entry.Plugin, progress: progress,
+                        targetEvidence, plugin: entry.Plugin, progress: progress,
                         replacement: replacement, detectCatalogPlugin: unified && !selected.Asset.HasCompanionAssets, alternative: alternative);
                 else
                     draft = await StageZipInstall(selected.Asset, entry.Repository, inventory, token, planning,
-                        CatalogTargetEvidence(entry, selected.File, selected.Asset), progress,
+                        targetEvidence, progress,
                         replacement == null ? null : DllPackage.OwnedArchive(replacement) ?? DllPackage.ReadInstalledFlat(replacement));
                 var components = DllPackage.ReadPackageComponents(draft.Package, token);
                 bool requiresDlc = entry.RequiresDlc || components.Exists(component => component.RequiresDlc);
@@ -1130,6 +1131,10 @@ namespace TldModManager
             catch (Exception error)
             {
                 error.Data["ReleaseAsset"] = selected.Asset;
+                if (error.Data["Target game"] is DllPackage.TargetGameStatus.NotDeclared && targetEvidence == null)
+                    error.Data["Target game evidence"] = selected.Asset.MissingPublishedChecksum
+                        ? "This release has no trusted SHA-256 for the selected asset."
+                        : "The selected package could not be bound to the verified catalog release.";
                 if (draft.Path != null)
                 {
                     if (!draft.MissingPublishedChecksum) error.Data["SHA-256 integrity"] = true;
@@ -1164,13 +1169,20 @@ namespace TldModManager
             return SameName(source.Repository, entry.Repository) && source.Tag == entry.Tag && source.Asset == file;
         }
 
-        private static ReleaseChecks.Entry? CatalogTargetEvidence(ReleaseChecks.Entry entry, string file, DllPackage.Asset asset)
+        internal static ReleaseChecks.Entry? CatalogTargetEvidence(ReleaseChecks.Entry entry, string file, DllPackage.Asset asset)
         {
-            if (entry.Custom || entry.HasCatalogError || entry.CatalogError != null || entry.Plugin ||
+            if (entry.Custom || entry.HasCatalogError || entry.CatalogError != null || entry.PackagePlanError != null || entry.Plugin ||
                 entry.RequiresMultipleFiles || asset.Digest == null || asset.MissingPublishedChecksum || asset.HasCompanionAssets ||
                 asset.Url == null || string.IsNullOrEmpty(entry.Repository) || string.IsNullOrEmpty(entry.Tag) ||
                 !SameName(entry.File, file) || ModVersion.Parse(entry.Version) != ModVersion.Parse(asset.Version))
                 return null;
+
+            if (asset.HashSource is "catalogSha256" or "publisherSha256")
+                return asset.ReleaseIds.Complete && !DllPackage.IsLatestAlias(entry.Tag) &&
+                    string.Equals(DllPackage.PublishedReleaseTag(asset), entry.Tag, StringComparison.Ordinal) &&
+                    string.Equals(Uri.UnescapeDataString(asset.Url.AbsolutePath),
+                        $"/{entry.Repository}/releases/download/{entry.Tag}/{file}", StringComparison.OrdinalIgnoreCase) &&
+                    ReleaseChecks.HasUnifiedPackagePlan(entry) && asset == entry.UnifiedReleaseAsset ? entry : null;
 
             var publishedAsset = new Uri($"https://github.com/{entry.Repository}/releases/download/{Uri.EscapeDataString(entry.Tag)}/{Uri.EscapeDataString(file)}");
             return asset.Url == publishedAsset || (ReleaseChecks.HasUnifiedPackagePlan(entry) &&
@@ -1368,7 +1380,8 @@ namespace TldModManager
             var inventory = new List<ModRow>(rows);
             AddWork(_ =>
             {
-                var package = DllPackage.StageArchivedLayout(Path.GetDirectoryName(Path.GetDirectoryName(item.Path)), item.Package);
+                var package = DllPackage.StageArchivedLayout(Path.GetDirectoryName(Path.GetDirectoryName(item.Path)), item.Package,
+                    restoring: true);
                 var main = package.Files.Find(file => SameName(file.Relative, package.Main));
                 var draft = new InstallDraft(item.File, main.Staged, item.Hash, default, "Local backup", Package: package);
                 try

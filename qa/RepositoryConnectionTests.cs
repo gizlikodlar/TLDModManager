@@ -42,6 +42,8 @@ internal static class RepositoryConnectionTests
         Check(ModVersion.Parse("1.1.0-test.01") == null, "invalid numeric prerelease rejected");
         Check(ModVersion.Parse("1.1.0.0") == ModVersion.Parse("1.1.0"), "legacy four-part version remains supported");
         VerifyLoaderVersionSemantics();
+        VerifyAlternativeFolderNames();
+        VerifyTargetGameEvidence();
         Check(ReleaseChecks.CanReviewConnection(true, false, installed), "missing installed version can be reviewed");
         Check(!ReleaseChecks.CanReviewConnection(true, true, installed), "same-version hash mismatch cannot take fallback");
         Check(!ReleaseChecks.CanReviewConnection(false, false, installed), "protected package cannot take fallback");
@@ -106,6 +108,54 @@ internal static class RepositoryConnectionTests
             Directory.Delete(folder);
         }
         Console.WriteLine($"{passed}/{passed} passed");
+    }
+
+    private static void VerifyAlternativeFolderNames()
+    {
+        foreach (string folder in new[] { "Localized v1.2", "几何学放置v1.2", "Édition française 1.2" })
+            Check(DllPackage.SafeAlternativeFolder(folder), "a localized alternative wrapper may include an internal dot");
+        foreach (string folder in new[] { ".", "..", "../目录", "目录/..", @"目录\..", "C:目录", "目录.", " 目录", "CON.目录" })
+            Check(!DllPackage.SafeAlternativeFolder(folder), "an alternative wrapper cannot escape or alias a Windows path");
+    }
+
+    private static void VerifyTargetGameEvidence()
+    {
+        const string file = "Fixture.dll", tag = "v1.0.0";
+        string digest = new('C', 64);
+        var url = new Uri($"https://github.com/example/fixture/releases/download/{tag}/{file}");
+        ReleaseChecks.Entry Parse(long repositoryId, long releaseId, long assetId, bool reviewed, string hashSource)
+        {
+            var asset = new
+            {
+                id = assetId, name = file, url = url.AbsoluteUri, size = 100, expectedSha256 = digest,
+                hashSource, hashes = new Dictionary<string, string> { [hashSource] = digest },
+                communityCatalogHash = reviewed
+            };
+            var release = new { releaseId, tag, version = "1.0.0", packageMembership = "singleReleaseAsset",
+                asset, packageMetadata = new { assetSha256 = digest } };
+            using var document = JsonDocument.Parse(JsonSerializer.Serialize(new
+            {
+                schemaVersion = 1,
+                mods = new[] { new { id = "11865543-70db-4d90-83d7-aac61bcdb7af", repository = "example/fixture",
+                    repositoryId, name = "Fixture", status = "matched", channels = new { stable = release } } }
+            }));
+            return ReleaseChecks.ReadUnifiedEntries(document.RootElement)[0];
+        }
+
+        var exact = Parse(1, 2, 3, true, "catalogSha256");
+        bool Accepts(ReleaseChecks.Entry entry) => ManagerMod.CatalogTargetEvidence(entry, file, entry.UnifiedReleaseAsset).HasValue;
+        Check(Accepts(exact), "a reviewed catalog checksum binds the exact repository, release and asset");
+        Check(Accepts(Parse(1, 2, 3, false, "publisherSha256")), "an exact publisher checksum binds the target evidence");
+        Check(!Accepts(Parse(1, 2, 3, false, "catalogSha256")), "a byte scan without reviewed provenance cannot establish the target");
+        Check(!Accepts(Parse(0, 2, 3, true, "catalogSha256")) && !Accepts(Parse(1, 0, 3, true, "catalogSha256")) &&
+            !Accepts(Parse(1, 2, 0, true, "catalogSha256")), "reviewed checksum evidence needs all exact release IDs");
+        Check(!Accepts(exact with { Tag = "V1.0.0" }) &&
+            !Accepts(exact with { Tag = "latest" }), "another tag or mutable alias cannot supply reviewed target evidence");
+        Check(!ManagerMod.CatalogTargetEvidence(exact, file, exact.UnifiedReleaseAsset with { Digest = new string('D', 64) }).HasValue &&
+            !Accepts(exact with { Repository = "other/fixture" }) &&
+            !ManagerMod.CatalogTargetEvidence(exact, file,
+                exact.UnifiedReleaseAsset with { ReleaseIds = new DllPackage.CatalogReleaseIds(1, 2, 4) }).HasValue,
+            "target evidence cannot be reused with different bytes, repository or asset ID");
     }
 
     private static void VerifyPackagePlanEvidence()

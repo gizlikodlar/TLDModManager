@@ -130,7 +130,10 @@ namespace TldModManager
                         ? ReadLoaderRequirements(packageMetadata, out invalidLoaderRequirements) : null;
                     string author = UnifiedField(identity, "author") ?? UnifiedField(row, "author");
                     string declaredName = UnifiedField(identity, "name");
-                    var package = ReadUnifiedPackageAsset(repo, tag, file, modVersion, asset, release, blocked, beta);
+                    var releaseIds = new DllPackage.CatalogReleaseIds(UnifiedLong(row, "repositoryId"),
+                        UnifiedLong(release, "releaseId"), UnifiedLong(asset, "id"));
+                    var package = ReadUnifiedPackageAsset(repo, tag, file, modVersion, asset, release, blocked, beta)
+                        with { ReleaseIds = releaseIds };
                     entries.Add(new Entry(repo, file, name, modVersion, game, loader, !unsupported, blocked,
                         author, releaseDependencies, !companion && file.EndsWith(".dll", StringComparison.OrdinalIgnoreCase),
                         status, tag, companion, Beta: beta)

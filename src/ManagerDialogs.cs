@@ -201,6 +201,7 @@ namespace TldModManager
             Validation("Repository identity", "does not match the catalog mod identity");
             Validation("SHA-256 integrity", "SHA-256 checksum mismatch", "Invalid SHA-256 checksum format", "SHA-256 checksum unavailable");
             Validation("Target game", "Target game mismatch");
+            if (cause?.Data["Target game evidence"] is string evidence) rows.Add(new("Target game evidence", evidence, Pending));
             if (cause?.Data["Release version"] is false) Validation("Release version");
             Validation("DLL version", "DLL version mismatch");
             Validation("Package structure", "Manual package structure:");
