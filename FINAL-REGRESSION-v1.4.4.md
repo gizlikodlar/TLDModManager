@@ -1,0 +1,100 @@
+# TLD Mod Manager v1.4.4 · Yayın öncesi regresyon
+
+## Aday ve yayın durumu
+
+Manager dalı `work/v1.4.4`, bağımsız katalog dalı `work/v1.4.4-dependency-members`. Kabul edilen Bear Claw çalışması, `gizlikodlar` author ve committer kimliğiyle sırasıyla `0a16eb1` ve `c74e127` commit’lerinde. Birleşik adayın DLL SHA-256 değeri `80B41BBD1DF03B2D575A40861CD0C17F3472E29E4CCDA08D2B46031854C7A421`. DLL, ZIP ve SHA-256 listesi aynı dosyayı kullanıyor. İlk birleşik 1.4.4 derlemesinden sonra eski yedek Restore kusuru düzeltildi. Önceki derlemenin canlı gözlemleri tabloda ayrıca belirtiliyor.
+
+Sınıflar **Canlı geçti**, **İzole geçti**, **Beklenen güvenli engel**, **Başarısız** ve **Doğrulanamadı**. Kapsamı kısmen doğrulanan maddelerde eksik adım aynı satırda yazıyor.
+
+## Canlı Steam ve temel işlemler
+
+Windows Steam, The Long Dark 2.61 ve MelonLoader 0.7.2. Testte oynanış veya save açılmadı. Geçici profil, orijinal Mods, Plugins ve Manager dizinlerinden ayrıldı.
+
+| Senaryo | Sonuç ve kanıt |
+| --- | --- |
+| Normal ana menü, Quit ve Restart Game | **Canlı geçti.** Normal Quit bir onarımı uyguladı. Restart Game güncelleme işlemlerini doğruladı, Steam’i başlattı ve sonraki ana menüye ulaştı. |
+| Community Mods ve yayıncı sekmesi, arama ve filtre | **Canlı geçti** başlangıç 1.4.4 derlemesinde. Son derlemede Community Mods araması, gerçek katalog 7z kurulumu ve yerel paket seçici tekrar kullanıldı. Tüm scroll ve filtre birleşimleri **doğrulanamadı**. |
+| Kurulum, tek DLL, ZIP, RAR, 7z ve DLL’siz paketler | **Canlı geçti.** Son derlemede BetterFlasks yerel DLL, Retro Food yerel RAR ve katalog Ambient Lights 7z aynı profilde uygulandı. Watches ZIP, Cannery ZIP, Balta ZIP ve Strong Fishing Line DLL’siz içerik ilk birleşik derlemede canlı kuruldu ve son derleme açılışında kurulu halde okundu. |
+| Yerel dosya ve güvenli engeller | **Beklenen güvenli engel.** Yerel Ambient Lights 7z, özel arşiv dizin planı yokken manuel kurulum istedi. Katalogdaki doğrulanmış arşiv planı geçti. MelonGame bildirimi olmayan ve yerel seçimde güvenilir kaynak eşleşmesi bulunmayan Fast Travel DLL’si kurulumdan önce durdu. |
+| DLC ve çok dosyalı paketler | **Canlı geçti** Cannery Manufacturing 2.5.8 için DLC uyarısı ve çok üyeli kurulum ilk birleşik derlemede görüldü. Son derleme mevcut paketi tanıdı. Ayrı DLC’siz ve birden fazla arşiv varyantı seçimi **doğrulanamadı**. |
+| Ortak ve dolaylı bağımlılık | **Canlı geçti.** İlk birleşik derlemede Balta Tools ve Camping Tools ortak ModComponent ile Gear Toolbox’u bir kez kuyruğa aldı ve kurulu ModSettings kullanıldı. Son derlemede Toolbox, Balta Tools, Camping Tools ve Watches ile devre dışı bırakıldı. Fire Pack’in kurulum planı devre dışı Toolbox için **Enable** sundu ve Restart Game sonrasında yükledi. |
+| Restore Uninstalled Mods ve eski alpha yedeği | **Canlı geçti.** Save Backup 1.4.2-alpha.202611081505 yerel arşivinin resmi asset ve aday SHA-256 eşleşmesiyle onayı açıldı. Aynı DLL Restart Game sonrasında MelonLoader tarafından yüklendi. |
+| Paket bütünlüğü ve onarım | **Canlı geçti.** Watches’un test kopyasından bir üyeyi geçici olarak ayırdıktan sonra Verify Packages eksik üyeyi gösterdi. Repair Package yalnızca bu üyeyi kuyruğa aldı ve normal Quit sonrası yayımlanmış SHA-256 geri geldi. |
+| Yeni sürüm, toplu güncelleme ve eski fişler | **Canlı geçti, yerel katalog önizlemesiyle.** Bear Claw 0.9.30 → 1.0.0 ve BetterFlasks 1.0.1 → 1.0.2 aynı Update All işleminde güncellendi. Gerçek GitHub DLL’leri indirildi ve tam SHA-256 ile uygulandı. Bear Claw’ın önceki yayın kanıtı henüz canlı katalogda yok. |
+| Stable ve Experimental | **Canlı geçti** ilk birleşik derlemede Save Backup 1.4.0 Recommended ve daha yeni alpha ayrı seçenek olarak gösterildi. Son derleme Restore sonrasında alpha sürümünü yükledi. Update All onayında Save Backup yer almadı. |
+| Kaldırma ve yerel geçmiş | **Canlı geçti.** Tekil Save Backup Uninstall ve Restore uygulandı. Toolbox için iki kaldırma planı da doğru modları listeledi, onay vermeden dönüldü. BetterFlasks Version History’den 1.0.1’e döndürüldü ve tekil Update ile 1.0.2’ye yükseltildi. Selecting Bad, Update from File ile yerel 1.0.0 DLL’sine geçirildi. Expanded Trading Framework aynı resmî sürümden Reinstall edildi. Birleşik kaldırmanın fiziksel uygulaması final Steam’de **doğrulanamadı**. |
+| Recovery ve yeniden başlatma sınırları | **İzole geçti.** Complete, Rollback, Cancel, ikinci retained plan ve başlatma durumu denetlendi. Erken manuel Steam açılışı ile gerçek Steam başlatma hatasının canlı denemesi **doğrulanamadı**. |
+| GitHub kaynağı, OAuth ve Developer Tools | **Canlı geçti** Selecting Bad 1.0.0 üzerinde **Verify & Save**, kurulu sürümün kaynağını doğrulayıp 1.1.0 güncellemesini korudu. Mevcut bağlantı ve Developer Tools Bear Claw 1.0.0 için **Read & Write · New release** ve **Not Tested** gösterdi. İkinci GitHub hesabı, yeni cihaz yetkilendirmesi ve gerçek yayıncı yazması **doğrulanamadı**. |
+| Global Settings, About, kar ve animasyon | **Canlı geçti** About sürüm etiketi, Effects üzerinden karın açılıp kapatılması, kurulum durum mesajları ve varsayılan tema ile Modern Dark, Hearth ve Glacier görünümü. Modern Green ve Custom için son oturumda ayrı render doğrulaması ve farklı çözünürlük/hızlı geçiş matrisi **doğrulanamadı**. Easing için 12 izole kontrol geçti. |
+
+[Steam yükleme kanıtı](../a144/final-v144/logs/steam-final-loaded.txt) · [Fire Pack ve Enable sonrası yükleme](../a144/final-v144/logs/steam-final-enable.txt) · [Resmî Watches üyesinin onarımdan sonraki hash’i](../a144/final-v144/logs/steam-repaired-hash.txt) · [Kısa recovery](../a144/final-v144/logs/recovery-short.txt) · [Uzun recovery](../a144/final-v144/logs/recovery-long-retry.txt)
+
+## Tester maddeleri
+
+| Madde | Final doğrulama |
+| --- | --- |
+| 1 · Balta Tools kurulumu | **Canlı geçti** ilk birleşik adayda. Son aday modun gerçek kurulumunu tanıdı. |
+| 2 · Toolbox’un otomatik kurulması | **Canlı geçti** ilk birleşik aday, Toolbox ortak kuyruğa girdi. Son aday iki sahibinden de Toolbox’u tanıdı. |
+| 3 · Toolbox tek başına | **Doğrulanamadı** son adayda bağımsız temiz kurulum tekrar edilmedi. |
+| 4 · Etkin Toolbox’un yeniden kullanılması | **Canlı geçti** ilk birleşik adayda mevcut veya planlanmış ortak paket yeniden hazırlanmadı. Etkin sağlayıcı son adayın açılış denetiminde kabul edildi. |
+| 5 · Devre dışı Toolbox | **Canlı geçti.** Disable uygulandı. Fire Pack onayı Toolbox’u Enable planına ekledi ve Steam yeniden açıldığında yükledi. |
+| 6 · Farklı hata ile aynı DLL adı | **İzole geçti** canonical sağlayıcı eşleştirmesi ve farklı paket/sahiplik çakışmalarının engellenmesi. |
+| 7 · Aynı bağımlılığı kullanan paketler | **Canlı geçti** Camping Tools, Watches ve Fire Pack aynı Toolbox sağlayıcısını kullandı. Indoors Greenery son adayda **doğrulanamadı**. |
+| 8 · Kurulumla çok dosyalı Enable | **Canlı geçti** gerçek Fire Pack kurulumuyla Toolbox’un DLL ve içerik üyeleri etkinleştirildi. |
+| 9 · Otomatik kurulamayan bağımlılık | **Doğrulanamadı** özgün Keyboard Utilities uyarısının final canlı tekrarı eksik. |
+| 10 · AudioCore Mods/Plugins kaynak çakışması | **İzole geçti** katalog üreticisi ve Manager plugin projeksiyon kontrolleri. AudioCore/AudioManager/Dynamic World birlikte canlı kurulum **doğrulanamadı**. |
+| 11 · Release yayın sırası | **İzole geçti** aynı kanalın daha yüksek doğrulanmış sürüm önceliği ve paylaşılan kanal ayrımı. |
+| 12 · Stack Manager ve ComplexLogger | **Beklenen güvenli engel** gerçek DLL ve izole loader kurallarında. 1.0.6’nın uyumlu alternatifinin final canlı tekrarı **doğrulanamadı**. |
+| 13 · MelonLoader 0.7.3 gereksinimi | **Beklenen güvenli engel** 0.7.2’de. Gerçek 0.7.3 assembly’siyle ilgili paket denetimleri **izole geçti**. |
+| 14 · Watches CI minimumu | **Canlı geçti** MelonLoader 0.7.2 üzerinde Watches 1.0.2 yükledi. |
+| 15 · Çok dosyalı ve DLL’siz paket | **Canlı geçti** Watches, Cannery ve Strong Fishing Line örneklerinde. Özgün paketlerin tümü final DLL üzerinde yeniden kurulmadı. |
+| 16 · Too Large | **İzole geçti** ilan edilen boyut sınırları. Testerın özgün dosyası hâlâ **doğrulanamadı**. |
+| 17 · Var olan klasör ve ayarlar | **İzole geçti** yardımcının mevcut kullanıcı verisi testleri. Radial Scroll & Walk, Item Picker ve Save Backup için tüm varyantların final canlı tekrarı **doğrulanamadı**. |
+| 18 · Map Manager | **Beklenen güvenli engel** hedef oyunu kesinleştirecek yayımlanmış kanıt eksik. Final canlı kurulum yapılmadı. |
+| 19 · Geçerli arşiv klasörü | **İzole geçti** noktalı klasör kabulü ve güvenli hedef denetimi. Özgün Mismatch **doğrulanamadı**. |
+| 20 · Belirsiz kurulum hataları | **Doğrulanamadı** testerın özgün mod ve hata bilgileri mevcut değil. |
+| 21 · Unified Catalog ve Refresh | **Canlı geçti** bir JSON, sıfır GitHub REST ve cache tekrar kullanımı. İzole testte eşzamanlı yenileme ve Browse birleştirildi, HTTP hataları ve yarım yanıt ayrıldı. |
+| 22 · İzin ve kilit hataları | **İzole geçti** erişim reddi, kilitli DLL, kilitli Sources ve salt okunur DLL. |
+| 23 · Clothing Expanded | **Doğrulanamadı** son DLL üzerinde aynı eski kurulum fişiyle canlı tekrar eksik. |
+| 24 · Forager’s Delight | **İzole geçti** gerçek 1.3.1 DLL ve aynı repository ID ile yeniden adlandırma kuralı. Özgün mod son adayda canlı kurulmadı. |
+| 25 · Lithar’s Ridge | **Doğrulanamadı** özgün arşiv ve eski fiş son DLL ile canlı denenmedi. |
+| 26 · Plant Harvest Tweaker | **İzole geçti** fork ve gerçek publisher ayrımı. Testerın yüklediği kaynak **doğrulanamadı**. |
+| 27 · RnStripped | **Doğrulanamadı** özgün örneğin final canlı tekrarı eksik. |
+| 28 · Community Mods kaynak ve sürüm korunması | **Canlı geçti** ilk birleşik aday Strong Fishing Line kurulumunda. Son aday kurulu 2.0.2 paketini ve sahipliğini okudu. Beş özgün kayıt için yukarıdaki sınıflar geçerli. |
+| 29 · Browse ekranı açık kalsın | **Canlı geçti** ilk birleşik adayda onay sonrası aynı arama açık kaldı. Son aday katalog akışında Ambient Lights kuyruğa alındı. |
+| 30 · Confirm sonrası görünür ilerleme | **Canlı geçti** kurulum hazırlığı ilk birleşik adayda ve son adayın Update All aşamasında gözlendi. |
+| 31 · Başarı ve hata durumlarının doğru kapanması | **Canlı geçti** iki paket doğrulama onayı, kuyruk, restart ve yerel dosya engeli gösterildi. |
+| 32 · Dismiss | **Canlı geçti** gerçek sonuç bildirimi kapatıldı. Aktif recovery bildiriminin korunması ayrıca **izole geçti**. |
+| 33 · Backspace ve odak | **Canlı geçti** yazınca arama odağı iki listede. Backspace, açık modal ve farklı metin alanlarının her birleşimi **doğrulanamadı**. |
+| 34 · Alpha otomatik düşürülmesin | **Canlı geçti** Save Backup alpha yüklenirken Update All yalnızca iki stable yükseltmeyi sundu. Elle stable geçişi son DLL ile tekrar yürütülmedi. |
+| 35 · v1.4.1 manuel yükseltme | **Doğrulanamadı** v1.4.4 için yeni public hedef henüz yok. README manuel yöntemi açıkça içeriyor. |
+| 36 · Temiz kurulum önerisi | **Doğrulanamadı** bağımsız bir ürün kusuru tanımlanmadı. |
+| 37 · Item Picker ve Save Backup verisi | **İzole geçti** kullanıcı verisi koruma kuralları. Save Backup Restore canlı geçti. Item Picker özgün kullanıcı verisi senaryosu **doğrulanamadı**. |
+| 38 · Katalog dışı özel mod | **Doğrulanamadı** bu sınıfın özgün canlı örneği son DLL’de tekrar edilmedi. |
+| 39 · Uninstall JSON koruması | **İzole geçti** işlemin kullanıcı verisini koruması. Test profilinde Save Backup Uninstall ve Restore gerçek Quit/Restart ile uygulandı. |
+| 40 · Stable/Experimental deneyimi | **Canlı geçti** Save Backup seçim ekranında. |
+| 41 · MapIconFix | **Doğrulanamadı** final Steam profilinde kurulmadı. |
+| 42 · Kalan paketlerin kurulabilmesi | **Canlı geçti** denenen gerçek çoklu paket grubunda. Testerın bütün mod listesi **doğrulanamadı**. |
+
+## Performans
+
+Ölçülen final DLL, izole sahiplik taramalarında 100, 150 ve 180 paketle çalıştı. Küçük sentetik DLL’lerle bir gerçek DLL kullanıldı. Değerler Windows süreç içi ölçümleridir.
+
+| Paket | İlk tarama | Sıcak medyan | Tam tarama | Bağımlılık | Sıcak tahsis |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 100 | 123,7 ms | 83,6 ms | 65,0 ms | 34,8 ms | 1,90 MB |
+| 150 | 89,5 ms | 84,9 ms | 83,8 ms | 18,0 ms | 2,72 MB |
+| 180 | 104,4 ms | 99,2 ms | 100,1 ms | 24,5 ms | 3,26 MB |
+
+İlk ölçümlerde işletim sistemi disk önbelleği temizlenmedi. İzole sonuçlar büyük gerçek arşivlerin sürelerini veya oyun FPS’sini temsil etmez. Steam’de Browse çizim süreleri ve bağımlılık taraması kaydedildi. 21 paketli canlı menü örneğinde toplam oyun süreci 2.526 MiB working set ve 5.265 MiB private memory kullandı. Bu değerlerden tek başına Manager payı çıkarılamaz. 100, 150 ve 180 gerçek modlu Steam FPS, frame time ve GC ölçümü **doğrulanamadı**. Bu ölçümlere dayanarak ek performans değişikliği yapılmadı. [Ölçekleme ölçümleri](../a144/final-v144/logs/scaling-final.txt) · [Steam süreç ölçümü](../a144/final-v144/logs/steam-memory.csv)
+
+## Katalog, paketler ve yayın kapıları
+
+- 145 Manager kimlik ve kaynak testi, 23 uyumluluk testi, 12 animasyon kontrolü ve 62 katalog üreticisi testi geçti. Kısa ve uzun test köklerinde işlem ve recovery denetimlerinin her biri 67 kontrolü tamamladı. İlk uzun yol denemesi, PowerShell testinin fixture yazıcısının sınırında durdu. Daha kısa bir test kökünde aynı uzun manifest senaryosu tamamlandı. [Manager denetimi](../a144/final-v144/logs/repository-final.txt) · [Üretici testleri](../a144/final-v144/logs/catalog-tests.txt)
+- Smart Radial Menu ve Selecting Bad’in eski ve yeni gerçek DLL’leriyle dört tekrarın her birinde Install → Update → Uninstall → Restore → Update zinciri ve ayar dosyasının SHA-256 değeri izole yardımcı üzerinde doğrulandı. [Paket döngüsü](../a144/final-v144/logs/lifecycle-final.txt)
+- Katalog şeması 1 olarak kaldı. Resmî v1.4.1, v1.4.2, v1.4.3 ve final v1.4.4 okuyucuları 345 kimliği ve 356 release kaydını hem canlı snapshot kopyasından hem Bear Claw kanıtı içeren yerel önizlemeden okudu. Son DLL ile yayımlanmış hash’leri eşleşen 34 gerçek DLL’nin yerel sürümü tespit edildi. Üçünde güncelleme kaynağı doğrulanmadı. [Geriye dönük katalog okuma](../a144/final-v144/logs/backward-catalog.txt) · [Gerçek paketler](../a144/final-v144/logs/catalog-real-matches.txt)
+- Yayın sırası, katalog düzeltmelerini güncel canlı ana dalın üzerine entegre etmekle başlar. Normal üretimi saklanan canlı snapshot ile karşılaştır, aynı şemadaki üreticiyi yayımla ve Actions çıktısında sahiplik ile korunan kayıtları doğrula. Ardından dondurulmuş Manager paketini yayımla, normal katalog senkronizasyonunda 1.4.4 kaydını kontrol et ve gerçek v1.4.3 self-update testini çalıştır.
+- Onaya sunulan dosyalar `TldModManager.dll`, `TLDModManager-v1.4.4.zip`, `TLDModManager-v1.4.4-offline-recovery.zip` ve `SHA256SUMS.txt`. İki ZIP’in girdileri beklenen dosya listesi ve girdi hash’leriyle doğrulandı. DLL’de gömülü SharpCompress ve MelonOptionalDependencies korunuyor. Bilinen GitHub token biçimi, özel anahtar veya kişisel derleme yolu taramasında eşleşme yok. [Paketler ve özetler](../a144/final-v144/artifacts/)
+- Paketlenen offline recovery scripti **izole geçti**. Resmî v1.4.3 DLL’sini geri yükledi, birebir v1.4.4 DLL’sini yedekledi ve ayar hash’ini korudu. Yayımdaki v1.4.3 üzerinden v1.4.4’e gerçek GitHub self-update **doğrulanamadı**. Bu aşama yeni public hedef ve açık yayın onayı gerektirir. [Offline recovery](../a144/final-v144/logs/offline-recovery.txt) · [Self-update kontrolü](qa/SELF-UPDATE.md)
+- Özgün Too Large ve Mismatch vakaları, Map Manager ve Tool Upgrade için eksik paket kanıtı, OAuth’un ikinci hesapla yazma sınırı ve gerçek başarısız Steam açılışı açık. Bu raporda **doğrulanamadı** olarak işaretlenen adımlar yayın onayında değerlendirilmelidir. Push, tag ve release yapılmadı.
+- Orijinal Steam profili ve resmî v1.4.3 DLL’si geri yüklendi. Başlangıçtaki 30 mod dosyası, 41 yerel ve Steam Cloud profil/save dosyası ve orijinal Manager profilindeki her dosya SHA-256 düzeyinde eşleşti. Dört Unity log veya shader analitik dosyası normal oyun çalışmasında değişti. Geçici test dizinleri oyundan ayrıldı. [Steam bütünlüğü](../a144/final-v144/logs/steam-restored.txt)

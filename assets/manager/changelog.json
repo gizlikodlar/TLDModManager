@@ -1,19 +1,45 @@
 {
     "Current": {
-        "Version": "v1.4.3",
-        "Title": "What's New in v1.4.3",
+        "Version": "v1.4.4",
+        "Title": "What's New in v1.4.4",
         "Items": [
             {
-                "Title": "Package updates after Restore",
-                "Body": "Verified releases can be applied after restoring an older backup, even if the repository's tag search settings have changed. Package identity and SHA-256 checks still apply."
+                "Title": "Package and dependency reliability",
+                "Body": "Mod Manager matches more verified DLL, plugin, and content packages to their dependencies. Compatible installed dependencies are reused. Experimental releases still require an explicit choice."
             },
             {
-                "Title": "Mod Manager updates",
-                "Body": "The Update button can verify the official Mod Manager release and prepare it for Restart Game. If you are upgrading from an older version and Update is unavailable, use the manual steps in the README."
+                "Title": "Clearer catalog and update status",
+                "Body": "Known installed versions remain visible when the update source needs verification. Verified release history can support an update from an older managed package. Refresh revalidates the catalog."
+            },
+            {
+                "Title": "Settings, recovery, and restart",
+                "Body": "Supported installations preserve existing mod settings. Recovery can open another retained plan, and restart reports file application and game startup separately. The file helper supports long installation paths."
+            },
+            {
+                "Title": "Installation and interface",
+                "Body": "Follow download and verification progress after confirming an install. Backspace works with automatic search focus, dismissible notices can be cleared individually, and launcher status messages transition smoothly."
+            },
+            {
+                "Title": "About",
+                "Body": "Open About in Global Settings to see the running version, the project's background, and its official GitHub repository."
             }
         ]
     },
     "Previous":  [
+                {
+                    "Version": "v1.4.3",
+                    "Title": "What's New in v1.4.3",
+                    "Items": [
+                        {
+                            "Title": "Package updates after Restore",
+                            "Body": "Verified releases can be applied after restoring an older backup, even if the repository's tag search settings have changed. Package identity and SHA-256 checks still apply."
+                        },
+                        {
+                            "Title": "Mod Manager updates",
+                            "Body": "The Update button can verify the official Mod Manager release and prepare it for Restart Game. If you are upgrading from an older version and Update is unavailable, use the manual steps in the README."
+                        }
+                    ]
+                },
                 {
                     "Version": "v1.4.2",
                     "Title": "What's New in v1.4.2",

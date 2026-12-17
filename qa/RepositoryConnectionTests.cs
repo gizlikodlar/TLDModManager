@@ -322,6 +322,13 @@ internal static class RepositoryConnectionTests
             !ManagerMod.CatalogTargetEvidence(exact, file,
                 exact.UnifiedReleaseAsset with { ReleaseIds = new DllPackage.CatalogReleaseIds(1, 2, 4) }).HasValue,
             "target evidence cannot be reused with different bytes, repository or asset ID");
+        Check(ManagerMod.StandaloneBackupEvidence(new() { exact }, "Fixture", file, "1.0.0", digest, 100) == exact,
+            "standalone restore carries exact published target evidence");
+        Check(ManagerMod.StandaloneBackupEvidence(new() { exact with { Blocked = true } }, "Fixture", file, "1.0.0", digest, 100) == null &&
+            ManagerMod.StandaloneBackupEvidence(new() { exact }, "Fixture", file, "1.0.0", new string('D', 64), 100) == null &&
+            ManagerMod.StandaloneBackupEvidence(new() { exact }, "Fixture", file, "1.0.0", digest, 101) == null &&
+            ManagerMod.StandaloneBackupEvidence(new() { exact, exact with { UnifiedId = "other-source" } }, "Fixture", file, "1.0.0", digest, 100) == null,
+            "standalone restore rejects blocked, changed and ambiguous target evidence");
     }
 
     private static void VerifyPackagePlanEvidence()

@@ -1,8 +1,8 @@
 # TLD Mod Manager
 
-[![Version](docs/badges/version.svg)](https://github.com/gizlikodlar/TLDModManager/releases/tag/v1.4.3)
+[![Version](docs/badges/version.svg)](https://github.com/gizlikodlar/TLDModManager/releases/tag/v1.4.4)
 [![Total Downloads](https://img.shields.io/github/downloads/gizlikodlar/TLDModManager/TldModManager.dll?label=Total%20Downloads&displayAssetName=false&color=18743a)](https://github.com/gizlikodlar/TLDModManager/releases)
-[![Latest Downloads](https://img.shields.io/github/downloads/gizlikodlar/TLDModManager/v1.4.3/TldModManager.dll?label=Latest%20Downloads&displayAssetName=false&color=28679b)](https://github.com/gizlikodlar/TLDModManager/releases/tag/v1.4.3)
+[![Latest Downloads](https://img.shields.io/github/downloads/gizlikodlar/TLDModManager/v1.4.4/TldModManager.dll?label=Latest%20Downloads&displayAssetName=false&color=28679b)](https://github.com/gizlikodlar/TLDModManager/releases/tag/v1.4.4)
 [![Stars](https://img.shields.io/github/stars/gizlikodlar/TLDModManager.svg?style=flat&label=Stars&labelColor=41454a&color=925c00)](https://github.com/gizlikodlar/TLDModManager/stargazers)
 [![Watchers](https://img.shields.io/github/watchers/gizlikodlar/TLDModManager.svg?style=flat&label=Watchers&labelColor=41454a&color=6741a6)](https://github.com/gizlikodlar/TLDModManager/watchers)
 
@@ -10,11 +10,13 @@ Manage The Long Dark mods from the game's main menu. Review installed mods, find
 
 [![Download Latest Release](docs/badges/download.svg)](https://github.com/gizlikodlar/TLDModManager/releases/latest)
 
-<img src="docs/images/v1.4.0/installed-mods.png" width="960" alt="Installed Mods in v1.4.0 with version and activation status, Verify Packages, and restart controls">
+<img src="docs/images/v1.4.4/installed-mods.png" width="960" alt="Installed Mods with 21 entries, installed versions, switches, Verify Packages, and restart controls">
+
+*Installed Mods after a verified batch update.*
 
 ## Getting started
 
-TLD Mod Manager runs on Windows with the Steam version of [The Long Dark](https://store.steampowered.com/app/305620/The_Long_Dark/). v1.4.3 was tested on The Long Dark 2.61 and [MelonLoader 0.7.2](https://github.com/LavaGang/MelonLoader/releases/tag/v0.7.2). ModSettings integration is optional. Individual mods may require DLC or other mods. Other storefronts, operating systems and loader versions are outside the verified setup.
+TLD Mod Manager runs on Windows with the Steam version of [The Long Dark](https://store.steampowered.com/app/305620/The_Long_Dark/). The reference setup is The Long Dark 2.61 with [MelonLoader 0.7.2](https://github.com/LavaGang/MelonLoader/releases/tag/v0.7.2). ModSettings integration is optional. Individual mods may require DLC or other mods.
 
 1. In Steam, open **The Long Dark > Manage > Browse local files**. Install MelonLoader for that copy of the game, launch once to let it initialize, then close the game.
 2. Download `TldModManager.dll` from the [latest stable release](https://github.com/gizlikodlar/TLDModManager/releases/latest). The optional ZIP includes the same DLL and an offline recovery guide and script.
@@ -23,9 +25,9 @@ TLD Mod Manager runs on Windows with the Steam version of [The Long Dark](https:
 
 ### Update an existing installation
 
-**Upgrading from an older version.** v1.4.1 and v1.4.2 can show **Update available** while leaving the **Update** button unavailable. If you cannot queue the update, use the manual steps below.
+**v1.4.1 and v1.4.2.** These versions can show **Update available** while leaving the **Update** button unavailable. Use the manual update steps if your version cannot queue or apply the update.
 
-**In-game update.** When the **Update** button is available on the **TLD Mod Manager** row in **Installed Mods**, select it, review the verified release and choose **Restart Game** once the update is queued. v1.4.3 fixes the Update button for future releases.
+**In-game update.** When the **Update** button is available on the **TLD Mod Manager** row in **Installed Mods**, select it, review the verified release and choose **Restart Game** once the update is queued. Wait for Steam to reopen the game and check the new version at the main menu.
 
 SharpCompress is bundled with Mod Manager and needs no separate installation.
 
@@ -47,15 +49,19 @@ Choose **+ Add Mod** to browse the catalog, select an asset from a public GitHub
 
 ### Search and filter Community Mods
 
-**Community Mods** uses [tldmods.net](https://tldmods.net/) to discover mods and GitHub to identify their release packages. Search by name, sort by name or recent updates, or combine compatibility, installation, availability, mod type and category filters. Start typing in **Installed Mods** or **Browse Mods** to search. Browse Mods stays open after installation and remembers your search and scroll position when you switch views. Publisher links open the original documentation, including installation instructions for packages that require manual setup.
+**Community Mods** uses [tldmods.net](https://tldmods.net/) to discover mods and GitHub to identify their release packages. Search by name, sort by name or recent updates, or combine compatibility, installation, availability, mod type and category filters. Type or press Backspace in **Installed Mods** or **Browse Mods** to focus search. Browse Mods stays open after installation and remembers your search and scroll position when you switch views. The installation review shows download and verification progress until the operation is queued. Publisher links open the original documentation for packages that require manual setup.
 
-<img src="docs/images/v1.4.0/browse-mods.png" width="620" alt="Community Mods with version, compatibility and dependency details and Install buttons">
+<img src="docs/images/v1.4.4/community-mods.png" width="620" alt="Community Mods with compatibility, requirements, search and filters">
+
+*Browse community releases with compatibility and dependency details.*
 
 ### Browse gizlikodlar's collection
 
 Switch to the publisher tab for mods by gizlikodlar. Its compatibility labels apply to the specific release tested by the publisher. TLD Mod Manager also appears here. Select **Installed** on a catalog row to open **Manage Mod**, or follow **GitHub README** to the project.
 
-<img src="docs/images/v1.4.0/publisher-collection.png" width="620" alt="Publisher collection with release information and installed status">
+<img src="docs/images/v1.4.4/publisher-collection.png" width="620" alt="Publisher collection with release information and installed status">
+
+*Browse the publisher's catalog separately from community releases.*
 
 ### Review package identity and requirements
 
@@ -65,17 +71,36 @@ Read **Package Verification** or **Review Installation** before confirming. Chec
 
 Mod Manager handles standalone mod DLLs, supported MelonLoader plugins, managed multi-file releases and eligible ModComponent content. Supported ZIP, 7z and RAR layouts can include resources and libraries. Use unencrypted archives. The limits are **512 MiB per DLL**, **1 GiB per archive**, and **2 GiB of expanded contents**. Follow the publisher's instructions when the full package cannot be verified or requires a special layout or variant.
 
+<details>
+<summary>Version choices and installation plans</summary>
+
+<img src="docs/images/v1.4.4/version-choice.png" width="620" alt="Save Backup with Recommended stable and Experimental options">
+
+*Review the recommended stable package or explicitly select an experimental release.*
+
+<img src="docs/images/v1.4.4/dependency-plan.png" width="620" alt="Camping Tools installation plan with installed and already queued dependencies">
+
+*The install review reuses installed and queued dependencies.*
+
+<img src="docs/images/v1.4.4/dlc-package-plan.png" width="620" alt="Cannery Manufacturing showing verified package members and DLC requirement">
+
+*Review the multi-file Cannery package and its DLC requirement.*
+
+</details>
+
 ## Manage installed mods
 
 **Installed Mods** lists detected mods and eligible plugins, with version, update and activation status. Managed files and verified package ownership determine which file actions are available.
 
 ### Versions, compatibility, and dependencies
 
-Open **Manage Mod** to see the installed and available versions, release source, dependencies, package integrity and version history. **Up to date** refers to the mod version. **Newer release unverified** means a newer release was found and needs package verification. Compatibility is shown separately as **Working**, **Still Working**, **Not Tested**, **Not Working**, or **Unknown**. Last-tested versions reflect the publisher's record. A confirmed incompatibility for the running game version blocks installation.
+Open **Manage Mod** to see the installed and available versions, release source, dependencies, package integrity and version history. **Up to date** refers to the mod version. **Update source unverified** can appear alongside a known installed version. **Newer release unverified** means a newer release still needs package verification. Compatibility is shown separately as **Working**, **Still Working**, **Not Tested**, **Not Working**, or **Unknown**. Last-tested versions reflect the publisher's record. A confirmed incompatibility for the running game version blocks installation.
 
 **Dependencies** shows what a mod requires. **Required By** shows which installed mods rely on it. When a required dependency is missing, disabled or the wrong version, **Repair Dependencies** can prepare supported fixes. Enable, update and removal operations show related changes before you confirm.
 
-<img src="docs/images/v1.4.0/manage-mod.png" width="580" alt="Manage Mod showing installed version, compatibility, repository, package integrity, dependencies, and version history">
+<img src="docs/images/v1.4.4/manage-mod.png" width="580" alt="Gear Toolbox with package integrity, dependencies and installed dependents">
+
+*Manage Mod shows the source, package integrity and dependent mods in one view.*
 
 ### Connect a repository and reinstall a release
 
@@ -91,17 +116,33 @@ Use the switches to queue an activation change. **Update** prepares one mod and 
 
 Use **Cancel** beside a pending operation to undo it. Choose **Restart Game** to apply the queue and reopen Steam, or quit normally and wait for the file helper before launching again.
 
+<img src="docs/images/v1.4.4/update-all.png" width="620" alt="Update All review listing two GitHub releases before confirmation">
+
+*Two real GitHub updates reviewed together in the release-candidate catalog preview.*
+
+<img src="docs/images/v1.4.4/pending-updates.png" width="620" alt="Installed Mods showing the two verified updates awaiting restart">
+
+*Queued rows show which changes will apply when the game closes.*
+
 ### Uninstall, restore, and manage backups
 
 Select **Uninstall Mod** in **Manage Mod**. When other mods depend on it, choose **Uninstall with Dependent Mods** to remove the group or **Uninstall Only This Mod** to remove just that package. The second option can disable mods that require it. An optional dependency alone leaves the dependent mod enabled.
 
 Review **Confirm Uninstallation**. Removals and disables appear separately. Existing approved removals can join a linked group, and conflicting changes must be resolved before confirmation. **Back** preserves the queue. Use **Confirm Uninstall** to queue the plan. Use the pending action's **Cancel** button to cancel a linked group together.
 
-<img src="docs/images/v1.4.0/uninstall-confirmation.png" width="620" alt="Confirm Uninstallation listing the mod to remove with Back and Confirm Uninstall buttons">
+<img src="docs/images/v1.4.4/dependent-uninstall.png" width="620" alt="Review Uninstallation with the two dependent-mod choices">
+
+*Choose whether to remove the dependent mods with the selected package.*
+
+<img src="docs/images/v1.4.4/uninstall-only-plan.png" width="620" alt="Confirm Uninstallation separates the package to remove from mods to disable">
+
+*The single-package plan lists which dependents will be disabled.*
 
 Supported removal keeps a verified backup, settings and repository connection. **Restore Uninstalled Mods** lists eligible backups you can reinstall. You can delete eligible backups individually or together after review. Backups needed by pending work or recovery are protected.
 
-<img src="docs/images/v1.4.0/restore-backups.png" width="620" alt="Restore Uninstalled Mods with local backup versions and Restore and Delete actions">
+<img src="docs/images/v1.4.4/restore-backups.png" width="620" alt="Restore Uninstalled Mods with real local backup versions and Restore actions">
+
+*Select a verified backup from the uninstalled package list.*
 
 ### Update Mod Manager through its official channel
 
@@ -117,11 +158,21 @@ The **Mods** launcher shows separate counts for available updates, changes await
 
 Open the bell to review updates, dependency warnings, package issues and transaction outcomes. Use **View Pending Changes**, **View Verification**, or **View Recovery** when available. **Mark All as Read** clears the unread count. **Resolved** notices can be dismissed individually or removed with **Clear Resolved**. Open a toast for details or dismiss it and find the notice later in **Notifications**.
 
-<img src="docs/images/v1.4.0/notifications.png" width="620" alt="Notifications window with Mark All as Read, Clear Resolved, and Clear All">
+<img src="docs/images/v1.4.4/notifications.png" width="620" alt="Notifications showing an update batch, file application, and completed Steam restart">
+
+*Review real update, file application and restart results.*
 
 ### Reverse a pending switch change
 
 If reversing a pending **Enable** or **Disable** affects other mods, **Confirm Cancellation** lists the affected changes. Confirming cancels that pending work immediately. Any new queued operations still require the game to close.
+
+<img src="docs/images/v1.4.4/disable-plan.png" width="620" alt="Confirm Disable listing the package and dependent mods affected">
+
+*Review the mods affected before queuing a disable.*
+
+<img src="docs/images/v1.4.4/automatic-enable.png" width="620" alt="Fire Pack installation review includes enabling Modders’ Gear Toolbox">
+
+*A new install can enable an existing dependency within the same plan.*
 
 ## Global Settings
 
@@ -139,7 +190,9 @@ Check remaining and used API requests and the reset time. The [GitHub integratio
 
 Choose Midnight, Modern Dark, Hearth, Glacier or Modern Green, or preview individual HEX colors under **Custom**. Midnight is the default for new installations and **Reset to Default**. An upgrade preserves your selected theme and saved colors.
 
-<img src="docs/images/v1.4.0/color-theme.png" width="660" alt="Global Settings Color Theme panel with five presets and a custom option">
+<img src="docs/images/v1.4.4/color-theme.png" width="660" alt="Global Settings Color Theme panel with five presets and a custom option">
+
+*Choose a preset or preview your own colors.*
 
 ### Notifications and effects
 
@@ -151,11 +204,13 @@ Use **Notifications** settings to control toasts. Open **Effects > Holiday Snow 
 
 Open **About** to see the installed Manager version, learn about the project, and open its GitHub repository.
 
+<img src="docs/images/v1.4.4/about.png" width="660" alt="Global Settings About with the running version and repository link">
+
+*About shows the running Manager version and project repository.*
+
 ### What's New
 
 Open **What's New** in the panel header for the in-game release summary. The full version history is in the [changelog](CHANGELOG.md).
-
-<img src="docs/images/v1.4.0/whats-new.png" width="620" alt="What's New window showing the v1.4.2 release highlights">
 
 ## GitHub integration
 
@@ -205,6 +260,10 @@ Open **GitHub → Developer Tools** after signing in with verified read-and-writ
 
 ### Review and publish a compatibility result
 
+<img src="docs/images/v1.4.4/developer-tools.png" width="660" alt="Developer Tools showing metadata access and compatibility options for an untested release">
+
+*A new release starts with its own compatibility status.*
+
 1. Check the repository, selected release, asset and **Metadata Access**. If both channels are available, choose **Stable** or **Prerelease**.
 2. Read **Saved Compatibility**, **Last Tested TLD** and the **MelonLoader** version shown for the release. A new result uses the currently running TLD version. The loader version, dependency list, asset and release metadata are reference information in this editor.
 3. Choose **Working** or **Not Working** after testing the selected release in the current game version. **Not Tested** is a displayed status for missing compatibility evidence. Review the catalog preview before saving.
@@ -229,7 +288,9 @@ If **Metadata Access** says **Read-only**, review the current result and contact
 
 Installed package checks run after the main menu is ready. Select **Verify Packages** in **Installed Mods** for a full check on demand. Results separate verified packages, incomplete or modified packages, missing dependencies and unverified or unmanaged packages.
 
-<img src="docs/images/v1.4.0/verify-packages.png" width="620" alt="Package Verification results showing verified packages and counts for each other category">
+<img src="docs/images/v1.4.4/package-verification.png" width="620" alt="Package Verification identifying a missing Watches content file">
+
+*Package Verification identifies the affected mod and missing member.*
 
 - **Package Incomplete** means a required file in a managed package is missing.
 - **Package Modified** means a required file differs from the recorded version.
@@ -238,6 +299,10 @@ Installed package checks run after the main menu is ready. Select **Verify Packa
 
 Open **Manage Mod** from the result and select **Repair Package** when available. Review the affected files, confirm the repair and choose **Restart Game**. Repair uses verified files from the installed release, including a matching local copy when available. It replaces only missing or modified required files and keeps other files and player settings. If the original files cannot be verified, repair is blocked with an explanation.
 
+<img src="docs/images/v1.4.4/package-repair.png" width="620" alt="Repair Package showing the installed Watches version and exact missing file">
+
+*Review the exact file before queuing a repair.*
+
 ### Restore, roll back, and recover
 
 Mod Manager reads DLL metadata and checks dependency and runtime requirements. It verifies published hashes when available and journals file changes. The helper rechecks files and backups after the game exits.
@@ -245,6 +310,10 @@ Mod Manager reads DLL metadata and checks dependency and runtime requirements. I
 - **Return to an earlier version.** Use **Version History** to choose an eligible backup or verified older release.
 - **Preflight Failed.** Open **View Recovery**, or select **Restart Game** to see the retained plan. **Cancel Operation** closes the game so the helper can archive the plan. In a preflight failure, validation stops before applying mod files.
 - **An interrupted operation.** Review **Recovery**. Use **Complete** or **Rollback** when the helper can verify a safe file state. Keep the pending plan, staging files and backups if automatic recovery is unavailable.
+
+<img src="docs/images/v1.4.4/rollback.png" width="620" alt="Confirm Restore comparing BetterFlasks 1.0.2 with the local 1.0.1 backup">
+
+*Compare installed and backup versions before rolling back.*
 
 > [!IMPORTANT]
 > Wait for the file helper to finish before clicking **Play** in Steam. **Restart Game** starts the game after the helper finishes.

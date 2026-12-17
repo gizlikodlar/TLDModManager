@@ -1463,12 +1463,38 @@ namespace TldModManager
                 return;
             }
             var inventory = new List<ModRow>(rows);
-            AddWork(token =>
+            AddWork(async token =>
             {
                 var asset = new DllPackage.Asset(item.Version, item.Hash, null, new FileInfo(item.Path).Length, item.Path);
-                return StageInstall(item.File, asset, "Local backup", inventory, token);
+                try { return await StageInstall(item.File, asset, "Local backup", inventory, token); }
+                catch (IOException error) when (error.Data["Target game"] is DllPackage.TargetGameStatus.NotDeclared)
+                {
+                    var catalog = await ReadUnifiedCatalog(token);
+                    if (catalog.Statistics.Stale || StandaloneBackupEvidence(catalog.Entries, item.Name, item.File,
+                        item.Version, item.Hash, asset.Size) is not ReleaseChecks.Entry published) throw;
+                    var reviewed = await StageInstall(item.File, asset, "Local backup", inventory, token, targetEvidence: published);
+                    return reviewed with { OriginalReleaseTag = published.Tag };
+                }
             }, AcceptDraft, DiscardInstall,
                 error => ShowInstallFailure(item.Name, error, retry: () => PrepareRemovedDllRestore(item)));
+        }
+
+        internal static ReleaseChecks.Entry? StandaloneBackupEvidence(List<ReleaseChecks.Entry> entries,
+            string name, string file, string version, string digest, long size)
+        {
+            ReleaseChecks.Entry? match = null;
+            foreach (var entry in entries)
+            {
+                var asset = entry.UnifiedReleaseAsset;
+                if (!entry.SingleDll || entry.Blocked || !entry.Eligible || entry.UnifiedId == null ||
+                    !asset.ReleaseIds.Complete || asset.Size != size || !SameName(asset.Digest, digest) ||
+                    !entry.MatchesCatalogName(name) || !ReleaseChecks.HasUnifiedPackagePlan(entry) ||
+                    ModVersion.Parse(entry.Version) != ModVersion.Parse(version) ||
+                    !CatalogTargetEvidence(entry, file, asset).HasValue) continue;
+                if (match.HasValue) return null;
+                match = entry;
+            }
+            return match;
         }
 
         private void PrepareInstall(string file, DllPackage.Asset asset, string origin)

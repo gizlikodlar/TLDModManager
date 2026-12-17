@@ -1,11 +1,14 @@
-# TLD Mod Manager v1.4.3 Hotfix
+# TLD Mod Manager v1.4.4
 
-- Fixes a publisher receipt conflict that could block an update after restoring an older backup. Verified packages remain eligible when repository tag search settings change.
-- Fixes the in-game Update button for Mod Manager's own verified GitHub DLL. Package identity, ownership and SHA-256 checks still apply.
+- **Package and dependency reliability.** Improved matching for verified DLLs, plugins, and content packages. Compatible installed dependencies are reused, while experimental releases still require an explicit choice.
+- **Clearer catalog and update status.** Known installed versions stay visible when the update source needs verification. Verified release history can support updates from older managed packages. Refresh revalidates the catalog and explains connection and cache failures.
+- **Settings, recovery, and restart.** Existing user settings are preserved in supported installs. Recovery can open another retained plan, and restart reports file application and game startup separately. Long installation paths are supported by the file helper.
+- **Installation and interface.** Confirmed installs show download and verification progress. Search supports Backspace, dismissible notices can be cleared individually, and launcher status messages transition smoothly.
+- **About.** Global Settings shows the running version, project background, and official repository.
 
 ## Install or update
 
-If your installed version shows **Update available** with no usable **Update** button, use the [manual update steps](https://github.com/gizlikodlar/TLDModManager#update-an-existing-installation). This can affect v1.4.1 and v1.4.2.
+If you use v1.4.1 or v1.4.2 and the in-game update is unavailable or cannot be queued, follow the [manual update steps](https://github.com/gizlikodlar/TLDModManager#update-an-existing-installation).
 
 For a fresh installation or manual update, close the game and verify the downloaded DLL or ZIP against `SHA256SUMS.txt`. Copy the verified `TldModManager.dll` to the game's `Mods` folder. When updating manually, back up the previous DLL outside `Mods` before replacing it.
 
