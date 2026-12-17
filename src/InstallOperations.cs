@@ -701,6 +701,12 @@ namespace TldModManager
                     throw new ManualDependencyInstall(candidate, name, minimum,
                         "Automatic installation could not verify a suitable release package. " + error.Message, error);
                 }
+                catch (IOException error) when (error.Data["Target game"] is
+                    DllPackage.TargetGameStatus.Mismatch or DllPackage.TargetGameStatus.NotDeclared)
+                {
+                    throw new ManualDependencyInstall(candidate, name, minimum,
+                        error.Message + " This release is blocked. Review the publisher's releases for a compatible build.", error);
+                }
                 catch (IOException error) when (candidate.Plugin)
                 {
                     throw new ManualDependencyInstall(candidate, name, minimum,
@@ -767,15 +773,35 @@ namespace TldModManager
                 !SameName(entry.File, first.File) ||
                 (!SameName(entry.Name, first.Name) && (entry.Custom || first.Custom ||
                     NormalizeCatalogName(entry.Name) != NormalizeCatalogName(first.Name))) ||
-                entry.Plugin != first.Plugin || entry.RequiresMultipleFiles != first.RequiresMultipleFiles ||
+                ((entry.UnifiedId ?? entry.BrowseCanonicalId) is string candidateId &&
+                    (first.UnifiedId ?? first.BrowseCanonicalId) is string firstId && candidateId != firstId) ||
+                (ReleaseChecks.HasUnifiedPackagePlan(first) && ReleaseChecks.HasUnifiedPackagePlan(entry) &&
+                    !SameName(entry.UnifiedReleaseAsset.PackageDigest, first.UnifiedReleaseAsset.PackageDigest)) ||
+                (entry.Plugin != first.Plugin && !SameVerifiedStandaloneRelease(entry, first)) ||
+                entry.RequiresMultipleFiles != first.RequiresMultipleFiles ||
                 entry.SingleDll != first.SingleDll || entry.LatestAsset != first.LatestAsset ||
                 ModVersion.Parse(entry.Version) != ModVersion.Parse(first.Version) ||
                 !SameName(entry.Tag ?? "", first.Tag ?? "") || entry.Beta != first.Beta))
                 throw new IOException("Conflicting catalog sources for required mod: " + name);
             if (candidates.Exists(entry => entry.Blocked))
                 throw new IOException("The community catalog marks this required mod Not Working: " + name);
+            if (candidates.Exists(entry => entry.Plugin != first.Plugin) &&
+                candidates.Find(entry => !entry.Plugin && SameVerifiedStandaloneRelease(entry, first)) is
+                    { Repository: not null } exact)
+                return exact;
             return first;
         }
+
+        private static bool SameVerifiedStandaloneRelease(ReleaseChecks.Entry left, ReleaseChecks.Entry right) =>
+            !left.Custom && !right.Custom && left.UnifiedId != null && left.UnifiedId == right.UnifiedId &&
+            ReleaseChecks.HasUnifiedPackagePlan(left) && ReleaseChecks.HasUnifiedPackagePlan(right) &&
+            left.SingleDll && right.SingleDll && !left.RequiresMultipleFiles && !right.RequiresMultipleFiles &&
+            left.UnifiedReleaseAsset is { HasCompanionAssets: false, Size: > 0 } source &&
+            right.UnifiedReleaseAsset is { HasCompanionAssets: false } other &&
+            source.Size == other.Size && source.Url == other.Url && SameName(source.Digest, other.Digest) &&
+            left.Tag == right.Tag && left.File == right.File &&
+            SameName(left.Repository, right.Repository) &&
+            SameName(left.InspectedAssetAssembly ?? "", right.InspectedAssetAssembly ?? "");
 
         private void AcceptInstallPlan(InstallPlan plan)
         {
@@ -979,7 +1005,7 @@ namespace TldModManager
                 throw new CatalogAssetUnavailable("A plugin needs an unambiguous official stable DLL release.");
             bool catalogComponent = DllPackage.HasSeparateCatalogVersion(entry);
             bool catalogPreview = DllPackage.HasCatalogPreviewTag(entry);
-            bool unified = !entry.Plugin && !candidate.HasValue && ReleaseChecks.HasUnifiedPackagePlan(entry);
+            bool unified = !candidate.HasValue && ReleaseChecks.HasUnifiedPackagePlan(entry);
             ReleaseChecks.VerifyUnifiedGameTarget(entry, ReleaseChecks.GameVersion);
             if (unified) candidate = entry.UnifiedReleaseAsset;
             string prefix = (candidate.HasValue && !unified) || catalogComponent || catalogPreview ? "" : DllPackage.ReleasePrefix(entry, version);
@@ -1030,17 +1056,14 @@ namespace TldModManager
             InstallDraft draft = default;
             try
             {
-                if (entry.Plugin && (!SameName(entry.File, selected.File) || selected.Asset.Digest == null ||
-                    selected.Asset.MissingPublishedChecksum || selected.Asset.Prerelease || selected.Asset.HasCompanionAssets ||
-                    selected.Asset.Url != new Uri($"https://github.com/{entry.Repository}/releases/download/" +
-                        $"{Uri.EscapeDataString(entry.Tag)}/{Uri.EscapeDataString(entry.File)}")))
+                if (entry.Plugin && !VerifiedPluginRelease(entry, selected.File, selected.Asset))
                     throw new CatalogAssetUnavailable("The plugin release asset could not be verified against its catalog entry.");
                 if (DllPackage.IsComponentPath(selected.File))
                     draft = await StageContentInstall(entry, selected.File, selected.Asset, inventory, token, planning, progress);
                 else if (selected.File.EndsWith(".dll", StringComparison.OrdinalIgnoreCase))
                     draft = await StageInstall(selected.File, selected.Asset, entry.Repository, inventory, token, planning,
                         CatalogTargetEvidence(entry, selected.File, selected.Asset), plugin: entry.Plugin, progress: progress,
-                        replacement: replacement);
+                        replacement: replacement, detectCatalogPlugin: unified && !selected.Asset.HasCompanionAssets);
                 else
                     draft = await StageZipInstall(selected.Asset, entry.Repository, inventory, token, planning,
                         CatalogTargetEvidence(entry, selected.File, selected.Asset), progress,
@@ -1064,7 +1087,9 @@ namespace TldModManager
                 bool verifiedAlias = MatchesPublishedCatalogAlias(entry, selected.File, selected.Asset, draft.Identity) ||
                     MatchesPublishedArchiveIdentity(entry, selected.File, selected.Asset,
                         draft.Package?.Main ?? draft.File, draft.Identity);
-                if (entry.Plugin && (!entry.MatchesCatalogName(draft.Identity.Name) ||
+                if (draft.Identity.Plugin && !VerifiedPluginRelease(entry, selected.File, selected.Asset))
+                    throw new CatalogAssetUnavailable("A plugin needs an unambiguous official stable DLL release with a published checksum.");
+                if (draft.Identity.Plugin && (!entry.MatchesCatalogName(draft.Identity.Name) ||
                     !SameName(selected.File, draft.Identity.Assembly + ".dll") ||
                     !MatchesCatalogAuthor(entry.Author, draft.Identity.Author)))
                     throw new CatalogIdentityMismatch();
@@ -1110,6 +1135,20 @@ namespace TldModManager
                 DiscardInstall(draft);
                 throw;
             }
+        }
+
+        private static bool VerifiedPluginRelease(ReleaseChecks.Entry entry, string file, DllPackage.Asset asset)
+        {
+            if (entry.Custom || entry.RequiresMultipleFiles || entry.Experimental || entry.HasCatalogError ||
+                entry.CatalogError != null || !SameName(entry.File, file) ||
+                !file.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) ||
+                !DllPackage.IsStableReleaseTag(entry.Tag) || ModVersion.Parse(entry.Tag) != ModVersion.Parse(entry.Version) ||
+                string.IsNullOrWhiteSpace(entry.Author) || asset.Digest == null || asset.MissingPublishedChecksum ||
+                asset.HashSource == "catalogSha256" || asset.Prerelease || asset.GitHubPrerelease || asset.HasCompanionAssets ||
+                asset.Url == null || asset.Url.Scheme != Uri.UriSchemeHttps || !asset.Url.IsDefaultPort || asset.Url.UserInfo.Length != 0)
+                return false;
+            var source = ReleaseChecks.ParseCatalogDownloadAddress(asset.Url.AbsoluteUri);
+            return SameName(source.Repository, entry.Repository) && source.Tag == entry.Tag && source.Asset == file;
         }
 
         private static ReleaseChecks.Entry? CatalogTargetEvidence(ReleaseChecks.Entry entry, string file, DllPackage.Asset asset)
@@ -1428,7 +1467,7 @@ namespace TldModManager
 
         private async Task<InstallDraft> StageInstall(string file, DllPackage.Asset asset, string origin, List<ModRow> inventory, CancellationToken token, bool planning = false,
             ReleaseChecks.Entry? targetEvidence = null, bool plugin = false, CatalogDownloadProgress progress = null,
-            ModRow replacement = null)
+            ModRow replacement = null, bool detectCatalogPlugin = false)
         {
             if (replacement == null) DllPackage.InstallTarget(file);
             else DllPackage.VerifyDependencyReplacementTarget(file, replacement);
@@ -1450,16 +1489,19 @@ namespace TldModManager
             else path = await StageInstallAsset(asset, token, progress);
             try
             {
-                var identity = plugin ? DllPackage.InspectPluginForReview(path, asset.Version, inventory, planning) :
+                var identity = plugin ? DllPackage.InspectPluginForReview(path, asset.Version, inventory, planning) : detectCatalogPlugin ?
+                    DllPackage.InspectCatalogInstall(path, asset.Version, inventory, planning, targetEvidence) :
                     DllPackage.InspectInstallForReview(path, asset.Version, inventory, planning, targetEvidence,
                     reviewVersionMismatch: targetEvidence.HasValue);
+                if (replacement != null && replacement.ManagedPlugin != identity.Plugin)
+                    throw new IOException("The release changes the installed dependency's Mods or Plugins target.");
                 RejectUnverifiedManager(asset, identity);
                 if (package != null && !SameName(file, identity.Assembly + ".dll"))
                     throw new CatalogIdentityMismatch();
                 if (package != null) package.Version = identity.Version;
                 identity = DllPackage.WithSplitContentDependency(identity, package);
                 return new InstallDraft(file, path, asset.Digest ?? DllPackage.Digest(path), identity, origin, Package: package,
-                    MissingPublishedChecksum: asset.MissingPublishedChecksum) { TargetEvidence = targetEvidence,
+                    MissingPublishedChecksum: asset.MissingPublishedChecksum) { TargetEvidence = identity.Plugin ? null : targetEvidence,
                         ReviewedExpectedVersion = VersionDifference(asset.Version, identity.Version),
                         StagingStamp = DllPackage.ReadFileStamp(path),
                         OriginalReleaseTag = DllPackage.PublishedReleaseTag(asset) };

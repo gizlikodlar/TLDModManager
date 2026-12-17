@@ -85,6 +85,7 @@ internal static class RepositoryConnectionTests
             Reject(() => DllPackage.VerifyPublisher(local, author), "wrong DLL author rejected");
             Reject(() => DllPackage.VerifyIdentity(row, stable, row.Version), "tag and DLL version mismatch rejected");
             VerifyDependencyIdentity(stable, wrong, folder);
+            VerifyCatalogPluginProjections(asset);
             if (args.Length > 1) AuditCatalogDependencies(args[1]);
         }
         finally
@@ -97,6 +98,31 @@ internal static class RepositoryConnectionTests
             Directory.Delete(folder);
         }
         Console.WriteLine($"{passed}/{passed} passed");
+    }
+
+    private static void VerifyCatalogPluginProjections(DllPackage.Asset asset)
+    {
+        var unified = new ReleaseChecks.Entry("example/selecting-bad", "SelectingBad.dll", "Selecting Bad", "1.1.0",
+            null, null, true, false, "TestAuthor", Array.Empty<string>(), true, null, Tag: "v1.1.0")
+        {
+            UnifiedId = "selecting-bad", InspectedAssetAssembly = "SelectingBad", UnifiedReleaseAsset = asset,
+            PackageMembership = "singleReleaseAsset"
+        };
+        var community = unified with { Plugin = true };
+        foreach (var pair in new[] { new List<ReleaseChecks.Entry> { community, unified }, new() { unified, community } })
+            Check(ManagerMod.ResolveDependencyCatalogEntry(pair, unified.Name) == unified,
+                "the exact standalone release reaches DLL target inspection regardless of projection order");
+        var payloadChanged = community with { UnifiedReleaseAsset = asset with { Digest = new string('f', 64) } };
+        Reject(() => ManagerMod.ResolveDependencyCatalogEntry(new() { unified, payloadChanged }, unified.Name),
+            "matching identities cannot merge a different plugin hash");
+        Reject(() => ManagerMod.ResolveDependencyCatalogEntry(new() { unified, payloadChanged with { Plugin = false } }, unified.Name),
+            "matching mod roles cannot merge different verified hashes");
+        Reject(() => ManagerMod.ResolveDependencyCatalogEntry(new() { unified, community with { UnifiedId = "another-package" } }, unified.Name),
+            "a shared repository and filename cannot merge two canonical packages");
+        Reject(() => ManagerMod.ResolveDependencyCatalogEntry(new() { unified, community with { Tag = "v1.0.0" } }, unified.Name),
+            "different exact release tags cannot be treated as the same plugin");
+        Reject(() => ManagerMod.ResolveDependencyCatalogEntry(new() { unified, community with { Repository = "example/other" } }, unified.Name),
+            "different repositories cannot be treated as the same plugin");
     }
 
     private static void VerifyDependencyIdentity(string provider, string other, string folder)

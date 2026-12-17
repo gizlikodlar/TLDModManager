@@ -1320,11 +1320,25 @@ namespace TldModManager
         internal static PackageIdentity InspectPluginForReview(string path, string version, List<ModRow> inventory, bool planning) =>
             InspectInstallCore(path, version, inventory, planning, false, reviewRuntime: true, plugin: true);
 
+        internal static PackageIdentity InspectCatalogInstall(string path, string version, List<ModRow> inventory,
+            bool planning, ReleaseChecks.Entry? verifiedCatalog) =>
+            InspectInstallCore(path, version, inventory, planning, false, reviewRuntime: true,
+                verifiedCatalog: verifiedCatalog, reviewVersionMismatch: verifiedCatalog.HasValue, detectPlugin: true);
+
         private static PackageIdentity InspectInstallCore(string path, string version, List<ModRow> inventory,
             bool planning, bool localLegacy, bool reviewRuntime = false, ReleaseChecks.Entry? verifiedCatalog = null,
-            bool reviewVersionMismatch = false, bool plugin = false)
+            bool reviewVersionMismatch = false, bool plugin = false, bool detectPlugin = false)
         {
             using var assembly = ReadPackageAssembly(path);
+            if (detectPlugin)
+            {
+                plugin = DeclaresPlugin(assembly);
+                if (plugin)
+                {
+                    verifiedCatalog = null;
+                    reviewVersionMismatch = false;
+                }
+            }
             if (plugin)
             {
                 string name = assembly.Name.Name;
@@ -1430,8 +1444,10 @@ namespace TldModManager
                             { Plugin = plugin };
                         break;
                     case "MelonGameAttribute" when arguments.Count >= 2:
-                        detectedGames.Add($"{arguments[0].Value} / {arguments[1].Value}");
-                        gameMatched |= arguments[0].Value as string == "Hinterland" && arguments[1].Value as string == "TheLongDark";
+                        string developer = arguments[0].Value as string, gameName = arguments[1].Value as string;
+                        detectedGames.Add(string.IsNullOrWhiteSpace(developer) || string.IsNullOrWhiteSpace(gameName)
+                            ? "Incomplete MelonGame declaration" : $"{developer} / {gameName}");
+                        gameMatched |= developer == "Hinterland" && gameName == "TheLongDark";
                         break;
                     case "MelonGameAttribute":
                         detectedGames.Add("Invalid MelonGame declaration");
@@ -1466,7 +1482,7 @@ namespace TldModManager
             var targetGame = gameMatched ? TargetGameStatus.Match :
                 detectedGames.Count == 0 ? TargetGameStatus.NotDeclared : TargetGameStatus.Mismatch;
             if (targetGame == TargetGameStatus.Mismatch)
-                throw IdentityError("Target game mismatch. The DLL declares a different game.", dllVersionFailed: false);
+                throw IdentityError("Target game mismatch. The DLL does not declare Hinterland / TheLongDark as a supported target.", dllVersionFailed: false);
             if (targetGame == TargetGameStatus.NotDeclared &&
                 !HasCatalogTargetEvidence(verifiedCatalog, identity, assembly, environment))
                 throw IdentityError("The DLL does not declare a target game and the verified source and assembly references do not establish The Long Dark as its target.", dllVersionFailed: false);
@@ -1552,6 +1568,24 @@ namespace TldModManager
                 entry = parent.Resolve();
             }
             return false;
+        }
+
+        private static bool DeclaresPlugin(AssemblyDefinition assembly)
+        {
+            int declarations = 0;
+            bool plugin = false;
+            foreach (var attribute in assembly.CustomAttributes)
+            {
+                if (attribute.AttributeType.Scope.Name != "MelonLoader" ||
+                    attribute.AttributeType.FullName != "MelonLoader.MelonInfoAttribute") continue;
+                declarations++;
+                if (attribute.ConstructorArguments.Count >= 4 &&
+                    attribute.ConstructorArguments[0].Value is TypeReference entry &&
+                    entry.Scope == assembly.MainModule && IsModEntry(entry.Resolve(), plugin: true)) plugin = true;
+            }
+            if (plugin && declarations != 1)
+                throw new IOException("The DLL declares ambiguous MelonLoader entry points.");
+            return plugin;
         }
 
         internal static string InstallTarget(string file)
