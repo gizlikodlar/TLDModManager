@@ -455,6 +455,7 @@ namespace TldModManager
 
         internal static bool MatchesManualPackage(Entry entry, ModRow row, string verifiedRepository) =>
             entry.RequiresMultipleFiles && !string.IsNullOrEmpty(verifiedRepository) &&
+            !(IsManagerRow(row) && string.Equals(verifiedRepository, "gizlikodlar/TLDModManager", StringComparison.OrdinalIgnoreCase)) &&
             string.Equals(entry.Repository, verifiedRepository, StringComparison.OrdinalIgnoreCase) &&
             string.Equals(entry.File, row.File, StringComparison.OrdinalIgnoreCase) &&
             entry.MatchesCatalogName(row.Name);

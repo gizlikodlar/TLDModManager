@@ -1,8 +1,8 @@
 # TLD Mod Manager
 
-[![Version](docs/badges/version.svg)](https://github.com/gizlikodlar/TLDModManager/releases/tag/v1.4.2)
+[![Version](docs/badges/version.svg)](https://github.com/gizlikodlar/TLDModManager/releases/tag/v1.4.3)
 [![Total Downloads](https://img.shields.io/github/downloads/gizlikodlar/TLDModManager/TldModManager.dll?label=Total%20Downloads&displayAssetName=false&color=18743a)](https://github.com/gizlikodlar/TLDModManager/releases)
-[![Latest Downloads](https://img.shields.io/github/downloads/gizlikodlar/TLDModManager/v1.4.2/TldModManager.dll?label=Latest%20Downloads&displayAssetName=false&color=28679b)](https://github.com/gizlikodlar/TLDModManager/releases/tag/v1.4.2)
+[![Latest Downloads](https://img.shields.io/github/downloads/gizlikodlar/TLDModManager/v1.4.3/TldModManager.dll?label=Latest%20Downloads&displayAssetName=false&color=28679b)](https://github.com/gizlikodlar/TLDModManager/releases/tag/v1.4.3)
 [![Stars](https://img.shields.io/github/stars/gizlikodlar/TLDModManager.svg?style=flat&label=Stars&labelColor=41454a&color=925c00)](https://github.com/gizlikodlar/TLDModManager/stargazers)
 [![Watchers](https://img.shields.io/github/watchers/gizlikodlar/TLDModManager.svg?style=flat&label=Watchers&labelColor=41454a&color=6741a6)](https://github.com/gizlikodlar/TLDModManager/watchers)
 
@@ -14,7 +14,7 @@ Manage The Long Dark mods from the game's main menu. Review installed mods, find
 
 ## Getting started
 
-TLD Mod Manager runs on Windows with the Steam version of [The Long Dark](https://store.steampowered.com/app/305620/The_Long_Dark/). v1.4.2 was tested on The Long Dark 2.61 and [MelonLoader 0.7.2](https://github.com/LavaGang/MelonLoader/releases/tag/v0.7.2). ModSettings integration is optional. Individual mods may require DLC or other mods. Other storefronts, operating systems and loader versions are outside the verified setup.
+TLD Mod Manager runs on Windows with the Steam version of [The Long Dark](https://store.steampowered.com/app/305620/The_Long_Dark/). v1.4.3 was tested on The Long Dark 2.61 and [MelonLoader 0.7.2](https://github.com/LavaGang/MelonLoader/releases/tag/v0.7.2). ModSettings integration is optional. Individual mods may require DLC or other mods. Other storefronts, operating systems and loader versions are outside the verified setup.
 
 1. In Steam, open **The Long Dark > Manage > Browse local files**. Install MelonLoader for that copy of the game, launch once to let it initialize, then close the game.
 2. Download `TldModManager.dll` from the [latest stable release](https://github.com/gizlikodlar/TLDModManager/releases/latest). The optional ZIP includes the same DLL and an offline recovery guide and script.
@@ -23,13 +23,13 @@ TLD Mod Manager runs on Windows with the Steam version of [The Long Dark](https:
 
 ### Update an existing installation
 
-**Upgrading from v1.4.1.** Use the manual steps below. v1.4.1 can show **Update available** while leaving the update button unavailable.
+**Upgrading from an older version.** v1.4.1 and v1.4.2 can show **Update available** while leaving the **Update** button unavailable. If you cannot queue the update, use the manual steps below.
 
-**Automatic updates from v1.4.2 onward.** Select **Update** on the **TLD Mod Manager** row in **Installed Mods**. Review the verified release and choose **Restart Game** once the update is queued.
+**In-game update.** When the **Update** button is available on the **TLD Mod Manager** row in **Installed Mods**, select it, review the verified release and choose **Restart Game** once the update is queued. v1.4.3 fixes the Update button for future releases.
 
 SharpCompress is bundled with Mod Manager and needs no separate installation.
 
-**Manual update.** Use these steps to upgrade from v1.4.1 or whenever the in-game updater is unavailable.
+**Manual update.** Use these steps whenever your installed version cannot complete the in-game update.
 
 1. Resolve any pending recovery, close the game and wait for the file helper to finish.
 2. Download and verify `TldModManager.dll` from the [latest stable release](https://github.com/gizlikodlar/TLDModManager/releases/latest).

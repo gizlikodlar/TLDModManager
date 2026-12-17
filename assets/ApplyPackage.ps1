@@ -346,6 +346,9 @@ function AssertInstallManifest($job) {
     if ($manifest.SchemaVersion -ne 1 -or $manifest.PackageId -cnotmatch '^[A-F0-9]{64}$') {
         throw 'Preflight: invalid package manifest identity.'
     }
+    if ($job.OriginalManifest -and $job.OriginalManifest.PackageId -cne $manifest.PackageId) {
+        throw 'Preflight: the replacement belongs to a different mod.'
+    }
     [void](GetPublishedReleaseTag $job)
     if ($manifest.Plugin -eq $true -and ($job.Package -or $manifest.Members.Count -ne 1 -or
         $manifest.Members[0].Target -cnotmatch '^[a-zA-Z0-9!][a-zA-Z0-9 _.!-]{0,149}$' -or
@@ -734,7 +737,7 @@ function PublishSourceReceipt($job) {
             $receipt = Join-Path $sources ($job.Hash + '.txt')
             RequireChild $receipt $sources
             if (Test-Path -LiteralPath $receipt) {
-                AssertEquivalentSourceReceipt $receipt $job
+                AssertEquivalentSourceReceipt (ReadSourceReceipt $receipt) $job
                 Record 'SourceReceiptVerified' '' $receipt (Digest $receipt)
                 return
             }
@@ -744,7 +747,7 @@ function PublishSourceReceipt($job) {
             try {
                 $receiptHash = Digest $receiptDraft
                 if (Test-Path -LiteralPath $receipt) {
-                    AssertEquivalentSourceReceipt $receipt $job
+                    AssertEquivalentSourceReceipt (ReadSourceReceipt $receipt) $job
                     $receiptHash = Digest $receipt
                 } else {
                     Record 'SourceReceiptPublishStarted' $receiptDraft $receipt $receiptHash
@@ -1453,29 +1456,55 @@ function SourceReceiptLines($job) {
     if ($job.ReleaseAsset) {
         $job.ReleaseAsset; [string]$job.TagPrefix; [string]$job.Prereleases; [string]$job.AliasTag
         $tag = GetPublishedReleaseTag $job
-        if ($tag) { $tag }
+        if ($tag) {
+            $tag
+            $releaseHash = if ($job.Package) { $job.Package.ArchiveHash } else { $job.Hash }
+            if ($releaseHash -cmatch '^[A-F0-9]{64}$' -and $job.Manifest) {
+                $releaseHash
+                $job.Manifest.PackageId
+            }
+        }
     }
 }
 
-function AssertEquivalentSourceReceipt([string]$path, $job) {
+function ReadSourceReceipt([string]$path) {
     RequireChild $path (Join-Path $root 'InstallSources')
     if ((Get-Item -LiteralPath $path).Length -gt 4096) { throw 'Publisher receipt is too large.' }
-    $existing = @([IO.File]::ReadAllLines($path))
+    [IO.File]::ReadAllLines($path)
+}
+
+function AssertEquivalentSourceReceipt([string[]]$existing, $job) {
     $planned = @(SourceReceiptLines $job)
     # A legacy repository-only receipt can only match a repository-only plan.
     if ($existing.Count -eq 4) { $existing += '' }
     $conflict = "A different publisher receipt already exists for $($job.ReleaseAsset)."
     if ($existing[0] -ine $planned[0]) { throw $conflict }
     if ($planned.Count -eq 1 -and $existing.Count -eq 1) { return }
-    if ($planned.Count -notin @(5,6) -or $existing.Count -notin @(5,6) -or
-        $existing[1] -cne $planned[1] -or $existing[2] -cne $planned[2] -or $existing[3] -cne $planned[3]) { throw $conflict }
+    if ($planned.Count -notin @(5,6,8) -or $existing.Count -notin @(5,6,8) -or $existing[1] -cne $planned[1]) { throw $conflict }
     $oldTag = [string]$existing[5]
     $newTag = [string]$planned[5]
+    $oldReleaseHash = [string]$existing[6]
+    $newReleaseHash = [string]$planned[6]
+    if ($existing.Count -eq 8 -and (!$oldTag -or $oldReleaseHash -cnotmatch '^[A-F0-9]{64}$' -or
+        $oldReleaseHash -cne $newReleaseHash -or $existing[7] -cnotmatch '^[A-F0-9]{64}$' -or
+        $existing[7] -cne $planned[7])) { throw $conflict }
     if ($oldTag -and $newTag -and $oldTag -cne $newTag) { throw $conflict }
     if (!$oldTag -and $existing[4] -and $newTag -and $existing[4] -cne $newTag) { throw $conflict }
-    if ($existing[4] -ceq $planned[4]) { return }
-    if (!$planned[4] -and $existing[4] -ceq $newTag) { return }
-    if (!$existing[4] -and $planned[4] -ceq $oldTag -and (!$newTag -or $newTag -ceq $oldTag)) { return }
+
+    # For a legacy single DLL, the receipt filename already binds the identical payload hash.
+    # Archive receipts also need the release hash because distinct archives may contain the same DLL.
+    $samePayload = if ($job.Package) { $oldReleaseHash -and $oldReleaseHash -ceq $newReleaseHash }
+        else { $newReleaseHash -and $job.ReleaseAsset -imatch '\.dll$' }
+    $oldSelectorMatches = $oldTag -or ($existing[4] -and $existing[4] -ceq $newTag) -or
+        (!$existing[4] -and $newTag.StartsWith([string]$existing[2], [StringComparison]::OrdinalIgnoreCase))
+    $aliasMatches = $existing[4] -ceq $planned[4] -or (!$planned[4] -and $existing[4] -ceq $newTag) -or
+        (!$existing[4] -and $planned[4] -ceq $oldTag -and (!$newTag -or $newTag -ceq $oldTag))
+    $exactRelease = $newTag -and $newTag -ine 'latest' -and $samePayload -and $oldSelectorMatches
+    if ($exactRelease -and $aliasMatches) { return }
+
+    # Keep the original selector checks when there is no exact, verified release match.
+    if ($existing[2] -cne $planned[2] -or $existing[3] -cne $planned[3]) { throw $conflict }
+    if ($aliasMatches) { return }
     if ($existing[4] -and !$planned[4] -and !$newTag) {
         $failure = [IO.IOException]::new($conflict + ' The transaction needs verified release metadata.')
         $failure.Data['NeedsReleaseEvidence'] = $true
@@ -1626,11 +1655,14 @@ function GetRecoveryStates($leaves) {
         if ($job.Repository -match '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$') {
             if ($job.Hash -cnotmatch '^[A-F0-9]{64}$') { throw 'Invalid install digest.' }
             $receipt = GetState (Join-Path (Join-Path $root 'InstallSources') ($job.Hash + '.txt'))
-            $lines = @(SourceReceiptLines $job)
             if ($receipt.Before) {
-                AssertEquivalentSourceReceipt $receipt.Path $job
+                AssertEquivalentSourceReceipt (ReadSourceReceipt $receipt.Path) $job
+            } elseif ($receipt.SourceLines) {
+                AssertEquivalentSourceReceipt $receipt.SourceLines $job
             } else {
+                $lines = @(SourceReceiptLines $job)
                 SetReceipt $receipt (RecoveryTextBytes ($lines -join [Environment]::NewLine)) -RejectConflict
+                $receipt.SourceLines = $lines
             }
         }
         PlanPackageManifest $job.OriginalManifest
@@ -1868,7 +1900,7 @@ function PrepareRetryReleaseMetadata([string]$evidencePath) {
         if ($hash -cnotmatch '^[A-F0-9]{64}$') { continue }
         $receipt = Join-Path (Join-Path $root 'InstallSources') ($job.Hash + '.txt')
         if (!(Test-Path -LiteralPath $receipt -PathType Leaf)) { continue }
-        try { AssertEquivalentSourceReceipt $receipt $job; continue }
+        try { AssertEquivalentSourceReceipt (ReadSourceReceipt $receipt) $job; continue }
         catch { if (!$_.Exception.Data['NeedsReleaseEvidence']) { throw } }
         $matches = @($evidence.Releases | Where-Object {
             $_.Repository -ieq $job.Repository -and $_.Asset -ceq $job.ReleaseAsset -and $_.Hash -ceq $hash -and
@@ -1877,7 +1909,7 @@ function PrepareRetryReleaseMetadata([string]$evidencePath) {
         if ($matches.Count -ne 1 -or !$matches[0].Tag) { continue }
         $job | Add-Member -NotePropertyName PublishedTag -NotePropertyValue $matches[0].Tag -Force
         $job.Manifest | Add-Member -NotePropertyName PublishedTag -NotePropertyValue $matches[0].Tag -Force
-        AssertEquivalentSourceReceipt $receipt $job
+        AssertEquivalentSourceReceipt (ReadSourceReceipt $receipt) $job
         $changed++
     }
     if (!$changed) { return $status }

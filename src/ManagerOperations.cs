@@ -976,6 +976,10 @@ namespace TldModManager
         private static bool IsCatalogCandidate(DllPackage.Asset asset) =>
             asset.Version != null && asset.Digest == null && asset.Url == null;
 
+        private bool CanVerifyManagerUpdate(ModRow row) =>
+            IsManager(row) && !sourceErrors.ContainsKey(row) && !IsRowPendingRestart(row) && !Busy(row) &&
+            IsCatalogCandidate(UpdateCandidate(row, Latest(row)));
+
         private DllPackage.Asset UpdateCandidate(ModRow row, string version)
         {
             if (version == null || !sources.TryGetValue(row, out var source)) return default;

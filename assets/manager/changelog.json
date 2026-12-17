@@ -1,5 +1,20 @@
 {
-    "Current":  {
+    "Current": {
+        "Version": "v1.4.3",
+        "Title": "What's New in v1.4.3",
+        "Items": [
+            {
+                "Title": "Package updates after Restore",
+                "Body": "Verified releases can be applied after restoring an older backup, even if the repository's tag search settings have changed. Package identity and SHA-256 checks still apply."
+            },
+            {
+                "Title": "Mod Manager updates",
+                "Body": "The Update button can verify the official Mod Manager release and prepare it for Restart Game. If you are upgrading from an older version and Update is unavailable, use the manual steps in the README."
+            }
+        ]
+    },
+    "Previous":  [
+                {
                     "Version": "v1.4.2",
                     "Title": "What's New in v1.4.2",
                     "Items": [
@@ -21,7 +36,6 @@
                         }
                     ]
                 },
-    "Previous":  [
                 {
                     "Version":  "v1.4.1",
                     "Title":  "What’s New in v1.4.1",

@@ -1,3 +1,8 @@
+# TLD Mod Manager v1.4.3 Hotfix
+
+- Fix publisher receipt conflicts when restoring, reinstalling, repairing or updating a verified release after a repository tag search setting changes. Package source, ownership and SHA-256 checks remain in effect.
+- Restore the Mod Manager Update button's ability to verify and queue the official DLL when the catalog lists the release as a multi-file package.
+
 # TLD Mod Manager v1.4.2
 
 - Keep Browse Mods open after installation and retain the search and scroll position when switching views. Typing in Installed Mods or Browse Mods starts a search.

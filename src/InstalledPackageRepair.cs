@@ -197,7 +197,8 @@ namespace TldModManager
                 {
                     var releases = await History(source.Repository, source.Asset, token, source.TagPrefix,
                         prereleases: preview || (exactTag != null && source.Prereleases), exactTag: exactTag,
-                        archiveVersion: archive ? package.Version : null, checkCompanionAssets: layout.SplitRelease).ConfigureAwait(false);
+                        archiveVersion: archive ? package.Version : null, checkCompanionAssets: layout.SplitRelease,
+                        exactPublishedVersion: package.Version).ConfigureAwait(false);
                     matches = releases.FindAll(Matches);
                 }
             }

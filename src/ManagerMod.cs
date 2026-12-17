@@ -8,10 +8,10 @@ using MelonLoader;
 using UnityEngine;
 
 [assembly: MelonPriority(-100)]
-[assembly: AssemblyVersion("1.4.2.0")]
-[assembly: AssemblyFileVersion("1.4.2.0")]
-[assembly: AssemblyInformationalVersion("1.4.2")]
-[assembly: MelonInfo(typeof(TldModManager.ManagerMod), "TLD Mod Manager", "1.4.2", "gizlikodlar")]
+[assembly: AssemblyVersion("1.4.3.0")]
+[assembly: AssemblyFileVersion("1.4.3.0")]
+[assembly: AssemblyInformationalVersion("1.4.3")]
+[assembly: MelonInfo(typeof(TldModManager.ManagerMod), "TLD Mod Manager", "1.4.3", "gizlikodlar")]
 [assembly: MelonGame("Hinterland", "TheLongDark")]
 
 namespace TldModManager
@@ -1172,7 +1172,7 @@ namespace TldModManager
                 if (DrawPendingAction(area, VisualEnabled(row) ? "Enable" : "Disable"))
                     CancelActivation(row);
             }
-            else if (release?.Status == ReleaseStatus.Available && CanUpdateAll(row))
+            else if (release?.Status == ReleaseStatus.Available && (CanUpdateAll(row) || CanVerifyManagerUpdate(row)))
             {
                 DrawInlineStatus(ref area, "Update Available", UpdateBlue, 118);
                 if (Control(TakeInlineSpace(ref area, 108), "Update", UpdateBlue, CanManage(row) && MainControlsEnabled,

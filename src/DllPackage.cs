@@ -375,7 +375,7 @@ namespace TldModManager
             using var sha = SHA256.Create(); return Convert.ToHexString(sha.ComputeHash(stream));
         }
 
-        internal static async Task<List<Asset>> History(string repo, string fileName, CancellationToken token, string tagPrefix = "", bool prereleases = false, string exactTag = null, bool exactLatest = false, string catalogAliasVersion = null, string archiveVersion = null, Action<string> rejectedAsset = null, bool checkCompanionAssets = true, Action<Asset, string> rejectedCandidate = null, bool reviewMissingChecksum = false, string exactPrereleaseVersion = null)
+        internal static async Task<List<Asset>> History(string repo, string fileName, CancellationToken token, string tagPrefix = "", bool prereleases = false, string exactTag = null, bool exactLatest = false, string catalogAliasVersion = null, string archiveVersion = null, Action<string> rejectedAsset = null, bool checkCompanionAssets = true, Action<Asset, string> rejectedCandidate = null, bool reviewMissingChecksum = false, string exactPrereleaseVersion = null, string exactPublishedVersion = null)
         {
             const int releasePageSize = 50;
             var assets = new List<Asset>();
@@ -421,7 +421,8 @@ namespace TldModManager
                 }
                 if (exactTag != null && !string.Equals(tag, exactTag, StringComparison.Ordinal)) return;
                 if (exactPrereleaseVersion != null && (!githubPreview || exactTag == null)) return;
-                string version = exactPrereleaseVersion ?? ReleaseVersion(tag, tagPrefix);
+                string version = exactPrereleaseVersion ?? (exactTag != null && !IsLatestAlias(exactTag) ? exactPublishedVersion : null) ??
+                    ReleaseVersion(tag, tagPrefix);
                 if (version == null && exactTag != null && IsLatestAlias(exactTag))
                     version = catalogAliasVersion;
                 if (version == null) return;

@@ -38,6 +38,20 @@ internal static class RepositoryConnectionTests
         Check(!ReleaseChecks.CanReviewConnection(false, false, installed), "protected package cannot take fallback");
         Check(!ReleaseChecks.CanReviewConnection(true, false, null), "unknown installed version cannot take fallback");
 
+        const string managerRepository = "gizlikodlar/TLDModManager";
+        var managerRow = new ModRow("TLD Mod Manager", "1.4.1", "TldModManager.dll", ModState.Enabled, null);
+        var managerEntry = new ReleaseChecks.Entry(managerRepository, managerRow.File, managerRow.Name, "1.4.2",
+            null, null, Eligible: true, Blocked: false, Author: "gizlikodlar", Dependencies: Array.Empty<string>(),
+            SingleDll: false, Status: null, RequiresMultipleFiles: true);
+        Check(!ReleaseChecks.MatchesManualPackage(managerEntry, managerRow, managerRepository),
+            "official Manager can verify its dedicated DLL update despite the catalog package classification");
+        const string otherRepository = "example/OtherMod";
+        Check(ReleaseChecks.MatchesManualPackage(managerEntry with { Repository = otherRepository }, managerRow, otherRepository),
+            "a matching DLL name from another repository does not bypass the manual package classification");
+        var otherRow = new ModRow("Other Mod", "1.0.0", "OtherMod.dll", ModState.Enabled, null);
+        Check(ReleaseChecks.MatchesManualPackage(managerEntry with { File = otherRow.File, Name = otherRow.Name },
+            otherRow, managerRepository), "another mod in the official repository remains subject to the catalog classification");
+
         var folder = Path.Combine(Path.GetTempPath(), "TldRepositoryTests-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(folder);
         try

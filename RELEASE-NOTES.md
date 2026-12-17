@@ -1,13 +1,11 @@
-# TLD Mod Manager v1.4.2
+# TLD Mod Manager v1.4.3 Hotfix
 
-- Browse Mods stays open after installation and remembers your search and scroll position. Start typing in either mod list to search.
-- Catalog installs and updates use verified GitHub packages and the requirements for each release. The manager calls out newer releases that still need verification.
-- Verify & Save checks your installed package before looking for updates. Compatible dependency updates can join the same installation review.
-- The installer recommends the latest verified stable release and asks before installing an experimental version. Installed prereleases stay in place until you choose an eligible update or restore. Version History keeps long labels readable.
+- Fixes a publisher receipt conflict that could block an update after restoring an older backup. Verified packages remain eligible when repository tag search settings change.
+- Fixes the in-game Update button for Mod Manager's own verified GitHub DLL. Package identity, ownership and SHA-256 checks still apply.
 
 ## Install or update
 
-When upgrading from v1.4.1, use the manual update steps. v1.4.1 can detect v1.4.2 while leaving the update button unavailable.
+If your installed version shows **Update available** with no usable **Update** button, use the [manual update steps](https://github.com/gizlikodlar/TLDModManager#update-an-existing-installation). This can affect v1.4.1 and v1.4.2.
 
 For a fresh installation or manual update, close the game and verify the downloaded DLL or ZIP against `SHA256SUMS.txt`. Copy the verified `TldModManager.dll` to the game's `Mods` folder. When updating manually, back up the previous DLL outside `Mods` before replacing it.
 
