@@ -1673,6 +1673,8 @@ namespace TldModManager
                         if (transferKinds[row] == "Reinstall") reinstallMessages[row] = OperationError(error);
                         if (error.Message == DllPackage.WrongMod) attempts.Remove(row);
                         LoggerInstance.Warning($"{row.Name} transfer: {error.Message}");
+                        var message = OperationError(error);
+                        ReportLauncherCompletion(message.Text, message.Kind);
                         if (CountsAsOperationFailure(error))
                             PublishNotification("failure:" + row.File, "Mod operation failed", FriendlyError(error),
                                 NotificationLevel.Error, row.Name, "details");

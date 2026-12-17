@@ -151,6 +151,7 @@ namespace TldModManager
                     loadingSources.Remove(source.Url);
                     sourceResults[source.Url] = result;
                     if (!result.Failed) ReportLauncherCompletion("Catalog loaded.");
+                    else ReportLauncherCompletion(result.RequestIssue, MessageKind.Warning);
                     if (selectedSource == ExtendedCommunityUrl && source.Url == ExtendedCommunityUrl)
                     {
                         compatibilityEntries = result.Entries;

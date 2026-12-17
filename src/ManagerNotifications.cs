@@ -93,7 +93,9 @@ namespace TldModManager
                 }
                 else if (dependencyScan.IsFaulted)
                 {
-                    LoggerInstance.Warning("Dependency scan failed: " + dependencyScan.Exception.GetBaseException().Message);
+                    var message = "Dependency scan failed: " + dependencyScan.Exception.GetBaseException().Message;
+                    LoggerInstance.Warning(message);
+                    if (current) ReportLauncherCompletion(message, MessageKind.Warning);
                     if (current)
                         ApplyPackageVerificationReport(PackageVerificationReport.Create(dependencyVerification,
                             dependencyInventory, dependencyPendingPaths, null));

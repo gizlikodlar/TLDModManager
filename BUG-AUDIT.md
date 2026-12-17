@@ -669,4 +669,12 @@ Canlı Steam oturumunda 42 modla ilk açılış doğrulandı. Architect **Prerel
 
 **Kök neden ve düzeltme.** Hatırlanan asset arayüzde seçilmiş sayılmadığı için kaydetme, sadece yayımlanmış SHA-256 taşıyan GitHub varlıklarını listeleyen keşif yoluna yöneliyordu. Hazır gelen asset doğrudan **Verify & Save** ile değerlendiriliyor. **Find Assets** ve kaydetme, güncel merkezi katalogdaki aynı kesin repository, mod, asset ve sahiplik kanıtını kullanıyor. Katalog eşleşmesi yoksa mevcut GitHub araması devam ediyor. Eşleşme kaydetmeden önce tekrar denetleniyor. **Connected for version checks** yalnızca kaynak bağlantısını gösteriyor. Yayımlanmış SHA-256 uyarısı ve işlem doğrulamaları korunuyor.
 
-**Doğrulama.** Gerçek Steam arayüzünde **Find Assets** katalog eşleşmesini ve SHA-256 uyarısını gösterdi. Son DLL ile hazır alanlardan doğrudan **Verify & Save** tıklandı, bağlantı kaydedildi ve ComplexLogger 1.0.8 **Up to date** oldu. Gelecekteki 1.0.9 kontrollü katalog verisiyle izole profilde daha yeni sürüm olarak algılandı ve Update All dışında kaldı. Gerçek 1.0.9 yayını veya kurulumu test edilmedi. [Son aday ve doğrulama](FINAL-REGRESSION-v1.4.4.md#repository-yeniden-bağlanma-düzeltmesi)
+**Doğrulama.** Gerçek Steam arayüzünde **Find Assets** katalog eşleşmesini ve SHA-256 uyarısını gösterdi. Hazır alanlardan doğrudan **Verify & Save** tıklandı, bağlantı kaydedildi ve ComplexLogger 1.0.8 **Up to date** oldu. Gelecekteki 1.0.9 kontrollü katalog verisiyle izole profilde daha yeni sürüm olarak algılandı ve Update All dışında kaldı. Gerçek 1.0.9 yayını veya kurulumu test edilmedi. [Repository testi](FINAL-REGRESSION-v1.4.4.md#önceki-aday--repository-yeniden-bağlanma-düzeltmesi)
+
+### Low · Launcher geçmişinde başlangıç satırı ve nokta hizası
+
+**Kök neden.** Beyaz çalışma durumu geçici bir alanda çiziliyordu. Tamamlanınca bu satır kaldırılıyor, sonuçlar 450 ms’lik ayrı geçmişe ekleniyordu. Sağ hizalı metin bir, iki ve üç nokta arasında farklı genişlik aldığı için başlangıç metni yatay hareket ediyordu.
+
+**Düzeltme.** Başlangıç, başarı, uyarı ve hata mesajları aynı sınırlı geçmişi ve 450 ms ease-in-out geçişini kullanıyor. Bir iş sonraki çizimden önce biterse başlangıcı işlem sonucu tüketilmeden kaydediliyor. Beyaz satırda görünmeyen noktalar üç noktalık genişliği koruyor. İşler normal zamanlamasıyla ilerliyor. Notifications kayıt, okundu, çözülme ve Dismiss davranışı mevcut altyapıdan geliyor.
+
+**Doğrulama.** Steam’de gerçek Refresh ve reddedilen geçersiz yerel dosya ile beyazdan yeşile ve kırmızıya geçiş kaydedildi. Nokta sayısı değişirken başlangıç metninin yatay hizası korundu. 17 izole kontrol geçmiş, hızlı tamamlanma ve 450 ms zamanlamasını kapsadı. [Son aday ve kanıtlar](FINAL-REGRESSION-v1.4.4.md#onaya-sunulan-final-aday)

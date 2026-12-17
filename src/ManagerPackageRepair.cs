@@ -57,6 +57,7 @@ namespace TldModManager
             {
                 var error = task.Exception.GetBaseException();
                 interactionError = row.Name + " repair could not be prepared. " + FriendlyError(error);
+                ReportLauncherCompletion(interactionError, OperationError(error).Kind);
                 LoggerInstance.Warning("Package repair could not be prepared: " + error);
             }
         }

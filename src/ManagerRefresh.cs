@@ -214,6 +214,7 @@ namespace TldModManager
         private void InventoryFailed(Exception error)
         {
             inventoryError = FileAccessIssue(error, "installed mod files", "read");
+            ReportLauncherCompletion(inventoryError, MessageKind.Error);
             LoggerInstance.Warning(error.Message);
         }
 

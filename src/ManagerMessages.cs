@@ -39,7 +39,7 @@ namespace TldModManager
                 (http.StatusCode.HasValue && (int)http.StatusCode.Value < 500 &&
                  http.StatusCode.Value is not (HttpStatusCode.RequestTimeout or HttpStatusCode.TooManyRequests)));
 
-        private enum MessageKind { Information, Success, Warning, Error }
+        internal enum MessageKind { Information, Success, Warning, Error }
 
         private readonly record struct OperationMessage(string Text, MessageKind Kind = MessageKind.Information);
 

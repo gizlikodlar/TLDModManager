@@ -39,6 +39,7 @@ namespace TldModManager
                         }
                         addLoading = LoadingState.Failed;
                         addMessage = OperationError(error);
+                        if (onFailure == null) ReportLauncherCompletion(addMessage.Text, addMessage.Kind);
                         onFailure?.Invoke(error);
                         LoggerInstance.Warning("Add Mod: " + error.Message);
                     });
@@ -956,6 +957,7 @@ namespace TldModManager
         {
             addLoading = LoadingState.Failed;
             var message = OperationError(error);
+            ReportLauncherCompletion(message.Text, message.Kind);
             addMessage = default;
             var review = installReview ??= BuildInstallReview();
             review.Details.Insert(0, new DialogRow(message.Text, Tint: MessageColor(message.Kind)));
@@ -1565,6 +1567,8 @@ namespace TldModManager
             else if (countInstallFailure)
                 PublishNotification("install:" + name, "Mod installation blocked", FriendlyError(error),
                     NotificationLevel.Error, name, rows.Exists(row => row.Name == name) ? "manage" : null);
+            if (error is not OperationCanceledException)
+                ReportLauncherCompletion(installErrorMessage, manual != null || !countInstallFailure ? MessageKind.Warning : MessageKind.Error);
             errorDialogScroll = UnityEngine.Vector2.zero;
             addMessage = default;
         }

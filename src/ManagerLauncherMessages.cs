@@ -7,85 +7,97 @@ namespace TldModManager
     {
         internal const double Duration = .45;
         private double started;
-        private float from, target;
+        private float from;
 
         internal float Position(double now)
         {
             float progress = (float)Math.Clamp((now - started) / Duration, 0, 1);
             float eased = progress * progress * (3 - 2 * progress);
-            return from + (target - from) * eased;
+            return from * (1 - eased);
         }
 
-        internal void MoveTo(float destination, double now)
+        internal void InsertRows(float height, float stackHeight, double now)
         {
-            if (target != destination) Start(Position(now), destination, now);
-        }
-
-        internal void InsertRows(float height, float stackHeight, double now) =>
-            Start(Math.Min(Position(now) + height, stackHeight), 0, now);
-
-        private void Start(float position, float destination, double now)
-        {
-            from = position;
-            target = destination;
+            from = Math.Min(Position(now) + height, stackHeight);
             started = now;
         }
     }
 
     public sealed partial class ManagerMod
     {
-        private const float LauncherCompletionSeconds = 4f;
         private const float LauncherMessageRowHeight = 26f;
-        private readonly record struct LauncherCompletion(string Message, double At, float Height = 0);
-        private readonly LauncherCompletion[] launcherCompletions = new LauncherCompletion[5];
-        private LauncherMessageMotion launcherCompletionMotion, launcherActivityMotion;
-        private GUIStyle launcherCompletionStyle;
-        private float launcherCompletionWidth;
-
-        private void ReportLauncherCompletion(string message)
+        internal sealed class LauncherMessageHistory
         {
-            if (!visible) return;
-            Array.Copy(launcherCompletions, 0, launcherCompletions, 1, launcherCompletions.Length - 1);
-            launcherCompletions[0] = new(message, Time.unscaledTimeAsDouble);
-        }
+            internal const double FadeSeconds = 4;
+            internal readonly record struct Row(string Message, MessageKind Kind, double At, string[] Activity = null, float Height = 0);
+            internal readonly Row[] Rows = new Row[5];
+            internal int ActiveIndex { get; private set; } = -1;
+            internal LauncherMessageMotion Motion;
+            private string[] activity;
 
-        private void ResetLauncherMessages()
-        {
-            Array.Clear(launcherCompletions, 0, launcherCompletions.Length);
-            launcherCompletionMotion = default;
-            launcherActivityMotion = default;
-        }
-
-        private void DrawLauncherMessages(Rect area, string[] activity, double now)
-        {
-            if (area.width <= 0) return;
-            launcherActivityMotion.MoveTo(activity == null ? 0 : LauncherMessageRowHeight, now);
-            float reserved = launcherActivityMotion.Position(now);
-            float completionBottom = area.yMax - reserved;
-
-            if (activity != null && reserved > 0)
+            internal void ObserveActivity(string[] labels, double now)
             {
-                int dots = (int)(now * 3) % activity.Length;
-                GUI.BeginGroup(new Rect(area.x, completionBottom, area.width, reserved));
-                try { Text(new Rect(0, 0, area.width, LauncherMessageRowHeight), activity[dots], 19, Ink, alignment: TextAnchor.LowerRight); }
-                finally { GUI.EndGroup(); }
+                if (ReferenceEquals(activity, labels)) return;
+                if (ActiveIndex >= 0) Rows[ActiveIndex] = Rows[ActiveIndex] with { Message = Text(ActiveIndex, now), At = now };
+                activity = labels;
+                ActiveIndex = -1;
+                if (labels == null) return;
+                Publish(new(labels[^1], MessageKind.Information, now, labels));
+                ActiveIndex = 0;
             }
 
-            int count = MeasureLauncherMessages(area.width, now);
-            if (count == 0) return;
-            float bottom = completionBottom + launcherCompletionMotion.Position(now);
-            GUI.BeginGroup(new Rect(area.x, 0, area.width, Mathf.Max(0, completionBottom)));
+            internal void Publish(Row row)
+            {
+                if (string.IsNullOrWhiteSpace(row.Message)) return;
+                Array.Copy(Rows, 0, Rows, 1, Rows.Length - 1);
+                Rows[0] = row;
+                if (ActiveIndex >= 0 && ++ActiveIndex == Rows.Length) ActiveIndex = -1;
+            }
+
+            internal bool IsVisible(int index, double now) => Rows[index].Message != null &&
+                (index == ActiveIndex || now - Rows[index].At < FadeSeconds);
+
+            internal string Text(int index, double now) => index == ActiveIndex
+                ? activity[(int)(now * 3) % activity.Length] : Rows[index].Message;
+
+            internal void Clear()
+            {
+                Array.Clear(Rows, 0, Rows.Length);
+                activity = null;
+                ActiveIndex = -1;
+                Motion = default;
+            }
+        }
+
+        private readonly LauncherMessageHistory launcherMessages = new();
+        private GUIStyle launcherMessageStyle, launcherActivityStyle;
+        private float launcherMessageWidth;
+
+        private void ReportLauncherCompletion(string message, MessageKind kind = MessageKind.Success)
+        {
+            if (visible) launcherMessages.Publish(new(message, kind, Time.unscaledTimeAsDouble));
+        }
+
+        private void DrawLauncherMessages(Rect area, double now)
+        {
+            if (area.width <= 0) return;
+            if (!MeasureLauncherMessages(area.width, now)) return;
+            float bottom = area.yMax + launcherMessages.Motion.Position(now);
+            GUI.BeginGroup(new Rect(area.x, 0, area.width, area.yMax));
             try
             {
-                for (int index = 0; index < count; index++)
+                for (int index = 0; index < launcherMessages.Rows.Length; index++)
                 {
-                    var row = launcherCompletions[index];
+                    if (!launcherMessages.IsVisible(index, now)) continue;
+                    var row = launcherMessages.Rows[index];
                     float top = bottom - row.Height;
-                    if (top < completionBottom)
+                    if (top < area.yMax)
                     {
-                        var color = SuccessColor;
-                        color.a *= 1 - Mathf.SmoothStep(0, 1, (float)(now - row.At) / LauncherCompletionSeconds);
-                        Note(new Rect(0, top, area.width, row.Height - 3), row.Message, color, launcherCompletionStyle);
+                        var color = row.Activity != null ? Ink : MessageColor(row.Kind);
+                        if (index != launcherMessages.ActiveIndex)
+                            color.a *= 1 - Mathf.SmoothStep(0, 1, (float)((now - row.At) / LauncherMessageHistory.FadeSeconds));
+                        Note(new Rect(0, top, area.width, row.Height - 3), launcherMessages.Text(index, now), color,
+                            row.Activity == null ? launcherMessageStyle : launcherActivityStyle);
                     }
                     bottom = top;
                 }
@@ -93,28 +105,30 @@ namespace TldModManager
             finally { GUI.EndGroup(); }
         }
 
-        private int MeasureLauncherMessages(float width, double now)
+        private bool MeasureLauncherMessages(float width, double now)
         {
-            launcherCompletionStyle ??= LabelStyle(18, false, TextAnchor.LowerRight, wordWrap: true);
-            bool widthChanged = launcherCompletionWidth != width;
-            launcherCompletionWidth = width;
+            launcherMessageStyle ??= LabelStyle(18, false, TextAnchor.LowerRight, wordWrap: true);
+            // Transparent dots reserve the same width throughout the activity animation.
+            launcherActivityStyle ??= new GUIStyle(LabelStyle(19, false, TextAnchor.LowerRight, wordWrap: true)) { richText = true };
+            bool widthChanged = launcherMessageWidth != width;
+            launcherMessageWidth = width;
             float insertedHeight = 0, stackHeight = 0;
-            int count = 0;
-            for (; count < launcherCompletions.Length; count++)
+            for (int index = 0; index < launcherMessages.Rows.Length; index++)
             {
-                var row = launcherCompletions[count];
-                if (row.Message == null || now - row.At >= LauncherCompletionSeconds) break;
+                if (!launcherMessages.IsVisible(index, now)) continue;
+                var row = launcherMessages.Rows[index];
                 if (row.Height == 0 || widthChanged)
                 {
-                    float height = Mathf.Max(LauncherMessageRowHeight, NoteHeight(row.Message, width, launcherCompletionStyle));
+                    float height = Mathf.Max(LauncherMessageRowHeight, NoteHeight(row.Message, width,
+                        row.Activity == null ? launcherMessageStyle : launcherActivityStyle));
                     if (row.Height == 0) insertedHeight += height;
-                    launcherCompletions[count] = row = row with { Height = height };
+                    launcherMessages.Rows[index] = row = row with { Height = height };
                 }
                 stackHeight += row.Height;
             }
             // Rebasing by the inserted height keeps existing rows where they were when the history shifts.
-            if (insertedHeight > 0) launcherCompletionMotion.InsertRows(insertedHeight, stackHeight, now);
-            return count;
+            if (insertedHeight > 0) launcherMessages.Motion.InsertRows(insertedHeight, stackHeight, now);
+            return stackHeight > 0;
         }
     }
 }

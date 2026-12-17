@@ -3,7 +3,7 @@
 - **Package and dependency reliability.** Improved matching for verified DLLs, plugins, and content packages. Compatible installed dependencies are reused, while experimental releases still require an explicit choice.
 - **Clearer catalog and update status.** Installed Mods shows version and connection status. Manage Mod explains missing verification evidence and offers review for eligible updates. Verified release history supports updates from older managed packages.
 - **Settings, recovery, and restart.** Existing user settings are preserved in supported installs. Recovery can open another retained plan, and restart reports file application and game startup separately. Long installation paths are supported by the file helper.
-- **Installation and interface.** Confirmed installs show download and verification progress. Search supports Backspace, dismissible notices can be cleared individually, and launcher status messages transition smoothly.
+- **Installation and interface.** Confirmed installs show download and verification progress. Search supports Backspace and dismissible notices can be cleared individually. Activity and result messages transition smoothly beside the Mods launcher.
 - **About.** Global Settings shows the running version, project background, and official repository.
 
 ## Install or update
