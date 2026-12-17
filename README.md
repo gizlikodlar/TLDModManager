@@ -23,11 +23,13 @@ TLD Mod Manager runs on Windows with the Steam version of [The Long Dark](https:
 
 ### Update an existing installation
 
-**Automatic update (recommended).** To upgrade from v1.4.1, select **Update** on the **TLD Mod Manager** row in **Installed Mods**. Review the verified release and choose **Restart Game** once the update is queued.
+**Upgrading from v1.4.1.** Use the manual steps below. v1.4.1 can show **Update available** while leaving the update button unavailable.
+
+**Automatic updates from v1.4.2 onward.** Select **Update** on the **TLD Mod Manager** row in **Installed Mods**. Review the verified release and choose **Restart Game** once the update is queued.
 
 SharpCompress is bundled with Mod Manager and needs no separate installation.
 
-**Manual update (alternative).** Use these steps if you cannot use the in-game updater.
+**Manual update.** Use these steps to upgrade from v1.4.1 or whenever the in-game updater is unavailable.
 
 1. Resolve any pending recovery, close the game and wait for the file helper to finish.
 2. Download and verify `TldModManager.dll` from the [latest stable release](https://github.com/gizlikodlar/TLDModManager/releases/latest).
