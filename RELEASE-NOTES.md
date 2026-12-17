@@ -1,7 +1,7 @@
 # TLD Mod Manager v1.4.4
 
 - **Package and dependency reliability.** Improved matching for verified DLLs, plugins, and content packages. Compatible installed dependencies are reused, while experimental releases still require an explicit choice.
-- **Clearer catalog and update status.** Known installed versions stay visible when the update source needs verification. Verified release history can support updates from older managed packages. Refresh revalidates the catalog and explains connection and cache failures.
+- **Clearer catalog and update status.** Installed Mods shows version and connection status. Manage Mod explains missing verification evidence and offers review for eligible updates. Verified release history supports updates from older managed packages.
 - **Settings, recovery, and restart.** Existing user settings are preserved in supported installs. Recovery can open another retained plan, and restart reports file application and game startup separately. Long installation paths are supported by the file helper.
 - **Installation and interface.** Confirmed installs show download and verification progress. Search supports Backspace, dismissible notices can be cleared individually, and launcher status messages transition smoothly.
 - **About.** Global Settings shows the running version, project background, and official repository.

@@ -313,6 +313,21 @@ namespace TldModManager
             if (result.Error != null)
             {
                 sourceErrors[row] = result.Error;
+                if (result.Method == "Unified Catalog" && result.CatalogIdentity.HasValue)
+                {
+                    // Detection-only results carry no executable assets.
+                    sources[row] = result;
+                    releases.Remove(row);
+                    checkedWithoutSource.Remove(row);
+                    installedSourcesChanged = true;
+                    return;
+                }
+                if (result.Method == "Unified Catalog" && sources.TryGetValue(row, out var detection) && detection.Error != null)
+                {
+                    sources.Remove(row);
+                    releases.Remove(row);
+                    installedSourcesChanged = true;
+                }
                 if (!ReleaseChecks.IsDiscoveryStatus(result.Error))
                     LoggerInstance.Warning($"{row.Name}: {result.Error}");
                 if (sources.TryGetValue(row, out var old) && old.CatalogDiscovery.HasValue &&
@@ -659,7 +674,7 @@ namespace TldModManager
                 displayedOptions = ReleaseChecks.Options(row);
                 checkedWithoutSource.Add(row);
                 if (sources.Remove(row)) installedSourcesChanged = true;
-                sourceErrors.Remove(row);
+                sourceErrors[row] = ReleaseChecks.SourceDisconnected;
                 if (attempts.TryGetValue(row, out var prior) && prior.Url != null) attempts.Remove(row);
                 reinstallMessages.Remove(row);
                 historyVersions = null;
@@ -768,7 +783,8 @@ namespace TldModManager
             RequestInventoryRefresh();
             if (connectionRow == row)
             {
-                connectionMessage = new("Repository verified and saved.", MessageKind.Success);
+                connectionMessage = result.Error == null ? new("Repository verified and saved.", MessageKind.Success) :
+                    new("Repository identity matched and saved. " + result.Error, MessageKind.Warning);
                 if (result.UnifiedPackage.HasValue && ModVersion.Parse(result.CatalogVersion) > ModVersion.Parse(row.Version))
                     connectionMessage = new($"Installed release verified. Update v{result.CatalogVersion} is available.", MessageKind.Success);
             }
@@ -956,8 +972,20 @@ namespace TldModManager
             }));
         }
 
-        private string Latest(ModRow row) => releases.TryGetValue(row, out var info) && info.Status == ReleaseStatus.Available
-            ? info.Versions[0].Version : null;
+        private string Latest(ModRow row)
+        {
+            if (sources.TryGetValue(row, out var detected) && detected.CatalogIdentity.HasValue &&
+                detected.Error != null && sourceErrors.TryGetValue(row, out string reason) && reason == detected.Error)
+                return ModVersion.Parse(detected.CatalogVersion) > ModVersion.Parse(row.Version) ? detected.CatalogVersion : null;
+            return releases.TryGetValue(row, out var info) && info.Status == ReleaseStatus.Available
+                ? info.Versions[0].Version : null;
+        }
+
+        private bool CanReviewDetectedUpdate(ModRow row) =>
+            !IsManager(row) && sources.TryGetValue(row, out var source) && source.Error != null &&
+            source.CatalogIdentity is ReleaseChecks.Entry candidate && !candidate.Experimental &&
+            candidate.Eligible && !candidate.Blocked && candidate.PackagePlanError == null &&
+            candidate.UnverifiedRelease == null && Latest(row) != null;
 
         private bool HasUpdate()
         {
@@ -974,7 +1002,8 @@ namespace TldModManager
         {
             if (!CanManage(row) || sourceErrors.ContainsKey(row) || IsRowPendingRestart(row) || Busy(row)) return false;
             var candidate = UpdateCandidate(row, Latest(row));
-            return !candidate.Prerelease && ModVersion.Parse(candidate.Version) is ModVersion version && !version.IsPrerelease &&
+            return !candidate.MissingPublishedChecksum && (candidate.Url == null || candidate.Digest != null) &&
+                !candidate.Prerelease && ModVersion.Parse(candidate.Version) is ModVersion version && !version.IsPrerelease &&
                 version > ModVersion.Parse(row.Version) && (!IsManager(row) || !IsCatalogCandidate(candidate));
         }
 
@@ -988,6 +1017,9 @@ namespace TldModManager
         private DllPackage.Asset UpdateCandidate(ModRow row, string version)
         {
             if (version == null || !sources.TryGetValue(row, out var source)) return default;
+            if (source.Error != null && source.CatalogIdentity.HasValue)
+                return CanReviewDetectedUpdate(row) && ModVersion.Parse(version) == ModVersion.Parse(source.CatalogVersion)
+                    ? new DllPackage.Asset(version, null, null, 0, null) : default;
             if (source.CatalogDiscovery is ReleaseChecks.Entry discovery &&
                 (!ReleaseChecks.CanUpdateDiscovered(row, discovery) || ReleaseChecks.IsDisconnected(row) ||
                  ReleaseChecks.Options(row).Repository != null || !Equals(source.ObservedFile, row.FileStamp) ||
@@ -1080,7 +1112,7 @@ namespace TldModManager
         private void BeginTransfer(ModRow row, string version, bool localFirst, DllPackage.Asset? selectedBackup = null)
         {
             if (version == null || (localFirst && IsManager(row)) || !CanManage(row) || IsRowPendingRestart(row) || Busy(row)) return;
-            if (!localFirst && !sourceErrors.ContainsKey(row))
+            if (!localFirst && (!sourceErrors.ContainsKey(row) || CanReviewDetectedUpdate(row)))
             {
                 var candidate = UpdateCandidate(row, version);
                 if (IsCatalogCandidate(candidate))
@@ -1274,6 +1306,8 @@ namespace TldModManager
             string catalogRepository = catalogCandidate && sources.TryGetValue(row, out var catalogSource)
                 ? catalogSource.Repository : null;
             ReleaseChecks.Entry? discovered = catalogCandidate && sources.TryGetValue(row, out var discoveredSource) ? discoveredSource.CatalogDiscovery : null;
+            ReleaseChecks.Entry? detected = catalogCandidate && sources.TryGetValue(row, out var detectedSource) &&
+                detectedSource.Error != null ? detectedSource.CatalogIdentity : null;
             long revision = ReleaseChecks.SourceRevision(row);
             var currentCatalog = new List<ReleaseChecks.Entry>(compatibilityEntries);
             string boundRepository = ReleaseChecks.Options(row).Repository;
@@ -1347,6 +1381,20 @@ namespace TldModManager
                         }
                         else
                         {
+                            if (detected is ReleaseChecks.Entry requested)
+                            {
+                                var latest = await ReadUnifiedCatalog(token).ConfigureAwait(false);
+                                var resolved = ReleaseChecks.ResolveUnified(row, latest, null);
+                                if (resolved.CatalogIdentity is not ReleaseChecks.Entry currentIdentity ||
+                                    currentIdentity.UnifiedId != requested.UnifiedId || currentIdentity.Tag != requested.Tag ||
+                                    currentIdentity.UnifiedReleaseAsset.ReleaseIds != requested.UnifiedReleaseAsset.ReleaseIds ||
+                                    currentIdentity.UnifiedReleaseAsset.Url != requested.UnifiedReleaseAsset.Url ||
+                                    currentIdentity.Blocked || !currentIdentity.Eligible || currentIdentity.PackagePlanError != null ||
+                                    currentIdentity.UnverifiedRelease != null || ReleaseChecks.IsDisconnected(row) ||
+                                    revision != ReleaseChecks.SourceRevision(row) ||
+                                    !Equals(row.FileStamp, DllPackage.ReadFileStamp(row.Path)))
+                                    throw new IOException("The catalog identity or installed package changed. Check the update again.");
+                            }
                             var verified = await ReleaseChecks.VerifyOnDemand(row, catalogRepository, currentCatalog, revision, token)
                                 .ConfigureAwait(false);
                             if (verified.Error != null || verified.Repository == null || verified.InstalledDigest == null ||
@@ -1356,7 +1404,10 @@ namespace TldModManager
                                 throw new IOException(verified.Error ?? "The catalog source could not be verified.");
                             var desired = ModVersion.Parse(asset.Version);
                             asset = verified.Assets.Find(item => item.Url != null && !item.CatalogBlocked &&
-                                ModVersion.Parse(item.Version) == desired);
+                                ModVersion.Parse(item.Version) == desired &&
+                                (!detected.HasValue || item.Url == detected.Value.UnifiedReleaseAsset.Url &&
+                                    item.ReleaseIds.Release == detected.Value.UnifiedReleaseAsset.ReleaseIds.Release &&
+                                    item.ReleaseIds.Asset == detected.Value.UnifiedReleaseAsset.ReleaseIds.Asset));
                             if (!asset.HasPayload)
                                 throw new IOException("GitHub has no verified, compatible asset for the catalog version.");
                             verifiedInstalledDigest = verified.InstalledDigest;

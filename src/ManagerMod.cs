@@ -934,7 +934,7 @@ namespace TldModManager
             {
                 bool pending = IsRowPendingRestart(row);
                 if (pending) changes++;
-                else if (releases.TryGetValue(row, out var release) && release.Status == ReleaseStatus.Available)
+                else if (Latest(row) != null)
                     updates++;
             }
             int failures = countInstallFailure && installErrorMessage != null ? 1 : 0;
@@ -1021,26 +1021,34 @@ namespace TldModManager
 
         private (string, Color) InstalledVersionStatus(ModRow row)
         {
-            if (sourceErrors.TryGetValue(row, out string reason))
+            if (sourceErrors.TryGetValue(row, out string reason) && reason == ReleaseChecks.SourceDisconnected)
+                return ("Source disconnected", Muted);
+            if (ModVersion.Parse(row.Version) is not ModVersion installed) return ("Version unknown", Muted);
+            if (reason != null)
+            {
+                if (sources.TryGetValue(row, out var detected) && detected.CatalogIdentity.HasValue &&
+                    detected.Error == reason && ModVersion.Parse(detected.CatalogVersion) is ModVersion compared)
+                {
+                    if (compared > installed) return ("Update Available", UpdateBlue);
+                    if (compared == installed) return ("Up to date", SuccessColor);
+                }
                 return reason switch
                 {
                     ReleaseChecks.ChecksOff => ("Checks off", Muted),
                     ReleaseChecks.DisabledCheck => ("Disabled mod not checked", Muted),
                     ReleaseChecks.CheckDeferred => ("Check deferred", Muted),
-                    ReleaseChecks.InstalledVersionUnsupported when string.IsNullOrWhiteSpace(row.Version) ||
-                        SameName(row.Version, "Unknown") => ("Version unknown", Muted),
                     ReleaseChecks.InstalledVersionUnsupported or ReleaseChecks.DiscoveryVersionUnavailable or
                         ReleaseChecks.DiscoverySourceUnverified or ReleaseChecks.DiscoveryChecksumUnavailable or
-                        ReleaseChecks.DiscoveryMismatch or ReleaseChecks.NoDiscoverySource =>
-                        ("Update source unverified", Pending),
+                        ReleaseChecks.DiscoveryMismatch or ReleaseChecks.DiscoveryConflict or ReleaseChecks.NoDiscoverySource =>
+                        ("Update source unknown", Pending),
                     _ when reason.StartsWith(ReleaseChecks.QuotaDeferredPrefix, StringComparison.Ordinal) =>
                         ("GitHub rate limit", Muted),
                     _ when reason.StartsWith("Newer GitHub release ", StringComparison.Ordinal) =>
-                        ("Newer release unverified", Pending),
+                        ("Update source unknown", Pending),
                     _ => ("Unable to verify", ReleaseChecks.IsDiscoveryStatus(reason) ? Muted : ErrorColor)
                 };
+            }
 
-            if (ModVersion.Parse(row.Version) is not ModVersion installed) return ("Version unknown", Muted);
             releases.TryGetValue(row, out var release);
             if (sources.TryGetValue(row, out var source))
             {
@@ -1048,16 +1056,16 @@ namespace TldModManager
                 if (source.CatalogVersion != null)
                 {
                     var catalog = ModVersion.Parse(source.CatalogVersion);
-                    if (catalog == null) return ("Update source unverified", Pending);
+                    if (catalog == null) return ("Update source unknown", Pending);
                     if (release?.Status == ReleaseStatus.Available && catalog > installed)
-                        return ("Update available", UpdateBlue);
+                        return ("Update Available", UpdateBlue);
                     if (source.GitHubConfirmsCurrent) return ("Up to date", SuccessColor);
                     return release?.Status == ReleaseStatus.Current && catalog == installed
                         ? ("Up to date", SuccessColor) : ("Unable to verify", Muted);
                 }
                 if (source.Assets is { Count: > 0 })
                 {
-                    if (release?.Status == ReleaseStatus.Available) return ("Update available", UpdateBlue);
+                    if (release?.Status == ReleaseStatus.Available) return ("Update Available", UpdateBlue);
                     if (release?.Status == ReleaseStatus.Current &&
                         source.Assets.Exists(asset => ModVersion.Parse(asset.Version) == installed))
                         return ("Up to date", SuccessColor);
@@ -1154,7 +1162,8 @@ namespace TldModManager
                 if (DrawPendingAction(area, VisualEnabled(row) ? "Enable" : "Disable"))
                     CancelActivation(row);
             }
-            else if (release?.Status == ReleaseStatus.Available && (CanUpdateAll(row) || CanVerifyManagerUpdate(row)))
+            else if (CanReviewDetectedUpdate(row) ||
+                release?.Status == ReleaseStatus.Available && (CanUpdateAll(row) || CanVerifyManagerUpdate(row)))
             {
                 DrawInlineStatus(ref area, "Update Available", UpdateBlue, 118);
                 if (Control(TakeInlineSpace(ref area, 108), "Update", UpdateBlue, CanManage(row) && MainControlsEnabled,

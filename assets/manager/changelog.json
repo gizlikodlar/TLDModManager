@@ -9,7 +9,7 @@
             },
             {
                 "Title": "Clearer catalog and update status",
-                "Body": "Known installed versions remain visible when the update source needs verification. Verified release history can support an update from an older managed package. Refresh revalidates the catalog."
+                "Body": "Installed Mods shows version and connection status. Manage Mod explains missing verification evidence and offers review for eligible updates. Verified release history supports updates from older managed packages."
             },
             {
                 "Title": "Settings, recovery, and restart",

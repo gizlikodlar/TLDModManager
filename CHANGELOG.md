@@ -1,7 +1,7 @@
 # TLD Mod Manager v1.4.4
 
 - Improve package and dependency matching for verified DLLs, plugins, and content packages. Reuse compatible dependencies already installed, and keep experimental releases out of automatic dependency updates.
-- Keep known installed versions visible when their update source needs verification. Use verified release history to support updates from older managed packages. Refresh revalidates the catalog and reports connection and cache errors separately.
+- Show current and newer versions for identified catalog sources. Manage Mod shows verification details and a review path for eligible updates. Show disconnected and unknown sources separately. Verified release history supports updates from older managed packages.
 - Preserve user settings when installing into a folder that already contains them. Improve recovery access, restart reporting, and support for long installation paths.
 - Keep installation progress visible through download and verification. Expand search keyboard support, improve notification dismissal, and animate the status messages beside Mods.
 - Add About in Global Settings with the running version and the project repository.

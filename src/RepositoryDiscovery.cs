@@ -7,6 +7,7 @@ namespace TldModManager
     internal static partial class ReleaseChecks
     {
         internal const string NoDiscoverySource = "No verified repository source was found.";
+        internal const string SourceDisconnected = "The repository is disconnected. Connect a source to check for updates.";
         internal const string DiscoveryMismatch = "Catalog identity does not match the installed DLL metadata.";
         internal const string DiscoveryConflict = "Catalog sources disagree on the repository or release asset.";
         internal const string DiscoveryVersionUnavailable = "The catalog has no usable release version.";
@@ -19,7 +20,7 @@ namespace TldModManager
         internal static bool IsDiscoveryStatus(string reason) => reason is NoDiscoverySource or DiscoveryMismatch or
             DiscoveryConflict or DiscoveryVersionUnavailable or DiscoverySourceUnverified or DiscoveryChecksumUnavailable or
             DiscoveryCatalogUnavailable or DiscoveryPackageUnsupported or
-            InstalledVersionUnsupported or DisabledCheck or ChecksOff or CheckDeferred;
+            InstalledVersionUnsupported or SourceDisconnected or DisabledCheck or ChecksOff or CheckDeferred;
 
         private readonly record struct DiscoveredSource(Entry Entry, string Version, string VersionSource, string Error);
 

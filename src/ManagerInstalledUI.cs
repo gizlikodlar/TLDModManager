@@ -83,8 +83,7 @@ namespace TldModManager
 
         private bool MatchesInstalledStatus(ModRow row, InstalledStatusFilter filter) => filter switch
         {
-            InstalledStatusFilter.Updates => !IsRowPendingRestart(row) &&
-                releases.TryGetValue(row, out var info) && info.Status == ReleaseStatus.Available,
+            InstalledStatusFilter.Updates => !IsRowPendingRestart(row) && Latest(row) != null,
             InstalledStatusFilter.Pending => IsRowPendingRestart(row),
             InstalledStatusFilter.Enabled => row.State is ModState.Enabled or ModState.UpdateAvailable,
             InstalledStatusFilter.Disabled => row.State == ModState.Disabled,

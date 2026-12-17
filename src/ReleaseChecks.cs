@@ -27,6 +27,7 @@ namespace TldModManager
             internal string VersionSource { get; init; } = null;
             internal bool InstalledPrereleaseOnly { get; init; } = false;
             internal bool GitHubConfirmsCurrent { get; init; } = false;
+            internal Entry? CatalogIdentity { get; init; } = null;
             internal Entry? CatalogDiscovery { get; init; } = null;
             internal Entry? UnifiedPackage { get; init; } = null;
         }
@@ -98,6 +99,7 @@ namespace TldModManager
             internal string PublishedTag { get; init; } = null;
             internal DllPackage.PackageSourceReceipt PackageSource { get; init; } = null;
             internal string PreviousRepository { get; init; } = null;
+            internal bool CatalogOnly { get; init; } = false;
         }
         private static readonly object RegistryLock = new();
 
@@ -1211,6 +1213,20 @@ namespace TldModManager
             if (HasUnifiedPackagePlan(next) && next.VerifiedPredecessors != null &&
                 ModVersion.Parse(next.Version) > ModVersion.Parse(row.Version))
                 return ConnectVerifiedSuccessor(row, options, next, token);
+            if (next.UnifiedReleaseAsset.Digest == null)
+            {
+                var recorded = MatchRecordedCatalogSource(row, options, entries, next);
+                if (recorded.UnifiedId != null && recorded.UnifiedReleaseAsset.Digest == null)
+                {
+                    long revision = SourceRevision(row);
+                    token.ThrowIfCancellationRequested();
+                    if (!Equals(row.FileStamp, DllPackage.ReadFileStamp(row.Path)) ||
+                        !SaveBinding(row, recorded.Repository, null, options with { CatalogOnly = true },
+                            true, expectedRevision: revision))
+                        throw new IOException("The installed package or its connection changed. Verify again.");
+                    return ResolveUnified(row, new CatalogReport(entries, new()), null);
+                }
+            }
             var result = await Verify(row, repo, "Manual GitHub connection + installed SHA-256", Task.FromResult(entries),
                 token, options, review, SourceRevision(row)).ConfigureAwait(false);
             if (result.Repository == null) throw new IOException(result.Method);
@@ -1315,6 +1331,8 @@ namespace TldModManager
                 else if (manual) updated.Remove(key + "|approval");
                 updated[key] = repo;
                 updated[key + "|asset"] = options.Asset;
+                if (options.CatalogOnly) updated[key + "|catalog-only"] = "true";
+                else updated.Remove(key + "|catalog-only");
                 if (options.Component) updated[key + "|component"] = "true";
                 else updated.Remove(key + "|component");
                 updated[key + "|prefix"] = options.TagPrefix;
@@ -1383,7 +1401,8 @@ namespace TldModManager
                     var receipt = InstallReceipt(row);
                     if (receipt.Repository == connected) return receipt;
                 }
-                return new SourceOptions(connected, asset ?? row.File, prefix ?? "", prereleases == "true", alias, data.ContainsKey(key + "|component"));
+                return new SourceOptions(connected, asset ?? row.File, prefix ?? "", prereleases == "true", alias, data.ContainsKey(key + "|component"))
+                    { CatalogOnly = data.ContainsKey(key + "|catalog-only") };
             }
         }
 
@@ -1432,6 +1451,7 @@ namespace TldModManager
                 data.Remove(key + "|prereleases");
                 data.Remove(key + "|alias");
                 data.Remove(key + "|approval");
+                data.Remove(key + "|catalog-only");
                 if (WriteRegistry(data)) sourceRevisions[key] = ++revisionCounter;
             }
         }
@@ -1503,6 +1523,19 @@ namespace TldModManager
 
         private static string GetBinding(ModRow row) => TryGetConfiguredBinding(row, out string repository)
             ? repository : InstallReceipt(row).Repository;
+
+        private static bool HasVerifiedInstalledBinding(ModRow row, SourceOptions options)
+        {
+            if (options.Repository == null || options.CatalogOnly || string.IsNullOrEmpty(row.Path)) return false;
+            try
+            {
+                string digest = DllPackage.DiscoveryDigest(row.Path);
+                lock (RegistryLock)
+                    return ReadRegistry().TryGetValue(LoadKey(row, options.Repository, digest), out string repository) &&
+                        UnifiedEquals(repository, options.Repository);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return false; }
+        }
 
         internal static SourceOptions InstallReceipt(ModRow row, string expectedDigest = null)
         {

@@ -634,7 +634,7 @@ namespace TldModManager
             }
         }
 
-        private static Result ResolveUnified(ModRow row, CatalogReport snapshot, string defer)
+        internal static Result ResolveUnified(ModRow row, CatalogReport snapshot, string defer)
         {
             var stamp = row.FileStamp;
             long revision = SourceRevision(row);
@@ -642,10 +642,10 @@ namespace TldModManager
             var options = Options(row, bound);
             Result ResultFor(string repository, string error) =>
                 new(row, repository, "Unified Catalog", new(), error) { Revision = revision, ObservedFile = stamp };
+            if (!IsManagerRow(row) && IsDisconnected(row)) return ResultFor(null, SourceDisconnected);
             if (defer != null) return ResultFor(bound, defer);
             if (ModVersion.Parse(row.Version) is not ModVersion current) return ResultFor(bound, InstalledVersionUnsupported);
             if (snapshot.Statistics.Stale) return ResultFor(bound, DiscoveryCatalogUnavailable);
-            if (!IsManagerRow(row) && IsDisconnected(row)) return ResultFor(null, NoDiscoverySource);
             var match = MatchUnifiedUpdate(row, options, snapshot.Entries, out var exact, out var receipt);
             bool experimental = !IsManagerRow(row) && (current.IsPrerelease || exact.Experimental || receipt?.Experimental == true);
             if (experimental && (exact.UnifiedId != null || match.UnifiedId != null) &&
@@ -658,6 +658,7 @@ namespace TldModManager
                     Assets = verifiedReinstall || exact.Experimental && HasUnifiedPackagePlan(exact)
                         ? new() { installedAsset } : new(),
                     UnifiedPackage = verifiedReinstall ? exact with { UnifiedReleaseAsset = installedAsset } : null,
+                    CatalogIdentity = exact.UnifiedId == null ? null : exact,
                     CatalogVersion = exact.Version ?? match.Version,
                     VersionSource = exact.Experimental || receipt?.Experimental == true
                         ? "Unified Catalog / verified installed prerelease" : "Unified Catalog / stable release",
@@ -665,30 +666,86 @@ namespace TldModManager
                 };
             }
             if (match.UnifiedId == null) return ResultFor(bound, DiscoverySourceUnverified);
-            if (match.UnverifiedRelease != null) return ResultFor(match.Repository, match.UnverifiedRelease);
-            if (!IsManagerRow(row) && !IsUnifiedDigest(match.UnifiedReleaseAsset.Digest))
-                return ResultFor(match.Repository, ModVersion.Parse(match.Version) > current
-                    ? $"Newer GitHub release {match.Tag} could not be verified. The catalog has no verified SHA-256 for this package."
-                    : DiscoveryChecksumUnavailable);
-            if (match.PackagePlanError != null) return ResultFor(match.Repository, match.PackagePlanError);
-            if (match.Blocked || !match.Eligible) return ResultFor(match.Repository, DiscoveryPackageUnsupported);
+            var catalogResult = ResultFor(match.Repository, null) with
+            {
+                CatalogVersion = match.Version,
+                VersionSource = "Unified Catalog / GitHub release"
+            };
             bool verifiedRepository = receipt != null && receipt.RepositoryId == match.UnifiedReleaseAsset.ReleaseIds.Repository;
             bool pinned = HasUnifiedPackagePlan(match) && !row.ManagedPlugin &&
                 (verifiedRepository || (bound == null ? CanUpdateDiscovered(row, match) : UnifiedEquals(bound, match.Repository)));
             bool matchesInstalled = exact.UnifiedId == match.UnifiedId && !exact.Experimental && exact.Tag == match.Tag ||
                 UnifiedInstalledMatchesPublished(row, match) || UnifiedInstalledMatchesArchive(row, match) ||
                 OwnsReviewedStandalone(match, row, recheckOwnership: true);
-            if (!IsManagerRow(row) && ModVersion.Parse(match.Version) == current && !matchesInstalled)
-                return ResultFor(match.Repository, DiscoverySourceUnverified);
-            return ResultFor(match.Repository, null) with
+            if (!IsManagerRow(row))
             {
-                CatalogVersion = match.Version,
-                VersionSource = "Unified Catalog / GitHub release",
+                bool verifiedIdentity = verifiedRepository || matchesInstalled || exact.UnifiedId == match.UnifiedId ||
+                    match.VerifiedPredecessors != null && MatchesLegacyStandaloneSource(row, match, options) ||
+                    HasVerifiedInstalledBinding(row, options);
+                bool publishedHash = IsUnifiedDigest(match.UnifiedReleaseAsset.Digest);
+                string error = match.UnverifiedRelease ?? match.PackagePlanError;
+                if (error == null && (match.Blocked || !match.Eligible)) error = DiscoveryPackageUnsupported;
+                if (error == null && !publishedHash) error = DiscoveryChecksumUnavailable;
+                if (error == null && (!verifiedIdentity || !matchesInstalled && ModVersion.Parse(match.Version) == current))
+                    error = DiscoverySourceUnverified;
+                if (error != null)
+                {
+                    bool identified = verifiedIdentity ||
+                        MatchRecordedCatalogSource(row, options, snapshot.Entries, match).UnifiedId != null;
+                    return identified ? catalogResult with { Error = error, CatalogIdentity = match } : ResultFor(bound, error);
+                }
+            }
+            else if (match.UnverifiedRelease != null || match.PackagePlanError != null || match.Blocked || !match.Eligible)
+                return ResultFor(match.Repository, match.UnverifiedRelease ?? match.PackagePlanError ?? DiscoveryPackageUnsupported);
+            return catalogResult with
+            {
+                CatalogIdentity = match,
                 GitHubConfirmsCurrent = !match.Experimental && matchesInstalled,
                 CatalogDiscovery = bound == null && !verifiedRepository ? match : null,
                 UnifiedPackage = pinned ? match : null,
                 Assets = pinned ? new List<DllPackage.Asset> { match.UnifiedReleaseAsset } : new()
             };
+        }
+
+        private static Entry MatchRecordedCatalogSource(ModRow row, SourceOptions options, List<Entry> entries, Entry candidate)
+        {
+            if (options.Repository == null || candidate.UnifiedId == null || !candidate.UnifiedReleaseAsset.ReleaseIds.Complete ||
+                !UnifiedEquals(options.Repository, candidate.Repository) || !UnifiedEquals(options.Asset, candidate.File) ||
+                string.IsNullOrEmpty(row.Path) || row.ManagedPlugin)
+                return default;
+
+            try
+            {
+                string digest = DllPackage.DiscoveryDigest(row.Path);
+                var selector = InstallReceipt(row, digest);
+                if (!UnifiedEquals(selector.Repository, options.Repository) || !UnifiedEquals(selector.Asset, options.Asset))
+                    return default;
+                var package = DllPackage.OwnedArchive(row) ?? DllPackage.ReadInstalledFlat(row);
+                string installedTag = package?.PublishedTag ?? DllPackage.ReadOwnedStandaloneTag(row, digest);
+                if (installedTag == null || selector.PublishedTag != null && selector.PublishedTag != installedTag ||
+                    package != null && !DllPackage.VerifyOwnedArchiveMembers(row, package, CancellationToken.None))
+                    return default;
+                if (row.ContentOnly ? !UnifiedEquals(row.Content?.Repository, candidate.Repository) :
+                    string.IsNullOrEmpty(candidate.InspectedAssetAssembly) ||
+                    !UnifiedEquals(row.RepositoryIdentity?.Assembly, candidate.InspectedAssetAssembly))
+                    return default;
+                string prefix = selector.TagPrefix ?? "";
+                if (!installedTag.StartsWith(prefix, StringComparison.Ordinal) ||
+                    !candidate.Tag.StartsWith(prefix, StringComparison.Ordinal) ||
+                    entries.Exists(other => other.UnifiedId != null && other.UnifiedId != candidate.UnifiedId &&
+                        UnifiedEquals(other.Repository, candidate.Repository) &&
+                        (UnifiedEquals(other.File, selector.Asset) || UnifiedEquals(other.UnifiedSelector, selector.Asset)) &&
+                        other.Tag.StartsWith(prefix, StringComparison.Ordinal)))
+                    return default;
+                if (installedTag == candidate.Tag &&
+                    (ModVersion.Parse(row.Version) != ModVersion.Parse(candidate.Version) ||
+                    candidate.InspectedAssetHash != null &&
+                    !UnifiedEquals(package?.ArchiveHash ?? digest, candidate.InspectedAssetHash)))
+                    return default;
+                return candidate;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
+            { return default; }
         }
 
         internal static Entry MatchUnifiedUpdate(ModRow row, SourceOptions options, List<Entry> entries,

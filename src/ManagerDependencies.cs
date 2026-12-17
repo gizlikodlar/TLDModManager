@@ -150,6 +150,12 @@ namespace TldModManager
                 details.Add(new DialogRow("Compatibility", item.Asset.CatalogCompatible ? "Working" : "Unconfirmed",
                     item.Asset.CatalogCompatible ? Green : Pending));
                 if (!item.Asset.CatalogCompatible) notices.Add(new DialogNotice("Compatibility unconfirmed.", Pending));
+                if (IsCatalogCandidate(item.Asset) && sources.TryGetValue(item.Row, out var source) &&
+                    source.CatalogIdentity.HasValue && source.Error != null)
+                {
+                    notices.Add(new DialogNotice(source.Error, Pending));
+                    notices.Add(new DialogNotice("The update requires publisher and package verification. Update from File is available in Manage Mod.", Pending));
+                }
             }
             else if (proposal == null)
             {

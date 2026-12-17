@@ -94,7 +94,15 @@ Mod Manager handles standalone mod DLLs, supported MelonLoader plugins, managed 
 
 ### Versions, compatibility, and dependencies
 
-Open **Manage Mod** to see the installed and available versions, release source, dependencies, package integrity and version history. **Up to date** refers to the mod version. **Update source unverified** can appear alongside a known installed version. **Newer release unverified** means a newer release still needs package verification. Compatibility is shown separately as **Working**, **Still Working**, **Not Tested**, **Not Working**, or **Unknown**. Last-tested versions reflect the publisher's record. A confirmed incompatibility for the running game version blocks installation.
+**Up to date** means the installed version matches the selected release channel. **Update Available** means an identified source lists a newer version. **Prerelease installed** identifies a known experimental installation. **Source disconnected** reflects your repository choice. **Update source unknown** indicates an unresolved source, and **Version unknown** indicates an unresolved installed version.
+
+Open **Manage Mod** for repository identity, published SHA-256 evidence, release channel, package integrity, dependencies and version history. A newer version can be listed while its package still requires verification. Use **Review Update** when offered and read the package notices before approving a change. **Update All** follows the automatic update verification rules.
+
+Compatibility is shown separately as **Working**, **Still Working**, **Not Tested**, **Not Working**, or **Unknown**. Last-tested versions reflect the publisher's record. A confirmed incompatibility for the running game version blocks installation.
+
+<img src="docs/images/v1.4.4/installed-source-status.png" width="620" alt="Installed Mods with a disconnected repository and ordinary version statuses">
+
+*Installed Mods shows version and connection status.*
 
 **Dependencies** shows what a mod requires. **Required By** shows which installed mods rely on it. When a required dependency is missing, disabled or the wrong version, **Repair Dependencies** can prepare supported fixes. Enable, update and removal operations show related changes before you confirm.
 
@@ -106,7 +114,7 @@ Open **Manage Mod** to see the installed and available versions, release source,
 
 Use **Connect Repository** to track an installed mod through a verified GitHub release stream. **Change Asset** lets you select another eligible file in the same repository. Separate DLLs in a shared repository retain independent versions, and **Disconnect** removes online tracking while keeping the installed mod and backups.
 
-**Verify & Save** checks the installed package and then looks for eligible updates.
+**Verify & Save** checks the installed package and looks for eligible updates. When existing installation records identify the exact catalog source and the release lacks a published checksum, you can reconnect it for version checks. Manage Mod shows the missing verification evidence.
 
 When available, **Reinstall from GitHub** prepares a verified replacement for the installed release. **Version History** can restore a local backup or prepare a verified older release. Use **Update from File** for a complete supported replacement package.
 

@@ -4,9 +4,23 @@
 
 Manager dalı `work/v1.4.4`. Bear Claw düzeltmesi Manager `0a16eb1` ve katalog üreticisi `c74e127` commit’lerinde. Üretici canlı katalog ana dalında çalışıyor. Bu belgedeki ilk regresyon turu SHA-256 değeri `80B41BBD1DF03B2D575A40861CD0C17F3472E29E4CCDA08D2B46031854C7A421` olan birleşik adayla tamamlandı. Güncel yayın dosyaları ve sonraki kaynak doğrulama testleri bu bölümde yer alıyor. [Katalog Actions çalışması](https://github.com/gizlikodlar/TLDModCatalog/actions/runs/50140913886)
 
-### Final kaynak doğrulama turu
+### Final aday · Sürüm tespiti ve kaynak güveni
 
-Güncel DLL’nin SHA-256 değeri `257B1C0EBE25784A0D94115AEDC6C8836DC3703868BCEAB790159FCBF677479F`. Steam’de yüklenen DLL, dağıtım ZIP’indeki DLL ve final test dosyası aynı hash’e sahip. Dağıtım ve Offline Recovery ZIP’lerinin girdileri ve SHA-256 değerleri doğrulandı. Güncel Offline Recovery paketi izole kurulumda v1.4.3 yedeğini geri yükledi ve güncel v1.4.4’ü doğru SHA-256 ile yedekledi. Gömülü SharpCompress, optional dependency bildirimi ve bilinen token, özel anahtar ve kişisel derleme yolu imzaları kontrol edildi. [Final dosyalar ve SHA-256 listesi](../a144/source-warning-audit/artifacts/)
+Son DLL’nin SHA-256 değeri `B0312F62962F5234FD7A2AE1ECE5C66B70E0376A8253A7560C4C2BF9E2E77D70`. İzole profil testindeki DLL, Steam’deki DLL ve dağıtım ZIP’indeki DLL birebir eşleşti. Önceki v1.4.4 DLL’si ayrıca yedeklendi. ZIP içerikleri ve checksum listesi doğrulandı. Offline Recovery ZIP’i önceki izole geri yükleme testindeki ZIP ile birebir aynı. Gömülü SharpCompress ve optional dependency bildirimi bulundu. Bilinen token, özel anahtar başlığı ve kişisel derleme yolu imzaları bulunmadı. [DLL, ZIP’ler ve SHA-256 listesi](../a144/catalog-version-display/artifacts/) · [Paket kontrolü](../a144/catalog-version-display/artifact-verification.txt)
+
+| Kapsam | Sonuç |
+| --- | --- |
+| Steam’de ilk otomatik kontrol | **Canlı geçti.** Üretim kataloğuyla, manuel Refresh veya Verify & Save kullanmadan Architect v0.7.9 **Prerelease installed**, Bear Claw v0.9.30 **Update Available** ve ComplexLogger v1.0.8 **Source disconnected** gösterdi. **Update All** onayında yalnızca Bear Claw v1.0.0 yer aldı. Onay penceresinden iptal ile çıkıldı, bekleyen işlem 0 kaldı. [Kurulu liste](docs/images/v1.4.4/installed-source-status.png) · [Update All incelemesi](../a144/catalog-version-display/live-update-all-review.png) |
+| Mevcut Steam profili | **Canlı geçti** 42 modla ana menü ve liste. Aynı dosyalar ve fişler final DLL ile izole olarak satır satır denetlendi. Universal Tweaks v1.5.0 ayrı bir kaldırma işlemiyle bu turdan önce arşivlenmişti. Önceki 43 kayıt, doğrulanmış yedeği yalnızca izole kopyaya ekleyerek denetlendi. [Mevcut 42 kayıt](../a144/catalog-version-display/steam-profile-42-results.jsonl) · [Önceki 43 kayıt](../a144/catalog-version-display/original-43-results.jsonl) |
+| ComplexLogger kimliği ve SHA-256 | **İzole geçti.** Gerçek v1.0.8 DLL ve fişiyle açıkça yeniden bağlanan kaynak **Up to date** için aynı katalog sürümünü döndürdü. SHA-256 uyarısı korundu. Yerel kontrollü v1.0.9 girdisi **Update Available** için daha yeni sürümü döndürdü ve otomatik plana girecek varlık üretmedi. Yayımlanmış SHA-256 ve doğrulanmış yeni kurulum fişi sağlandığında aynı sürüm tekrar güncel olarak tanındı. Kontrollü v1.0.9 için gerçek indirme veya canlı kurulum denenemedi. [Yeniden bağlantı](../a144/catalog-version-display/reconnected-results.jsonl) · [Kontrollü 1.0.9](../a144/catalog-version-display/future-results.jsonl) |
+| Kaynak ve işlem regresyonları | **İzole geçti.** 174 kaynak ve kimlik, 67 transaction ve recovery, 56 paket yaşam döngüsü, 11 kaynak işlemi, 23 uyumluluk ve 12 durum animasyonu kontrolü. Eski ve yeni fişler, yanlış repository, ortak asset, içerik değişikliği, açık Disconnect, yeniden kurulum, geri yükleme ve rollback dahil. [Kaynak testleri](../a144/catalog-version-display/qa/repository-results.txt) · [Transaction ve recovery](../a144/catalog-version-display/transaction-recovery.txt) · [Yaşam döngüsü](../a144/catalog-version-display/lifecycle.txt) · [Kaynak işlemleri](../a144/catalog-version-display/source-operations.txt) |
+| Katalog bütçesi | **İzole geçti.** Boş cache ile yayımdaki üretim kataloğu **1 JSON, 0 GitHub REST** isteğiyle okundu. 345 mod ve 675 giriş denetlendi. Canlı katalog şeması bu değişiklikten etkilenmedi. [Soğuk cache ölçümü](../a144/catalog-version-display/cold-production-catalog.txt) |
+
+Oyun son adayla ana menüde açık bırakıldı. 148 korunan dosyanın SHA-256 karşılaştırmasında yalnızca ModComponent açılışında eklenen 11 geçici dosya görüldü. Kayıtlar, ayarlar ve kurulu diğer mod dosyaları eşleşti. Önceki turlardaki açık vakalar ve gerçek GitHub self-update doğrulaması aşağıdaki durumlarını koruyor. [Dosya karşılaştırması](../a144/catalog-version-display/steam-final/differences.csv)
+
+### Önceki final turu · Architect kaynak fişi
+
+Bu turdaki DLL’nin SHA-256 değeri `257B1C0EBE25784A0D94115AEDC6C8836DC3703868BCEAB790159FCBF677479F`. O turda Steam DLL’si, ZIP içindeki DLL ve test DLL’si eşleşti. Offline Recovery paketi izole kurulumda v1.4.3 yedeğini geri yükledi ve v1.4.4’ü doğru SHA-256 ile yedekledi. [Önceki turun dosyaları](../a144/source-warning-audit/artifacts/)
 
 | Akış | Sonuç |
 | --- | --- |
@@ -16,7 +30,7 @@ Güncel DLL’nin SHA-256 değeri `257B1C0EBE25784A0D94115AEDC6C8836DC3703868BCE
 
 Yeni adayın ilk açılışında AutoResumeSurvival mevcut Survival oturumunu yükledi. Canlı profil karşılaştırmasında bir Survival profil dosyası ve InterloperHudPro ayar dosyası değişti, ModData dosyası oluştu. Kullanıcının AutoResumeSurvival kaldırma işlemi, Architect ile aynı Restart Game işleminde uygulandı. Oyun final adayla ana menüde açık bırakıldı. [Canlı dosya karşılaştırması](../a144/source-warning-audit/steam-final/differences.csv) · [Son Steam oturumu](../a144/source-warning-audit/final-live-user-review.png)
 
-Kaynak doğrulama ile sürüm tespitini ayrı durumlar olarak sunan ek mimari öneri 345 canlı katalog kaydı üzerinden değerlendirildi. Final DLL yalnızca kaynak fişi ve kesin Reinstall düzeltmelerini içeriyor. [Mimari değerlendirme](BUG-AUDIT.md#güncelleme-tespiti-ve-kaynak-güveni-değerlendirmesi)
+Bu turda kaynak fişi ve kesin Reinstall düzeltmeleri doğrulandı. Ayrı sürüm tespiti tasarımı 345 canlı kayıt üzerinde değerlendirildi ve yukarıdaki final tura dahil edildi. [Mimari değerlendirme](BUG-AUDIT.md#güncelleme-tespiti-ve-kaynak-güveni-değerlendirmesi)
 
 Sınıflar **Canlı geçti**, **İzole geçti**, **Beklenen güvenli engel**, **Başarısız** ve **Doğrulanamadı**. Kapsamı kısmen doğrulanan maddelerde eksik adım aynı satırda yazıyor.
 

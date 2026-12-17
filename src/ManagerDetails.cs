@@ -152,7 +152,13 @@ namespace TldModManager
             Section("Sources");
             Value("Available Sources", availableSources.Count == 0 ? "Local" : string.Join(", ", availableSources));
             Value("Version Source", source.VersionSource ?? (latest != null ? "GitHub Releases" : null));
-            if (sourceErrors.TryGetValue(row, out string checkReason)) Value("Update check", checkReason);
+            if (source.CatalogIdentity is ReleaseChecks.Entry identity)
+            {
+                Value("Catalog repository", identity.Repository);
+                Value("Catalog channel", identity.Experimental ? "Experimental" : "Stable");
+                Value("Catalog release SHA-256", identity.UnifiedReleaseAsset.Digest == null ? "Unavailable" : "Available",
+                    identity.UnifiedReleaseAsset.Digest == null ? Pending : Muted);
+            }
             if (source.CatalogDiscovery is ReleaseChecks.Entry discovery)
             {
                 Value("Catalog Repository", discovery.Repository);
@@ -163,7 +169,7 @@ namespace TldModManager
             if (source.Assets?.Exists(asset => asset.Url != null) == true)
                 Value("Download Source", "GitHub Releases");
             else if (source.CatalogVersion != null && !source.CatalogDiscovery.HasValue)
-                Value("Download Source", "GitHub Releases / verified on request");
+                Value("Download Source", "GitHub Releases / verification required");
             else if (System.Uri.TryCreate(catalog.Website, System.UriKind.Absolute, out var website))
                 Value("Publisher Page", website.Host);
 
@@ -187,17 +193,20 @@ namespace TldModManager
                 }
             }
             string repository = settings.Repository == null ? null : "https://github.com/" + settings.Repository;
-            bool verifiedRepository = releases.ContainsKey(row) || source.Method == "Verified ModComponent source";
-            Section("Repository", repository == null ? (source.CatalogDiscovery.HasValue ? "Catalog matched" : "Not connected") :
-                sourceErrors.ContainsKey(row) ? (sources.ContainsKey(row) ? "Cached / refresh required" : "Refresh required") : verifiedRepository ? "Verified" : "Saved / verification unavailable",
-                repository != null && verifiedRepository && !sourceErrors.ContainsKey(row) ? Green : Muted);
+            bool sourceFailed = sourceErrors.TryGetValue(row, out string sourceError);
+            bool verifiedRepository = !sourceFailed && (releases.ContainsKey(row) || source.Method == "Verified ModComponent source");
+            Section("Repository", sourceError == ReleaseChecks.SourceDisconnected ? "Disconnected" :
+                source.CatalogIdentity.HasValue && sourceFailed ? "Identity matched" :
+                repository == null ? (source.CatalogDiscovery.HasValue ? "Catalog matched" : "Not connected") :
+                sourceFailed ? "Verification required" : verifiedRepository ? "Verified" : "Saved / verification unavailable",
+                repository != null && verifiedRepository ? Green : Muted);
+            if (sourceFailed)
+            {
+                DrawMessage(new Rect(6, y, width - 30, 42), sourceError, MessageKind.Warning);
+                y += 44;
+            }
             if (repository != null)
             {
-                if (sourceErrors.TryGetValue(row, out string sourceError))
-                {
-                    DrawMessage(new Rect(6, y, width - 30, 42), sourceError, MessageKind.Warning);
-                    y += 44;
-                }
                 string linkLabel = settings.Repository + "  \u2197";
                 float linkWidth = LabelStyle(18, false, TextAnchor.MiddleLeft).CalcSize(new GUIContent(linkLabel)).x + 6;
                 var link = new Rect(6, y, Mathf.Min(linkWidth, width - 30), 34);
@@ -206,6 +215,13 @@ namespace TldModManager
                 y += 39;
                 Value("Release Asset", settings.Asset);
                 Value("Tag prefix", string.IsNullOrEmpty(settings.TagPrefix) ? "None" : settings.TagPrefix);
+            }
+            if (CanReviewDetectedUpdate(row) && CanManage(row))
+            {
+                if (Control(new Rect(6, y + 4, width - 30, 36), "Review Update", UpdateBlue,
+                    !Busy(row) && !IsRowPendingRestart(row), size: 17))
+                    BeginTransfer(row, Latest(row), false);
+                y += 43;
             }
             if (IsManager(row))
             {

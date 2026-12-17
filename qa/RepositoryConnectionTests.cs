@@ -79,6 +79,7 @@ internal static class RepositoryConnectionTests
             VerifyStartupDependencySelection(folder);
             VerifyOwnedStandaloneSuccessor(folder);
             VerifyStoredSourceWithLegacyReceipt(folder);
+            VerifyCatalogDetectionWithoutPublishedHash(folder);
             var local = MakeFixture(folder, args[0], "local", "SelectingBad", "Selecting Bad", "1.1.0-test.1", "TestAuthor");
             var stable = MakeFixture(folder, args[0], "stable", "SelectingBad", "Selecting Bad", "1.1.0", "TestAuthor");
             var wrong = MakeFixture(folder, args[0], "wrong", "OtherMod", "Other Mod", "1.1.0", "TestAuthor");
@@ -282,6 +283,113 @@ internal static class RepositoryConnectionTests
             var match = ReleaseChecks.MatchUnifiedUpdate(row, ReleaseChecks.Options(row), catalog, out var exact, out _);
             return (match, exact);
         }
+    }
+
+    private static void VerifyCatalogDetectionWithoutPublishedHash(string folder)
+    {
+        const string file = "DetectionFixture.dll", repository = "owner/detection", tag = "v1.0.0";
+        string mods = Path.Combine(folder, "Mods");
+        string root = DllPackage.Root;
+        string ownership = Path.Combine(root, "PackageInventory");
+        string receipts = Path.Combine(root, "InstallSources");
+        string path = Path.Combine(mods, file);
+        string manifestPath = Path.Combine(ownership, "single-" + file + ".json");
+        string registry = Path.Combine(root, "Sources.json");
+        string userData = Path.GetDirectoryName(root);
+        bool hadUserData = Directory.Exists(userData);
+        Directory.CreateDirectory(mods);
+        Directory.CreateDirectory(ownership);
+        Directory.CreateDirectory(receipts);
+        File.WriteAllText(path, "owned package with an observed digest");
+        string digest = DllPackage.Digest(path);
+        string selector = Path.Combine(receipts, digest + ".txt");
+        var row = new ModRow("Detection Fixture", "1.0.0", file, ModState.Enabled, path)
+        {
+            RepositoryIdentity = new Inventory.RepositoryIdentity("DetectionFixture", "Test Publisher"),
+            FileStamp = DllPackage.ReadFileStamp(path)
+        };
+        var member = new DllPackage.ManagedPackageMember(file, "EntryPoint", new FileInfo(path).Length, digest);
+        var manifest = new DllPackage.ManagedPackageManifest(1, new string('E', 64), row.Version, new[] { member })
+            { PublishedTag = tag };
+        var release = new ReleaseChecks.Entry(repository, file, row.Name, row.Version, null, null, true, false,
+            "Test Publisher", Array.Empty<string>(), true, null, tag)
+        {
+            UnifiedId = "detection-fixture", InspectedAssetAssembly = "DetectionFixture", InspectedAssetHash = digest,
+            PackageMembership = "singleReleaseAsset",
+            UnifiedReleaseAsset = new(row.Version, null, new Uri($"https://github.com/{repository}/releases/download/{tag}/{file}"),
+                member.Size, null, MissingPublishedChecksum: true) { ReleaseIds = new(10, 20, 30) }
+        };
+        var newer = release with
+        {
+            Version = "1.1.0", Tag = "v1.1.0", InspectedAssetHash = new string('F', 64),
+            UnifiedReleaseAsset = release.UnifiedReleaseAsset with
+            {
+                Version = "1.1.0", Url = new Uri($"https://github.com/{repository}/releases/download/v1.1.0/{file}"),
+                ReleaseIds = new(10, 21, 31)
+            }
+        };
+        try
+        {
+            Check(!Resolve(release).CatalogIdentity.HasValue, "matching name and publisher alone cannot identify a release without a checksum");
+            File.WriteAllText(manifestPath, JsonSerializer.Serialize(manifest));
+            File.WriteAllLines(selector, new[] { repository, file, "v", "False" });
+            var current = Resolve(release);
+            Check(current.CatalogVersion == row.Version && current.CatalogIdentity.HasValue &&
+                current.Error == ReleaseChecks.DiscoveryChecksumUnavailable && !current.GitHubConfirmsCurrent &&
+                current.Assets.Count == 0 && !current.UnifiedPackage.HasValue,
+                "exact owned source reports the current version without granting a verified package plan");
+            var update = Resolve(newer);
+            Check(update.CatalogVersion == newer.Version && update.CatalogIdentity.HasValue &&
+                update.Error == ReleaseChecks.DiscoveryChecksumUnavailable && update.Assets.Count == 0 &&
+                !update.UnifiedPackage.HasValue,
+                "a newer version without a published checksum is visible and stays outside the automatic plan");
+            Check(!Resolve(newer with { Repository = "fork/detection" }).CatalogIdentity.HasValue &&
+                !Resolve(newer with { InspectedAssetAssembly = "AnotherAssembly" }).CatalogIdentity.HasValue,
+                "forks and different assemblies cannot borrow the owned source identity");
+            Check(!Resolve(newer, newer with { UnifiedId = "different-track", Name = "Sibling Mod" }).CatalogIdentity.HasValue,
+                "two catalog identities using the same bound asset cannot yield an update claim");
+            Check(!Resolve(release with { InspectedAssetHash = new string('A', 64) }).CatalogIdentity.HasValue,
+                "conflicting bytes for the same release cannot yield a current claim");
+            ReleaseChecks.Disconnect(row, ReleaseChecks.Options(row));
+            Check(Resolve(newer).Error == ReleaseChecks.SourceDisconnected && !Resolve(newer).CatalogIdentity.HasValue,
+                "an explicit disconnect takes precedence over owned source evidence");
+            var connected = ReleaseChecks.Connect(row, "https://github.com/" + repository, file, "v", false,
+                new() { release }, null, CancellationToken.None).GetAwaiter().GetResult();
+            Check(connected.CatalogIdentity.HasValue && connected.Assets.Count == 0 && !ReleaseChecks.IsDisconnected(row) &&
+                ReleaseChecks.Options(row).CatalogOnly && !File.ReadAllText(registry).Contains("|loaded|", StringComparison.Ordinal),
+                "explicit reconnection persists catalog identity without recording verified publisher bytes");
+            var verifiedNewer = newer with
+            {
+                GitHubDigest = newer.InspectedAssetHash,
+                UnifiedReleaseAsset = newer.UnifiedReleaseAsset with { Digest = newer.InspectedAssetHash, MissingPublishedChecksum = false }
+            };
+            Check(Resolve(verifiedNewer).Error == ReleaseChecks.DiscoverySourceUnverified &&
+                Resolve(verifiedNewer).Assets.Count == 0,
+                "a newly published checksum cannot silently promote an identity-only connection into an automatic update");
+
+            File.WriteAllText(path, "the verified update payload");
+            string updatedHash = DllPackage.Digest(path);
+            row = new ModRow(row.Name, "1.1.0", file, ModState.Enabled, path)
+                { RepositoryIdentity = row.RepositoryIdentity, FileStamp = DllPackage.ReadFileStamp(path) };
+            var accepted = verifiedNewer with
+            {
+                GitHubDigest = updatedHash, InspectedAssetHash = updatedHash,
+                UnifiedReleaseAsset = verifiedNewer.UnifiedReleaseAsset with { Digest = updatedHash }
+            };
+            Check(Resolve(accepted).Error == null && Resolve(accepted).GitHubConfirmsCurrent &&
+                Resolve(accepted).CatalogVersion == row.Version,
+                "after a verified update, the installed bytes and catalog release agree and are current");
+        }
+        finally
+        {
+            foreach (string fixtureFile in new[] { registry, selector, manifestPath, path }) File.Delete(fixtureFile);
+            foreach (string directory in new[] { mods, receipts, ownership, root }) Directory.Delete(directory);
+            if (!hadUserData) Directory.Delete(userData);
+            ReleaseChecks.RefreshRegistry();
+        }
+
+        ReleaseChecks.Result Resolve(params ReleaseChecks.Entry[] entries) =>
+            ReleaseChecks.ResolveUnified(row, new ReleaseChecks.CatalogReport(new(entries), new()), null);
     }
 
     private static void VerifyPublisherReleaseInitialization()
