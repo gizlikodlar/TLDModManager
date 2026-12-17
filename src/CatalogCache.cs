@@ -27,6 +27,7 @@ namespace TldModManager
             internal bool CacheHit;
             internal bool Stale;
             internal bool Shared;
+            internal string RequestIssue, CacheIssue;
 
             internal void MarkRequest(bool policy, long started)
             {

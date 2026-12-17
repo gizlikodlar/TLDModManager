@@ -103,7 +103,8 @@ namespace TldModManager
             bool enabled = installed.State == ModState.Enabled;
             var source = ReleaseChecks.Options(installed) with
             {
-                Repository = item.Origin, Asset = item.ReleaseAsset, PublishedTag = item.OriginalReleaseTag
+                Repository = item.Origin, Asset = item.ReleaseAsset, PublishedTag = item.OriginalReleaseTag,
+                PackageSource = item.PackageSource
             };
             if (item.Package?.Flat == true)
             {

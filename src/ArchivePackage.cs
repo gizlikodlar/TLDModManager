@@ -632,7 +632,8 @@ namespace TldModManager
                 ReleaseAsset = options.Asset, options.TagPrefix, options.Prereleases, options.AliasTag,
                 PublishedTag = options.PublishedTag ?? package.PublishedTag, Previous = oldPackage, Package = package,
                 OriginalManifest = DescribeInstalled(row, row.Path, original, oldPackage),
-                Manifest = DescribeReplacement(row, original, staged, digest, package.Version, oldPackage, package, options.PublishedTag) };
+                Manifest = DescribeReplacement(row, original, staged, digest, package.Version, oldPackage, package,
+                    options.PublishedTag, options.PackageSource) };
         }
 
         internal static ArchiveLayout OwnedArchive(ModRow row)

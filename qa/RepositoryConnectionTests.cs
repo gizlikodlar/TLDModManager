@@ -44,6 +44,7 @@ internal static class RepositoryConnectionTests
         VerifyLoaderVersionSemantics();
         VerifyAlternativeFolderNames();
         VerifyTargetGameEvidence();
+        VerifyPublishedSourceIdentity();
         Check(ReleaseChecks.CanReviewConnection(true, false, installed), "missing installed version can be reviewed");
         Check(!ReleaseChecks.CanReviewConnection(true, true, installed), "same-version hash mismatch cannot take fallback");
         Check(!ReleaseChecks.CanReviewConnection(false, false, installed), "protected package cannot take fallback");
@@ -310,6 +311,52 @@ internal static class RepositoryConnectionTests
         using var pending = new DllPackage.VerifiedVariantArchive(path, asset, shutdown.Token);
         shutdown.Cancel();
         Check(!File.Exists(path), "shutdown discards a held variant before the next game session");
+    }
+
+    private static void VerifyPublishedSourceIdentity()
+    {
+        const string canonical = "example-package";
+        const string oldRepository = "example/old-name";
+        const string newRepository = "example/new-name";
+        const string file = "Example.dll";
+        const string tag = "v1.2.0";
+        string digest = new('A', 64);
+        var ids = new DllPackage.CatalogReleaseIds(101, 102, 103);
+        var published = new DllPackage.Asset("1.2.0", digest,
+            new Uri($"https://github.com/{newRepository}/releases/download/{tag}/{file}"), 123, null)
+            { ReleaseIds = ids };
+        var candidate = new ReleaseChecks.Entry(newRepository, file, "Example", "1.2.0", null, null, true,
+            false, "Catalog display name", null, true, null, tag)
+            { UnifiedId = canonical, UnifiedReleaseAsset = published };
+        var legacyUrl = new Uri($"https://github.com/{oldRepository}/releases/download/{tag}/{file}");
+        var selected = published with { Url = legacyUrl, ReleaseIds = ids with { Repository = 0 } };
+        var receipt = ReleaseChecks.VerifiedPackageSource(candidate, selected, oldRepository, file, digest);
+        Check(receipt?.RepositoryId == 101 && receipt.ReleaseId == 102 && receipt.AssetId == 103,
+            "a legacy download URL joins the catalog by exact GitHub release and asset IDs");
+        Check(ReleaseChecks.VerifiedPackageSource(candidate, selected with { ReleaseIds = ids with { Asset = 104 } },
+            oldRepository, file, digest) == null, "a same-name asset with different GitHub ID is unverified");
+        Check(ReleaseChecks.VerifiedPackageSource(candidate, selected with { ReleaseIds = ids with { Release = 104 } },
+            oldRepository, file, digest) == null, "a different GitHub release ID is unverified");
+        Check(ReleaseChecks.VerifiedPackageSource(candidate, selected, oldRepository, file, new string('B', 64)) == null,
+            "a different package SHA-256 prevents writing publisher evidence");
+        Check(ReleaseChecks.VerifiedPackageSource(candidate, selected with { Digest = null }, oldRepository, file, digest) == null,
+            "an asset without verified SHA-256 cannot produce publisher evidence");
+
+        var row = new ModRow("Example", "1.2.0", file, ModState.Enabled, null);
+        var source = new ReleaseChecks.SourceOptions(oldRepository, file, "", false);
+        Check(ReleaseChecks.MatchUnified(row, source, new() { candidate }, requiredId: canonical,
+            installedSource: receipt, verifiedInstalledRelease: candidate).Repository == newRepository,
+            "a renamed source uses the same verified repository ID and canonical mod");
+        var fork = candidate with
+        {
+            Repository = "fork/new-name",
+            UnifiedReleaseAsset = published with { ReleaseIds = ids with { Repository = 104 } }
+        };
+        Check(ReleaseChecks.MatchUnified(row, source, new() { fork }, requiredId: canonical,
+            installedSource: receipt).UnifiedId == null, "a fork is rejected even with the same filename and canonical label");
+        Check(ReleaseChecks.MatchUnified(row, source, new() { candidate with { UnifiedId = "distinct-mod" } },
+            requiredId: canonical, installedSource: receipt).UnifiedId == null,
+            "an exact repository match cannot cross between mods in a shared repository");
     }
 
     private static void VerifyLoaderVersionSemantics()

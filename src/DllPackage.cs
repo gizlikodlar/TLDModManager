@@ -494,9 +494,13 @@ namespace TldModManager
                     var companion = hasCompanion ? FindReleaseCompanion(repo, tag, actualName, digest, releaseAssets, body) : null;
                     assets.Add(new Asset(version, digest, url, size, null, Prerelease: assetPreview, HasCompanionAssets: hasCompanion)
                         { GitHubPrerelease = githubPreview, Companion = companion,
+                            ReleaseIds = new(0, Id(release), Id(asset)),
                             VariantNotes = IsPackageArchive(actualName) && body?.Length <= VariantInstructionsLimit ? body : null });
                 }
             }
+
+            static long Id(JsonElement item) => item.TryGetProperty("id", out var field) &&
+                field.ValueKind == JsonValueKind.Number && field.TryGetInt64(out long id) ? id : 0;
         }
 
         internal static async Task<List<string>> AssetNames(string repository, string prefix, bool prereleases, CancellationToken token)
@@ -1274,7 +1278,7 @@ namespace TldModManager
                 throw new IOException("The installed DLL changed after the catalog update was verified.");
             ManagedPackageManifest? manifest = path == null || row.File.Equals("TldModManager.dll", StringComparison.OrdinalIgnoreCase)
                 ? null : DescribeReplacement(row, original, path, hash, ReadDeclaredModVersion(path, requireSemanticVersion: false),
-                    publishedTag: verifiedSource?.PublishedTag);
+                    publishedTag: verifiedSource?.PublishedTag, source: verifiedSource?.PackageSource);
             return new { Source = source, Destination = destination, Original = original, row.Version, Staged = path, Hash = hash,
                 Manifest = manifest, OriginalManifest = DescribeInstalled(row, installed, original, null),
                 Repository = verifiedSource?.Repository, ReleaseAsset = verifiedSource?.Asset, TagPrefix = verifiedSource?.TagPrefix,
@@ -1637,7 +1641,7 @@ namespace TldModManager
 
         internal static object InstallOperation(string file, string path, string digest, string repo,
             string releaseAsset = null, string prefix = null, bool prereleases = false, ArchiveLayout package = null, string aliasTag = null,
-            PackageIdentity? identity = null, string publishedTag = null) =>
+            PackageIdentity? identity = null, string publishedTag = null, PackageSourceReceipt source = null) =>
             new { Kind = package?.Flat == true ? "InstallFlatPackage" : "Install",
                 Destination = package?.Content != null && IsComponentPath(file) && SafeArchiveSegment(file) && file == package.Main
                     ? package.AdoptExistingPath ?? Path.Combine(MelonEnvironment.ModsDirectory, file) :
@@ -1648,7 +1652,7 @@ namespace TldModManager
                 PublishedTag = publishedTag ?? package?.PublishedTag,
                 Manifest = identity is PackageIdentity mod ?
                     DescribeInstall(file, path, digest, mod, package, ReadPackageLineage(file, digest, package, mod.Plugin),
-                        publishedTag) : (ManagedPackageManifest?)null };
+                        publishedTag, source) : (ManagedPackageManifest?)null };
 
         internal static object RemoveOperation(ModRow row)
         {

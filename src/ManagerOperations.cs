@@ -275,7 +275,7 @@ namespace TldModManager
                 if (item.ReplacedDependency != null) AddDependencyReplacementOperations(operations, item);
                 else operations.Add(DllPackage.InstallOperation(item.File, item.Path, item.Hash, item.Origin,
                     item.ReleaseAsset, item.TagPrefix, item.Prereleases, item.Package, item.AliasTag,
-                    item.Identity, item.OriginalReleaseTag));
+                    item.Identity, item.OriginalReleaseTag, item.PackageSource));
             var dependencyMoves = new List<object>();
             foreach (var row in combined.Enable)
                 CollectActivationMove(operations, dependencyMoves, row, true);
@@ -1296,7 +1296,7 @@ namespace TldModManager
                     if (pinnedPackage is ReleaseChecks.Entry reviewed)
                     {
                         var unified = await ReadUnifiedCatalog(token).ConfigureAwait(false);
-                        var mapping = ReleaseChecks.MatchUnified(row, boundOptions with { Prereleases = false }, unified.Entries);
+                        var mapping = ReleaseChecks.MatchUnifiedUpdate(row, boundOptions, unified.Entries, out _, out _);
                         if (unified.Statistics.Stale || revision != ReleaseChecks.SourceRevision(row) ||
                             ReleaseChecks.IsDisconnected(row) || !Equals(row.FileStamp, DllPackage.ReadFileStamp(row.Path)) ||
                             !ReleaseChecks.HasUnifiedPackagePlan(mapping) || mapping.UnifiedId != reviewed.UnifiedId ||
@@ -1304,7 +1304,8 @@ namespace TldModManager
                             throw new IOException("The catalog asset changed. Refresh and review the update again.");
                         ReleaseChecks.VerifyUnifiedGameTarget(mapping, ReleaseChecks.GameVersion);
                         verifiedInstalledDigest = DllPackage.Digest(row.Path);
-                        discoveryReceipt = (boundOptions with { Repository = mapping.Repository, Asset = mapping.File },
+                        discoveryReceipt = (boundOptions with { Repository = mapping.Repository, Asset = mapping.File,
+                            PreviousRepository = boundOptions.Repository },
                             verifiedInstalledDigest, revision);
                     }
                     if (catalogCandidate)
@@ -1481,6 +1482,12 @@ namespace TldModManager
                             throw new IOException("The installed DLL or catalog source changed during verification.");
                         DllPackage.VerifyPublisher(row.Path, path);
                         EnsureCatalogAllowsInstall(currentCatalog, row.Name, releaseAsset, version, repository);
+                        if (pinnedPackage is ReleaseChecks.Entry published)
+                            discoveryReceipt = (receipt.Options with
+                            {
+                                PackageSource = ReleaseChecks.VerifiedPackageSource(published, asset, repository, releaseAsset,
+                                    newPackage?.ArchiveHash ?? digest, published.UnifiedId)
+                            }, receipt.Original, receipt.Revision);
                     }
                     if (expectedVersion != null)
                     {
@@ -1779,7 +1786,7 @@ namespace TldModManager
                         if (stagedDiscovery.TryGetValue(row, out var archiveSource))
                         {
                             if (archiveSource.Revision != ReleaseChecks.SourceRevision(row) || ReleaseChecks.IsDisconnected(row) ||
-                                !SameName(options.Repository, archiveSource.Options.Repository) ||
+                                !SameName(options.Repository, archiveSource.Options.PreviousRepository ?? archiveSource.Options.Repository) ||
                                 DllPackage.Digest(row.Path) != archiveSource.Original)
                                 throw new IOException("The installed package or its repository changed.");
                             options = archiveSource.Options;
@@ -1804,6 +1811,8 @@ namespace TldModManager
                         if (stagedDiscovery.TryGetValue(row, out var generatedSource))
                         {
                             if (generatedSource.Revision != ReleaseChecks.SourceRevision(row) || ReleaseChecks.IsDisconnected(row) ||
+                                (generatedSource.Options.PreviousRepository is string previous &&
+                                    !SameName(options.Repository, previous)) ||
                                 DllPackage.Digest(row.Path) != generatedSource.Original)
                                 throw new IOException("The installed package or its repository changed.");
                             options = generatedSource.Options;
@@ -1814,7 +1823,8 @@ namespace TldModManager
                     else if (stagedDiscovery.TryGetValue(row, out var discovery))
                     {
                         if (discovery.Revision != ReleaseChecks.SourceRevision(row) || ReleaseChecks.IsDisconnected(row) ||
-                            (ReleaseChecks.Options(row).Repository is string connected && !SameName(connected, discovery.Options.Repository)))
+                            (ReleaseChecks.Options(row).Repository is string connected &&
+                                !SameName(connected, discovery.Options.PreviousRepository ?? discovery.Options.Repository)))
                             throw new IOException("The repository changed after the catalog update was prepared.");
                         operations.Add(DllPackage.CreateFileOperation(row, current, target, item.Path, item.Hash, target,
                             discovery.Options with { PublishedTag = item.PublishedTag }, discovery.Original));

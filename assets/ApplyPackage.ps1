@@ -349,7 +349,18 @@ function AssertInstallManifest($job) {
     if ($job.OriginalManifest -and $job.OriginalManifest.PackageId -cne $manifest.PackageId) {
         throw 'Preflight: the replacement belongs to a different mod.'
     }
-    [void](GetPublishedReleaseTag $job)
+    $publishedTag = GetPublishedReleaseTag $job
+    if ($manifest.Source) {
+        $publisher = $manifest.Source
+        $releaseHash = if ($job.Package) { $job.Package.ArchiveHash } else { $job.Hash }
+        if ($publisher.Repository -cnotmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' -or
+            !$publisher.CatalogId -or $publisher.RepositoryId -le 0 -or $publisher.ReleaseId -le 0 -or
+            $publisher.AssetId -le 0 -or !$publisher.Asset -or $publisher.Tag -cne $publishedTag -or
+            $publisher.Digest -cnotmatch '^[A-F0-9]{64}$' -or $publisher.Digest -cne $releaseHash -or
+            ($job.Repository -and ($job.Repository -ine $publisher.Repository -or $job.ReleaseAsset -ine $publisher.Asset))) {
+            throw 'Preflight: the verified release receipt does not match the package.'
+        }
+    }
     if ($manifest.Plugin -eq $true -and ($job.Package -or $manifest.Members.Count -ne 1 -or
         $manifest.Members[0].Target -cnotmatch '^[a-zA-Z0-9!][a-zA-Z0-9 _.!-]{0,149}$' -or
         $manifest.Members[0].Target -inotmatch '\.dll$' -or $manifest.Members[0].Target -ieq 'TldModManager.dll')) {
@@ -420,7 +431,7 @@ function AssertOriginalManifest($manifest, $package, [string]$main, [string]$dig
     if ($package) {
         $directory = Split-Path -Parent $main
         $layout = @{
-            Folder=$package.Folder; Main=$package.Main
+            Folder=$package.Folder; Main=$package.Main; ArchiveHash=$package.ArchiveHash
             Files=@(foreach ($file in $package.Files) {
                 @{Relative=$file.Relative; Hash=$file.Hash; Staged=(PackagePath $file.Relative $directory)}
             })
@@ -468,7 +479,8 @@ function FlatActivationMembers($job, [string]$mods) {
             $files = @(foreach ($name in $seen.Keys) {
                 @{Relative=$name; Hash=$seen[$name].Hash; Staged=$seen[$name].Source}
             })
-            AssertInstallManifest @{ Kind='InstallFlatPackage'; Package=@{Main=$job.Main; Files=$files}; Manifest=$job.Manifest }
+            AssertInstallManifest @{ Kind='InstallFlatPackage'; Package=@{Main=$job.Main; Files=$files;
+                ArchiveHash=$job.Manifest.ArchiveHash}; Manifest=$job.Manifest; Hash=$seen[$job.Main].Hash }
         }
         return $members
     }

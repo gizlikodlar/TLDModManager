@@ -5,6 +5,7 @@ using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
 using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -26,7 +27,8 @@ namespace TldModManager
         private readonly record struct CatalogSync(DateTimeOffset? LastUpdate, DateTimeOffset? NextScheduled);
         private readonly record struct SourceResult(List<ReleaseChecks.Entry> Entries, DateTimeOffset RetryAt, bool Failed,
             string Origin = "network", int RawRequests = 1, List<ReleaseChecks.UnifiedMod> Identities = null,
-            List<ReleaseChecks.Entry> BrowseEntries = null, CatalogSync Sync = default, BrowseLists EmbeddedBrowse = null);
+            List<ReleaseChecks.Entry> BrowseEntries = null, CatalogSync Sync = default, BrowseLists EmbeddedBrowse = null,
+            string RequestIssue = null, string CacheIssue = null);
         private sealed class BrowseLists
         {
             internal readonly List<ReleaseChecks.Entry> Community, Collection;
@@ -108,9 +110,12 @@ namespace TldModManager
             RebuildBrowseSources();
         }
 
-        private void LoadBrowseSource(BrowseSource source)
+        private void LoadBrowseSource(BrowseSource source, bool refresh = false)
         {
-            if (sourceResults.TryGetValue(source.Url, out var cached) && cached.RetryAt > DateTimeOffset.UtcNow) return;
+            if (sourceResults.TryGetValue(source.Url, out var cached) && !refresh && cached.RetryAt > DateTimeOffset.UtcNow &&
+                (!CatalogMemory.TryGetValue(UnifiedCatalogUrl, out var current) || current.EmbeddedBrowse == null ||
+                    ReferenceEquals(cached.EmbeddedBrowse, current.EmbeddedBrowse) && cached.Failed == current.Failed &&
+                    cached.RequestIssue == current.RequestIssue && cached.CacheIssue == current.CacheIssue)) return;
             if (!loadingSources.TryAdd(source.Url, LoadingState.Begin())) return;
             var token = shutdown.Token;
             _ = Task.Run(async () =>
@@ -118,12 +123,14 @@ namespace TldModManager
                 SourceResult result;
                 try
                 {
-                    var unified = await SharedBrowseSource(UnifiedCatalog).WaitAsync(token).ConfigureAwait(false);
+                    var unified = await ReadCurrentBrowseSource(UnifiedCatalog, refresh, token).ConfigureAwait(false);
                     if (unified.EmbeddedBrowse is BrowseLists lists)
                     {
                         var entries = source == Collection ? lists.Collection : lists.Community;
                         result = unified with { Entries = entries, BrowseEntries = entries };
                     }
+                    else if (unified.Failed)
+                        result = unified with { Entries = cached.Entries ?? new(), BrowseEntries = cached.BrowseEntries };
                     else
                     {
                         result = await SharedBrowseSource(source).WaitAsync(token).ConfigureAwait(false);
@@ -134,7 +141,11 @@ namespace TldModManager
                     }
                 }
                 catch (OperationCanceledException) { operationEvents.Enqueue(() => loadingSources.Remove(source.Url)); return; }
-                catch (Exception) { result = new SourceResult(cached.Entries ?? new(), DateTimeOffset.UtcNow.AddMinutes(1), true); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidDataException or HttpRequestException)
+                {
+                    result = new SourceResult(cached.Entries ?? new(), DateTimeOffset.UtcNow.AddMinutes(1), true,
+                        RequestIssue: CatalogRequestIssue(error));
+                }
                 operationEvents.Enqueue(() =>
                 {
                     loadingSources.Remove(source.Url);
@@ -256,12 +267,21 @@ namespace TldModManager
             ReleaseChecks.HasUnifiedPackagePlan(candidate) && candidate.InspectedAssetAssembly != null &&
             (candidate.Tag == entry.Tag || ModVersion.Parse(candidate.Tag) == current || candidate.StableFallbackFor == current);
 
-        private static Task<SourceResult> SharedBrowseSource(BrowseSource source)
+        private static Task<SourceResult> SharedBrowseSource(BrowseSource source, bool refresh = false)
         {
-            if (CatalogMemory.TryGetValue(source.Url, out var recent) && recent.RetryAt > DateTimeOffset.UtcNow)
+            if (CatalogRequests.TryGetValue(source.Url, out var active)) return active.Value;
+            if (!refresh && CatalogMemory.TryGetValue(source.Url, out var recent) && recent.RetryAt > DateTimeOffset.UtcNow)
                 return Task.FromResult(recent with { Origin = recent.Failed ? "stale memory cache" : "memory cache", RawRequests = 0 });
             return CatalogRequests.GetOrAdd(source.Url, _ => new Lazy<Task<SourceResult>>(
-                () => RefreshBrowseSource(source))).Value;
+                () => RefreshBrowseSource(source, refresh))).Value;
+        }
+
+        private static async Task<SourceResult> ReadCurrentBrowseSource(BrowseSource source, bool refresh, CancellationToken token)
+        {
+            var result = await SharedBrowseSource(source, refresh).WaitAsync(token).ConfigureAwait(false);
+            // A refresh can join a normal read while it is still opening the disk cache.
+            return refresh && result.RawRequests == 0
+                ? await SharedBrowseSource(source, true).WaitAsync(token).ConfigureAwait(false) : result;
         }
 
         private const int MaxCatalogBytes = 512 * 1024;
@@ -271,36 +291,75 @@ namespace TldModManager
                 Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(source.Url))) + ".json");
 
         private static SourceResult? ReadBrowseDiskCache(BrowseSource source, out List<ReleaseChecks.Entry> last,
-            out List<ReleaseChecks.UnifiedMod> identities, out CatalogSync sync, out BrowseLists embedded)
+            out List<ReleaseChecks.UnifiedMod> identities, out CatalogSync sync, out BrowseLists embedded, out string issue)
         {
             last = null;
             identities = null;
             sync = default;
             embedded = null;
+            issue = null;
             try
             {
-                var file = new FileInfo(BrowseCachePath(source));
-                if (!file.Exists || file.Length > CatalogSizeLimit(source)) return null;
-                using var cached = JsonDocument.Parse(File.ReadAllText(file.FullName));
-                last = ReadBrowseEntries(source, cached.RootElement, out identities);
+                string path = BrowseCachePath(source);
+                using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+                if (file.Length > CatalogSizeLimit(source))
+                {
+                    issue = "The catalog cache exceeds its size limit.";
+                    return null;
+                }
+                using var reader = new StreamReader(file);
+                using var cached = JsonDocument.Parse(reader.ReadToEnd());
+                var entries = ReadBrowseEntries(source, cached.RootElement, out var parsedIdentities);
                 if (source == UnifiedCatalog)
                 {
                     sync = ReadCatalogSync(cached.RootElement);
-                    embedded = ReadEmbeddedBrowse(cached.RootElement, last, identities);
+                    embedded = ReadEmbeddedBrowse(cached.RootElement, entries, parsedIdentities);
                 }
-                var expires = new DateTimeOffset(file.LastWriteTimeUtc).AddMinutes(5);
-                if (expires > DateTimeOffset.UtcNow && expires <= DateTimeOffset.UtcNow.AddMinutes(5))
+                var expires = new DateTimeOffset(File.GetLastWriteTimeUtc(path)).AddMinutes(5);
+                var now = DateTimeOffset.UtcNow;
+                if (expires > now.AddMinutes(5))
+                {
+                    issue = "The catalog cache has an invalid timestamp.";
+                    return null;
+                }
+                last = entries;
+                identities = parsedIdentities;
+                if (expires > now)
                     return new(last, expires, false, "disk cache", 0, identities, Sync: sync, EmbeddedBrowse: embedded);
             }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException) { }
+            catch (FileNotFoundException) { return null; }
+            catch (DirectoryNotFoundException) { return null; }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
+            {
+                issue = error is JsonException or InvalidDataException
+                    ? "The catalog cache is corrupt or uses an unsupported format."
+                    : FileAccessIssue(error, "catalog cache", "read");
+            }
             return null;
         }
+
+        private static string FileAccessIssue(Exception error, string resource, string action) => error switch
+        {
+            JsonException or InvalidDataException => $"The {resource} is corrupt or uses an unsupported format.",
+            UnauthorizedAccessException => $"Access to the {resource} was denied.",
+            IOException when (error.HResult & 0xffff) is 32 or 33 => $"The {resource} is locked by another process.",
+            _ => $"Could not {action} the {resource}."
+        };
+
+        private static string CatalogRequestIssue(Exception error) => error switch
+        {
+            HttpRequestException { StatusCode: { } code } => $"The catalog server returned HTTP {(int)code}.",
+            OperationCanceledException => "The catalog request timed out.",
+            JsonException or InvalidDataException => "The catalog server returned invalid data.",
+            UnauthorizedAccessException => FileAccessIssue(error, "catalog", "read"),
+            _ => "Could not connect to the catalog server."
+        };
 
         private static SourceResult ReadFreshBrowseCache(BrowseSource source)
         {
             if (CatalogMemory.TryGetValue(source.Url, out var current) && !current.Failed &&
                 current.RetryAt > DateTimeOffset.UtcNow) return current;
-            if (ReadBrowseDiskCache(source, out _, out _, out _, out _) is SourceResult saved)
+            if (ReadBrowseDiskCache(source, out _, out _, out _, out _, out _) is SourceResult saved)
             {
                 CatalogMemory.TryAdd(source.Url, saved);
                 return saved;
@@ -308,12 +367,15 @@ namespace TldModManager
             return new(new(), default, true, "cache unavailable", 0);
         }
 
-        internal static async Task<ReleaseChecks.CatalogReport> ReadUnifiedCatalog(CancellationToken token)
+        internal static Task<ReleaseChecks.CatalogReport> ReadUnifiedCatalog(CancellationToken token) =>
+            ReadUnifiedCatalogReport(token, false);
+
+        internal static async Task<ReleaseChecks.CatalogReport> ReadUnifiedCatalogReport(CancellationToken token, bool refresh)
         {
-            var result = await SharedBrowseSource(UnifiedCatalog).WaitAsync(token).ConfigureAwait(false);
+            var result = await ReadCurrentBrowseSource(UnifiedCatalog, refresh, token).ConfigureAwait(false);
             return new(result.Entries, new ReleaseChecks.CatalogStatistics
                 { Unified = true, CacheHit = result.RawRequests == 0, Stale = result.Failed,
-                    ExtendedRequests = result.RawRequests });
+                    ExtendedRequests = result.RawRequests, RequestIssue = result.RequestIssue, CacheIssue = result.CacheIssue });
         }
         internal static ReleaseChecks.CatalogReport ReadCachedExtendedCatalog()
         {
@@ -326,7 +388,7 @@ namespace TldModManager
 
         private static List<ReleaseChecks.Entry> ReadCachedUnifiedCatalog() => ReadFreshBrowseCache(UnifiedCatalog).Entries;
 
-        private static async Task<SourceResult> RefreshBrowseSource(BrowseSource source)
+        private static async Task<SourceResult> RefreshBrowseSource(BrowseSource source, bool refresh)
         {
             string path = BrowseCachePath(source);
             CatalogMemory.TryGetValue(source.Url, out var recent);
@@ -334,22 +396,41 @@ namespace TldModManager
             var lastIdentities = recent.Identities;
             var lastSync = recent.Sync;
             var lastBrowse = recent.EmbeddedBrowse;
+            SourceResult? trusted = recent.Entries != null && !recent.Failed && recent.RetryAt > DateTimeOffset.UtcNow
+                ? recent : null;
+            string cacheIssue = null;
             try
             {
                 if (ReadBrowseDiskCache(source, out var diskEntries, out var diskIdentities, out var diskSync,
-                    out var diskBrowse) is SourceResult cached)
-                    return CatalogMemory[source.Url] = cached;
-                last = diskEntries ?? last;
-                if (diskEntries != null) { lastIdentities = diskIdentities; lastSync = diskSync; lastBrowse = diskBrowse; }
-                var (entries, json, identities, sync, embedded) = await FetchBrowseSource(source, last).ConfigureAwait(false);
+                    out var diskBrowse, out cacheIssue) is SourceResult cached)
+                {
+                    if (!refresh) return CatalogMemory[source.Url] = cached;
+                    trusted ??= cached;
+                }
+                if (last == null && diskEntries != null)
+                {
+                    last = diskEntries;
+                    lastIdentities = diskIdentities;
+                    lastSync = diskSync;
+                    lastBrowse = diskBrowse;
+                }
+                var (entries, json, identities, sync, embedded) = await FetchBrowseSource(source, last, refresh).ConfigureAwait(false);
                 try { UpdatePreferences.WriteAtomically(path, json); }
-                catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                { cacheIssue = FileAccessIssue(error, "catalog cache", "write"); }
                 return CatalogMemory[source.Url] = new(entries, DateTimeOffset.UtcNow.AddMinutes(5), false, Identities: identities,
-                    Sync: sync, EmbeddedBrowse: embedded);
+                    Sync: sync, EmbeddedBrowse: embedded, CacheIssue: cacheIssue);
             }
-            catch (Exception error) when (error is IOException or HttpRequestException or OperationCanceledException or JsonException)
-            { return CatalogMemory[source.Url] = new(last ?? new(), DateTimeOffset.UtcNow.AddMinutes(1), true,
-                last == null ? "request failed" : "stale cache", Identities: lastIdentities, Sync: lastSync, EmbeddedBrowse: lastBrowse); }
+            catch (Exception error) when (error is IOException or HttpRequestException or OperationCanceledException or JsonException or InvalidDataException)
+            {
+                string issue = CatalogRequestIssue(error);
+                if (trusted is SourceResult valid && valid.RetryAt > DateTimeOffset.UtcNow)
+                    return CatalogMemory[source.Url] = valid with { Origin = "refresh failed, fresh cache", RawRequests = 1,
+                        RequestIssue = issue, CacheIssue = cacheIssue };
+                return CatalogMemory[source.Url] = new(last ?? new(), DateTimeOffset.UtcNow.AddMinutes(1), true,
+                    last == null ? "request failed" : "stale cache", Identities: lastIdentities, Sync: lastSync, EmbeddedBrowse: lastBrowse,
+                    RequestIssue: issue, CacheIssue: cacheIssue);
+            }
             finally { CatalogRequests.TryRemove(source.Url, out _); }
         }
 
@@ -391,9 +472,11 @@ namespace TldModManager
             List<ReleaseChecks.Entry> community, CancellationToken token, bool extended)
         {
             var unified = await SharedBrowseSource(UnifiedCatalog).WaitAsync(token).ConfigureAwait(false);
+            if (unified.Failed)
+                throw new IOException((unified.RequestIssue ?? "The unified catalog is unavailable.") +
+                    " Retry before installing a package.");
             if (unified.EmbeddedBrowse is BrowseLists lists)
             {
-                if (unified.Failed) throw new IOException("The unified catalog is unavailable. Retry before installing a package.");
                 var projected = new List<ReleaseChecks.Entry>(lists.Community);
                 foreach (var entry in lists.Collection)
                     if (entry.UnifiedId == null || !projected.Exists(existing => existing.UnifiedId == entry.UnifiedId))
@@ -507,10 +590,12 @@ namespace TldModManager
         }
 
         private static async Task<(List<ReleaseChecks.Entry>, string, List<ReleaseChecks.UnifiedMod>, CatalogSync, BrowseLists)> FetchBrowseSource(
-            BrowseSource source, List<ReleaseChecks.Entry> previous)
+            BrowseSource source, List<ReleaseChecks.Entry> previous, bool refresh)
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-            using var response = await CatalogHttp.GetAsync(source.Url, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+            using var request = new HttpRequestMessage(HttpMethod.Get, source.Url);
+            if (refresh) request.Headers.CacheControl = new CacheControlHeaderValue { NoCache = true };
+            using var response = await CatalogHttp.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
             response.EnsureSuccessStatusCode();
             using var stream = await response.Content.ReadAsStreamAsync(timeout.Token);
             using var bytes = new MemoryStream();
@@ -518,7 +603,7 @@ namespace TldModManager
             int count;
             while ((count = await stream.ReadAsync(buffer, 0, buffer.Length, timeout.Token)) != 0)
             {
-                if (bytes.Length + count > CatalogSizeLimit(source)) throw new IOException("Catalog is too large.");
+                if (bytes.Length + count > CatalogSizeLimit(source)) throw new InvalidDataException("Catalog is too large.");
                 bytes.Write(buffer, 0, count);
             }
             bytes.Position = 0;
@@ -538,13 +623,13 @@ namespace TldModManager
                 schema.ValueKind != JsonValueKind.Number || !schema.TryGetInt32(out int schemaVersion) || schemaVersion != 1 ||
                 !root.TryGetProperty("mods", out var mods) ||
                 mods.ValueKind != JsonValueKind.Array || mods.GetArrayLength() > 500)
-                throw new IOException("Invalid custom catalog.");
+                throw new InvalidDataException("Invalid custom catalog.");
             var entries = new List<ReleaseChecks.Entry>();
             ReadRows(mods, preview: false);
             if (root.TryGetProperty("prereleaseMods", out var previews))
             {
                 if (previews.ValueKind != JsonValueKind.Array || previews.GetArrayLength() > 500)
-                    throw new IOException("Invalid custom prerelease catalog.");
+                    throw new InvalidDataException("Invalid custom prerelease catalog.");
                 ReadRows(previews, preview: true);
             }
             return entries;
@@ -663,12 +748,28 @@ namespace TldModManager
             DrawCatalogTab(new Rect(x + tabWidth + 8, y, tabWidth, 38), Collection);
             y += 45;
 
-            if (sourceResults.TryGetValue(selectedSource, out var result) && result.Failed && result.Entries.Count > 0)
+            if (sourceResults.TryGetValue(selectedSource, out var result) &&
+                (result.Failed || result.RequestIssue != null || result.CacheIssue != null))
             {
-                Text(new Rect(x, y, width - 90, 28), "Catalog unavailable. Cached results are shown when available.", 16, Muted);
-                if (Control(new Rect(x + width - 78, y, 78, 28), "Retry", Green, size: 15))
-                    SelectBrowseSource(selectedSource);
+                Text(new Rect(x, y, width - 90, 28), result.RequestIssue ?? result.CacheIssue ??
+                    "The catalog is unavailable.", 16, Pending);
+                if (!loadingSources.ContainsKey(selectedSource) &&
+                    Control(new Rect(x + width - 78, y, 78, 28), "Retry", Green, size: 15))
+                    LoadBrowseSource(selectedSource == CollectionUrl ? Collection : ExtendedCommunity, refresh: true);
                 y += 34;
+                string detail = result.Entries.Count == 0 ? null : result.Failed
+                    ? "Showing cached results. Installation requires a current catalog."
+                    : result.RequestIssue != null ? "Using the last verified catalog while its cache is current." : null;
+                if (result.RequestIssue != null && result.CacheIssue != null)
+                {
+                    Text(new Rect(x, y, width, 24), result.CacheIssue, 15, Muted);
+                    y += 25;
+                }
+                if (detail != null)
+                {
+                    Text(new Rect(x, y, width, 24), detail, 15, Muted);
+                    y += 25;
+                }
             }
             return y;
 

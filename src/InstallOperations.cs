@@ -1090,10 +1090,11 @@ namespace TldModManager
                 DllPackage.VerifyReleaseChannel(draft.Identity.Version, selected.Asset.Version, preview);
                 if (unified && entry.VerifiedTagVersion != null && ModVersion.Parse(draft.Identity.Version) != version)
                     throw new CatalogAssetUnavailable("The experimental package does not match its verified DLL version.");
+                string canonicalId = VerifiedDraftId(entry, draft, selected.File, alternative.HasValue);
                 if (draft.Package?.Content != null)
                     return draft with { ReleaseAsset = selected.File, TestedLoader = entry.Loader, CatalogGameStatus = entry.Status,
                         CatalogPreviewTag = preview ? draft.OriginalReleaseTag ?? entry.Tag : null,
-                        CanonicalDependencyId = VerifiedDraftId(entry, draft, selected.File) };
+                        CanonicalDependencyId = canonicalId, PackageSource = InstallSource(entry, draft, selected.File, selected.Asset, canonicalId) };
                 bool matches = entry.Custom
                     ? SameName(entry.Name, draft.Identity.Name) || SameName(entry.Name, draft.Identity.Assembly)
                     : entry.MatchesNormalizedCatalogName(NormalizeCatalogName(draft.Identity.Name)) ||
@@ -1122,7 +1123,8 @@ namespace TldModManager
                 if (draft.ReviewedExpectedVersion != null && (selected.Asset.CatalogBlocked || entry.Blocked))
                     throw new IOException("The selected release is marked incompatible with this game version.");
                 return draft with { Origin = entry.Repository, ReleaseAsset = selected.File, TagPrefix = prefix,
-                    CanonicalDependencyId = VerifiedDraftId(entry, draft, selected.File, alternative.HasValue),
+                    CanonicalDependencyId = canonicalId,
+                    PackageSource = InstallSource(entry, draft, selected.File, selected.Asset, canonicalId),
                     CatalogPreviewTag = preview ? draft.OriginalReleaseTag ?? entry.Tag : null,
                     TestedLoader = ModVersion.Parse(entry.Version) == ModVersion.Parse(draft.Identity.Version) ? entry.Loader ?? "" : "",
                     CatalogGameStatus = ModVersion.Parse(entry.Version) == ModVersion.Parse(draft.Identity.Version) ? entry.Status : null,
@@ -1768,6 +1770,25 @@ namespace TldModManager
                 SameName(entry.UnifiedReleaseAsset.PackageDigest, draft.Package?.ArchiveHash ?? draft.Hash)
                     ? entry.UnifiedId : null;
 
+        private static DllPackage.PackageSourceReceipt InstallSource(ReleaseChecks.Entry entry, InstallDraft draft,
+            string file, DllPackage.Asset asset, string canonicalId)
+        {
+            string digest = draft.Package?.ArchiveHash ?? draft.Hash;
+            var source = ReleaseChecks.VerifiedPackageSource(entry, asset, entry.Repository, file, digest, canonicalId);
+            if (source != null || asset.ReleaseIds.Release <= 0 || asset.ReleaseIds.Asset <= 0 ||
+                asset.ReleaseIds.Repository > 0 || asset.Digest == null) return source;
+            // An explicit install can still start from an older repository URL in Browse.
+            // Only the exact verified GitHub release and asset IDs can link that URL to the snapshot.
+            foreach (var candidate in ReadCachedUnifiedCatalog())
+            {
+                var matched = ReleaseChecks.VerifiedPackageSource(candidate, asset, entry.Repository, file, digest);
+                if (matched == null) continue;
+                if (source != null && !source.SameRelease(matched)) return null;
+                source = matched;
+            }
+            return source;
+        }
+
         private static HashSet<string> DraftDependencyNames(InstallDraft item, List<ReleaseChecks.Entry> catalog)
         {
             var required = new HashSet<string>(item.Identity.RequiredMods, StringComparer.OrdinalIgnoreCase);
@@ -1861,7 +1882,7 @@ namespace TldModManager
                             else installs.Add(DllPackage.InstallOperation(member.File, member.Path, member.Hash,
                                 ReleaseChecks.Repository("https://github.com/" + member.Origin),
                                 member.ReleaseAsset, member.TagPrefix, member.Prereleases, member.Package, member.AliasTag,
-                                member.Identity, member.OriginalReleaseTag));
+                                member.Identity, member.OriginalReleaseTag, member.PackageSource));
                         }
                         foreach (var row in plan.Enable)
                             CollectActivationMove(packageActivations, moves, row, true);
@@ -1893,7 +1914,8 @@ namespace TldModManager
                         throw new IOException("A required mod is pending removal or disable.");
                     string repo = ReleaseChecks.Repository("https://github.com/" + item.Origin);
                     operations.Add(DllPackage.InstallOperation(item.File, item.Path, item.Hash, repo,
-                        item.ReleaseAsset, item.TagPrefix, item.Prereleases, item.Package, item.AliasTag, identity, item.OriginalReleaseTag));
+                        item.ReleaseAsset, item.TagPrefix, item.Prereleases, item.Package, item.AliasTag, identity,
+                        item.OriginalReleaseTag, item.PackageSource));
                     AddStagedInstall(inventory, item);
                 }
                 catch (Exception error)

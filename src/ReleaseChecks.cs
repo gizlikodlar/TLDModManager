@@ -95,12 +95,14 @@ namespace TldModManager
         internal readonly record struct SourceOptions(string Repository, string Asset, string TagPrefix, bool Prereleases, string AliasTag = null, bool Component = false)
         {
             internal string PublishedTag { get; init; } = null;
+            internal DllPackage.PackageSourceReceipt PackageSource { get; init; } = null;
+            internal string PreviousRepository { get; init; } = null;
         }
         private static readonly object RegistryLock = new();
 
         internal static Task<Report> ReadAsync(List<ModRow> rows, CancellationToken token, bool extended = false,
             Action<bool> catalogLoading = null) =>
-            CheckAsync(rows, true, false, token, extended, catalogLoading: catalogLoading);
+            CheckAsync(rows, true, false, token, extended, catalogLoading: catalogLoading, refreshCatalog: true);
 
         internal static Task<Report> ReadAutomaticAsync(List<ModRow> rows, bool includeDisabled, CancellationToken token,
             bool extended = false, Action<bool> catalogLoading = null) =>
@@ -120,7 +122,8 @@ namespace TldModManager
 
         private static async Task<Report> CheckAsync(List<ModRow> rows, bool includeDisabled, bool automatic, CancellationToken token, bool extended,
             bool targeted = false, bool allowAutomatic = true, bool includeDisabledAutomatic = true,
-            AutomaticCheckInterval interval = AutomaticCheckInterval.EveryMenu, Action<bool> catalogLoading = null)
+            AutomaticCheckInterval interval = AutomaticCheckInterval.EveryMenu, Action<bool> catalogLoading = null,
+            bool refreshCatalog = false)
         {
             var history = UpdateCheckHistory.Session;
             token.ThrowIfCancellationRequested();
@@ -129,7 +132,7 @@ namespace TldModManager
             if (automatic) history.StartAutomatic(DateTimeOffset.UtcNow);
             CatalogReport snapshot;
             catalogLoading?.Invoke(true);
-            try { snapshot = await ManagerMod.ReadUnifiedCatalog(token).ConfigureAwait(false); }
+            try { snapshot = await ManagerMod.ReadUnifiedCatalogReport(token, refreshCatalog).ConfigureAwait(false); }
             finally { catalogLoading?.Invoke(false); }
             var results = new List<Result>(rows.Count);
             foreach (var row in rows)
@@ -1445,8 +1448,16 @@ namespace TldModManager
 
         private static (bool, long, DateTime, DateTime) GetRegistryStamp()
         {
-            var info = new FileInfo(RegistryPath);
-            return info.Exists ? (true, info.Length, info.CreationTimeUtc, info.LastWriteTimeUtc) : default;
+            string path = RegistryPath;
+            try
+            {
+                if ((File.GetAttributes(path) & FileAttributes.Directory) != 0)
+                    throw new IOException("The local source registry path is a directory.");
+                var info = new FileInfo(path);
+                return (true, info.Length, info.CreationTimeUtc, info.LastWriteTimeUtc);
+            }
+            catch (FileNotFoundException) { return default; }
+            catch (DirectoryNotFoundException) { return default; }
         }
 
         internal static void RefreshRegistry()

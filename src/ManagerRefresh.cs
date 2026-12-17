@@ -213,7 +213,7 @@ namespace TldModManager
 
         private void InventoryFailed(Exception error)
         {
-            inventoryError = "Could not read the installed mod list.";
+            inventoryError = FileAccessIssue(error, "installed mod files", "read");
             LoggerInstance.Warning(error.Message);
         }
 

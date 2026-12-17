@@ -39,7 +39,7 @@ namespace TldModManager
                 schema.ValueKind != JsonValueKind.Number || !schema.TryGetInt32(out int version) || version != 1 ||
                 !root.TryGetProperty("mods", out var mods) || mods.ValueKind != JsonValueKind.Array ||
                 mods.GetArrayLength() is 0 or > 5000)
-                throw new IOException("Invalid unified catalog schema.");
+                throw new InvalidDataException("Invalid unified catalog schema.");
             var entries = new List<Entry>();
             var ids = new HashSet<Guid>();
             foreach (var row in mods.EnumerateArray())
@@ -47,7 +47,7 @@ namespace TldModManager
                 string id = UnifiedField(row, "id"), repo = UnifiedField(row, "repository"), name = UnifiedField(row, "name");
                 if (!Guid.TryParse(id, out var key) || !ids.Add(key) || Repository("https://github.com/" + repo) == null ||
                     string.IsNullOrWhiteSpace(name))
-                    throw new IOException("Invalid or duplicate unified catalog identity.");
+                    throw new InvalidDataException("Invalid or duplicate unified catalog identity.");
                 string selector = UnifiedField(row, "asset");
                 string[] catalogAliases = null;
                 if (row.TryGetProperty("aliases", out var aliasList) && aliasList.ValueKind == JsonValueKind.Array &&
@@ -157,7 +157,7 @@ namespace TldModManager
                         MaximumGame = UnifiedField(release, "maximumGame"),
                         ResourceRoot = IsUnifiedDigest(package.Digest) && UnifiedField(release, "versionSource") == "melonInfo"
                             ? UnifiedField(release, "resourceRoot") : null,
-                        GameVariants = ReadGamePackageVariants(repo, tag, release, blocked, beta),
+                        GameVariants = ReadGamePackageVariants(repo, tag, release, blocked, beta, releaseIds),
                         OptionalDependencies = optionalDependencies.Length == 0 ? null : optionalDependencies,
                         UnifiedSelector = selector,
                         VerifiedPredecessors = verifiedPackageMetadata && IsUnifiedDigest(package.Digest)
@@ -195,7 +195,7 @@ namespace TldModManager
                 }
             }
             if (!entries.Exists(entry => entry.UnifiedId != null))
-                throw new IOException("The unified catalog has no usable published versions.");
+                throw new InvalidDataException("The unified catalog has no usable published versions.");
             return entries;
         }
 
@@ -337,7 +337,11 @@ namespace TldModManager
             if (DllPackage.PublishedReleaseTag(primary) != tag ||
                 Uri.UnescapeDataString(url.Segments[^2].TrimEnd('/')) != tag ||
                 Uri.UnescapeDataString(url.Segments[^1]) != name) return null;
-            return new DllPackage.Asset(primary.Version, digest.ToUpperInvariant(), url, size, null) { HashSource = provenance };
+            return new DllPackage.Asset(primary.Version, digest.ToUpperInvariant(), url, size, null)
+            {
+                HashSource = provenance,
+                ReleaseIds = primary.ReleaseIds with { Asset = UnifiedLong(candidate, "id") }
+            };
         }
 
         internal static string PreserveUnifiedPackageRestrictions(string json, List<Entry> entries, List<Entry> previous)
@@ -466,7 +470,8 @@ namespace TldModManager
                 (maximumGame == null || ModVersion.Parse(maximumGame) is ModVersion maximum && !(game > maximum));
         }
 
-        private static GamePackageVariant[] ReadGamePackageVariants(string repo, string tag, JsonElement release, bool blocked, bool beta)
+        private static GamePackageVariant[] ReadGamePackageVariants(string repo, string tag, JsonElement release,
+            bool blocked, bool beta, DllPackage.CatalogReleaseIds releaseIds)
         {
             if (!release.TryGetProperty("gameVariants", out var variants) || variants.ValueKind != JsonValueKind.Array ||
                 variants.GetArrayLength() > 16) return null;
@@ -486,7 +491,8 @@ namespace TldModManager
                 if (flag.ValueKind is not (JsonValueKind.Undefined or JsonValueKind.True or JsonValueKind.False)) continue;
                 var package = new DllPackage.Asset(version, hash.ToUpperInvariant(), new Uri(UnifiedField(asset, "url")),
                     asset.GetProperty("size").GetInt64(), null, CatalogBlocked: blocked, Prerelease: beta)
-                    { HashSource = provenance, GitHubPrerelease = beta };
+                    { HashSource = provenance, GitHubPrerelease = beta,
+                        ReleaseIds = releaseIds with { Asset = UnifiedLong(asset, "id") } };
                 result.Add(new(file, minimum, maximum, package, flag.ValueKind == JsonValueKind.True || actual.IsPrerelease != beta ||
                     !DllPackage.IsSupportedAssetSize(file, package.Size), variant.Clone()));
             }
@@ -513,7 +519,29 @@ namespace TldModManager
                 throw new IOException("No verified automatic variant is available for this game version. See the publisher's releases.");
             return entry with { File = alternative.File, Version = alternative.Asset.Version, UnifiedReleaseAsset = alternative.Asset,
                 MinimumGame = alternative.MinimumGame, MaximumGame = alternative.MaximumGame, ResourceRoot = null,
-                SingleDll = alternative.File.EndsWith(".dll", StringComparison.OrdinalIgnoreCase), RequiresMultipleFiles = false };
+                SingleDll = alternative.File.EndsWith(".dll", StringComparison.OrdinalIgnoreCase), RequiresMultipleFiles = false,
+                GitHubDigest = alternative.Asset.HashSource == "githubAssetDigest" ? alternative.Asset.Digest : null };
+        }
+
+        internal static DllPackage.PackageSourceReceipt VerifiedPackageSource(Entry candidate, DllPackage.Asset asset,
+            string repository, string file, string digest, string canonicalId = null)
+        {
+            var ids = candidate.UnifiedReleaseAsset.ReleaseIds;
+            string tag = DllPackage.PublishedReleaseTag(asset);
+            if (!ids.Complete || candidate.UnifiedId == null || tag == null || candidate.Tag != tag ||
+                !UnifiedEquals(candidate.File, file) || !IsUnifiedDigest(asset.Digest) ||
+                !UnifiedEquals(asset.PackageDigest, digest) ||
+                !UnifiedEquals(candidate.UnifiedReleaseAsset.PackageDigest, digest) ||
+                candidate.Experimental != asset.Prerelease ||
+                (canonicalId != candidate.UnifiedId || asset.Url != candidate.UnifiedReleaseAsset.Url) &&
+                    (asset.ReleaseIds.Release != ids.Release || asset.ReleaseIds.Asset != ids.Asset ||
+                        asset.ReleaseIds.Repository > 0 && asset.ReleaseIds.Repository != ids.Repository))
+                return null;
+            return new DllPackage.PackageSourceReceipt
+            {
+                Repository = repository, Tag = tag, Asset = file, Digest = digest, CatalogId = candidate.UnifiedId,
+                RepositoryId = ids.Repository, ReleaseId = ids.Release, AssetId = ids.Asset, Experimental = asset.Prerelease
+            };
         }
 
         private static string UnifiedField(JsonElement value, string name) =>
@@ -611,42 +639,93 @@ namespace TldModManager
             if (ModVersion.Parse(row.Version) is not ModVersion current) return ResultFor(bound, InstalledVersionUnsupported);
             if (snapshot.Statistics.Stale) return ResultFor(bound, DiscoveryCatalogUnavailable);
             if (!IsManagerRow(row) && IsDisconnected(row)) return ResultFor(null, NoDiscoverySource);
-            var installedPreview = !IsManagerRow(row) && current.IsPrerelease
-                ? MatchUnified(row, options, snapshot.Entries, installedPreviewOnly: true) : default;
-            var match = MatchUnified(row, options with { Prereleases = false }, snapshot.Entries,
-                requiredId: installedPreview.UnifiedId);
-            if (!IsManagerRow(row) && current.IsPrerelease &&
-                (installedPreview.UnifiedId != null || match.UnifiedId != null) &&
+            var match = MatchUnifiedUpdate(row, options, snapshot.Entries, out var exact, out var receipt);
+            bool experimental = !IsManagerRow(row) && (current.IsPrerelease || exact.Experimental || receipt?.Experimental == true);
+            if (experimental && (exact.UnifiedId != null || receipt != null || match.UnifiedId != null) &&
                 !(ModVersion.Parse(match.Version) > current))
-                return ResultFor(installedPreview.Repository ?? match.Repository, null) with
+                return ResultFor(exact.Repository ?? match.Repository ?? bound, null) with
                 {
-                    Assets = HasUnifiedPackagePlan(installedPreview)
-                        ? new() { installedPreview.UnifiedReleaseAsset with { MatchesInstalled = true } } : new(),
-                    CatalogVersion = installedPreview.Version ?? match.Version,
-                    VersionSource = installedPreview.UnifiedId != null
+                    Assets = exact.Experimental && HasUnifiedPackagePlan(exact)
+                        ? new() { exact.UnifiedReleaseAsset with { MatchesInstalled = true } } : new(),
+                    CatalogVersion = exact.Version ?? match.Version,
+                    VersionSource = exact.Experimental || receipt?.Experimental == true
                         ? "Unified Catalog / verified installed prerelease" : "Unified Catalog / stable release",
                     InstalledPrereleaseOnly = true
                 };
-            if (match.UnifiedId == null) return ResultFor(bound, DiscoveryVersionUnavailable);
+            if (match.UnifiedId == null) return ResultFor(bound, DiscoverySourceUnverified);
             if (match.UnverifiedRelease != null) return ResultFor(match.Repository, match.UnverifiedRelease);
-            if (!IsManagerRow(row) && ModVersion.Parse(match.Version) > ModVersion.Parse(row.Version) &&
-                !IsUnifiedDigest(match.UnifiedReleaseAsset.Digest))
-                return ResultFor(match.Repository, $"Newer GitHub release {match.Tag} could not be verified. " +
-                    "The catalog has no verified SHA-256 for this package.");
+            if (!IsManagerRow(row) && !IsUnifiedDigest(match.UnifiedReleaseAsset.Digest))
+                return ResultFor(match.Repository, ModVersion.Parse(match.Version) > current
+                    ? $"Newer GitHub release {match.Tag} could not be verified. The catalog has no verified SHA-256 for this package."
+                    : DiscoveryChecksumUnavailable);
             if (match.PackagePlanError != null) return ResultFor(match.Repository, match.PackagePlanError);
             if (match.Blocked || !match.Eligible) return ResultFor(match.Repository, DiscoveryPackageUnsupported);
             bool pinned = HasUnifiedPackagePlan(match) && !row.ManagedPlugin &&
-                (bound == null ? CanUpdateDiscovered(row, match) : UnifiedEquals(bound, match.Repository));
+                (bound == null ? CanUpdateDiscovered(row, match) : UnifiedEquals(bound, match.Repository) ||
+                    receipt != null && receipt.RepositoryId == match.UnifiedReleaseAsset.ReleaseIds.Repository);
+            bool matchesInstalled = exact.UnifiedId == match.UnifiedId && !exact.Experimental && exact.Tag == match.Tag ||
+                UnifiedInstalledMatchesPublished(row, match) || UnifiedInstalledMatchesArchive(row, match) ||
+                OwnsReviewedStandalone(match, row, recheckOwnership: true);
+            if (!IsManagerRow(row) && ModVersion.Parse(match.Version) == current && !matchesInstalled)
+                return ResultFor(match.Repository, DiscoverySourceUnverified);
             return ResultFor(match.Repository, null) with
             {
                 CatalogVersion = match.Version,
                 VersionSource = "Unified Catalog / GitHub release",
-                GitHubConfirmsCurrent = !match.Beta && row.HasGeneratedComponents &&
-                    UnifiedInstalledMatchesPublished(row, match),
+                GitHubConfirmsCurrent = !match.Experimental && matchesInstalled,
                 CatalogDiscovery = bound == null ? match : null,
                 UnifiedPackage = pinned ? match : null,
                 Assets = pinned ? new List<DllPackage.Asset> { match.UnifiedReleaseAsset } : new()
             };
+        }
+
+        internal static Entry MatchUnifiedUpdate(ModRow row, SourceOptions options, List<Entry> entries,
+            out Entry exact, out DllPackage.PackageSourceReceipt receipt)
+        {
+            exact = default;
+            receipt = null;
+            if (IsManagerRow(row) || options.Repository == null || string.IsNullOrEmpty(row.Path))
+                return MatchUnified(row, options with { Prereleases = false }, entries);
+            var installed = options.PublishedTag != null ? options : InstallReceipt(row);
+            if (UnifiedEquals(installed.Repository, options.Repository) && UnifiedEquals(installed.Asset, options.Asset) &&
+                installed.PublishedTag != null)
+            {
+                try
+                {
+                    receipt = DllPackage.ReadVerifiedPackageSource(row, DllPackage.DiscoveryDigest(row.Path), installed.Repository);
+                    if (receipt != null && (!UnifiedEquals(receipt.Repository, installed.Repository) ||
+                        !UnifiedEquals(receipt.Asset, installed.Asset) || receipt.Tag != installed.PublishedTag))
+                        receipt = null;
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException) { receipt = null; }
+            }
+            string catalogId = receipt?.CatalogId;
+            foreach (var candidate in entries)
+            {
+                if (candidate.UnifiedId == null || candidate.Tag != installed.PublishedTag ||
+                    !UnifiedEquals(candidate.File, installed.Asset) ||
+                    !UnifiedEquals(installed.Repository, options.Repository) || !UnifiedEquals(installed.Asset, options.Asset) ||
+                    ModVersion.Parse(candidate.Version) != ModVersion.Parse(row.Version) ||
+                    !IsUnifiedDigest(candidate.UnifiedReleaseAsset.Digest)) continue;
+                var ids = candidate.UnifiedReleaseAsset.ReleaseIds;
+                bool verified = receipt != null && ids.Complete && receipt.RepositoryId == ids.Repository &&
+                    receipt.ReleaseId == ids.Release && receipt.AssetId == ids.Asset &&
+                    receipt.Experimental == candidate.Experimental &&
+                    UnifiedEquals(receipt.Digest, candidate.UnifiedReleaseAsset.PackageDigest);
+                if (!verified && (receipt != null || !UnifiedEquals(candidate.Repository, installed.Repository) ||
+                    !UnifiedInstalledMatchesPublished(row, candidate) && !UnifiedInstalledMatchesArchive(row, candidate) &&
+                    !OwnsReviewedStandalone(candidate, row, recheckOwnership: true))) continue;
+                if (exact.UnifiedId != null && (exact.UnifiedId != candidate.UnifiedId || exact.Experimental != candidate.Experimental))
+                {
+                    exact = default;
+                    receipt = null;
+                    return default;
+                }
+                exact = candidate;
+                catalogId = candidate.UnifiedId;
+            }
+            return MatchUnified(row, options with { Prereleases = false }, entries, requiredId: catalogId,
+                installedSource: receipt, verifiedInstalledRelease: exact);
         }
 
         private static bool UnifiedInstalledMatchesPublished(ModRow row, Entry candidate)
@@ -662,15 +741,21 @@ namespace TldModManager
         }
         private static bool UnifiedInstalledMatchesArchive(ModRow row, Entry candidate)
         {
-            if (!DllPackage.IsPackageArchive(candidate.File) || candidate.GitHubDigest?.Length != 64 ||
+            bool split = candidate.UnifiedReleaseAsset.Companion.HasValue;
+            bool content = DllPackage.IsComponentPath(candidate.File);
+            if ((!split && !content && !DllPackage.IsPackageArchive(candidate.File)) ||
+                !IsUnifiedDigest(candidate.GitHubDigest) ||
+                !UnifiedEquals(candidate.GitHubDigest, candidate.UnifiedReleaseAsset.Digest) ||
+                !IsUnifiedDigest(candidate.UnifiedReleaseAsset.PackageDigest) ||
                 ModVersion.Parse(row.Version) != ModVersion.Parse(candidate.Version)) return false;
             try
             {
                 var package = DllPackage.OwnedArchive(row) ?? DllPackage.ReadInstalledFlat(row);
-                return package != null && !package.SplitRelease && UnifiedEquals(package.Main, row.File) &&
+                return package != null && package.SplitRelease == split && (!content || package.Content != null && package.Flat) &&
+                    UnifiedEquals(package.Main, row.File) &&
                     ModVersion.Parse(package.Version) == ModVersion.Parse(row.Version) &&
                     (package.PublishedTag == null || package.PublishedTag == candidate.Tag) &&
-                    UnifiedEquals(package.ArchiveHash, candidate.GitHubDigest) &&
+                    UnifiedEquals(package.ArchiveHash, candidate.UnifiedReleaseAsset.PackageDigest) &&
                     DllPackage.VerifyOwnedArchiveMembers(row, package, CancellationToken.None);
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
@@ -694,18 +779,25 @@ namespace TldModManager
         }
 
         internal static Entry MatchUnified(ModRow row, SourceOptions options, List<Entry> entries,
-            bool installedPreviewOnly = false, string requiredId = null, bool installedVersionOnly = false)
+            bool installedPreviewOnly = false, string requiredId = null, bool installedVersionOnly = false,
+            DllPackage.PackageSourceReceipt installedSource = null, Entry verifiedInstalledRelease = default)
         {
             Entry selected = default;
             foreach (var candidate in entries)
             {
+                bool matchingRepositoryId = installedSource != null &&
+                    installedSource.RepositoryId == candidate.UnifiedReleaseAsset.ReleaseIds.Repository;
                 if (candidate.UnifiedId == null || (requiredId != null && candidate.UnifiedId != requiredId) ||
-                    (options.Repository != null && !UnifiedEquals(options.Repository, candidate.Repository)) ||
+                    (options.Repository != null && !UnifiedEquals(options.Repository, candidate.Repository) && !matchingRepositoryId) ||
+                    (installedSource != null && !matchingRepositoryId) ||
+                    (installedSource != null && candidate.Tag == installedSource.Tag &&
+                        UnifiedEquals(candidate.File, installedSource.Asset) && candidate != verifiedInstalledRelease) ||
                     (installedVersionOnly ? ModVersion.Parse(candidate.Version) != ModVersion.Parse(row.Version) :
                     installedPreviewOnly ? !candidate.Beta || candidate.Blocked ||
                         ModVersion.Parse(candidate.Version) != ModVersion.Parse(row.Version) :
                         candidate.Experimental && (!options.Prereleases || IsManagerRow(row))) ||
-                    (!string.IsNullOrEmpty(options.TagPrefix) && !candidate.Tag.StartsWith(options.TagPrefix, StringComparison.Ordinal)) ||
+                    (!string.IsNullOrEmpty(options.TagPrefix) && !candidate.Tag.StartsWith(options.TagPrefix, StringComparison.Ordinal) &&
+                        candidate != verifiedInstalledRelease) ||
                     (options.AliasTag != null && !DllPackage.IsLatestAlias(options.AliasTag) && candidate.Tag != options.AliasTag))
                     continue;
                 string author = row.RepositoryIdentity?.Author ?? row.Content?.Author;
@@ -740,8 +832,11 @@ namespace TldModManager
                     bool alias = !name && exactAuthor && asset && assembly && candidate.MatchesCatalogName(row.Name);
                     bool dllProof = (boundAsset && name && (installedPreviewOnly || !exactAuthor) || alias) &&
                         UnifiedInstalledMatchesPublished(row, candidate);
+                    bool verifiedSource = asset && (matchingRepositoryId && requiredId == candidate.UnifiedId ||
+                        verifiedInstalledRelease.UnifiedId == candidate.UnifiedId &&
+                        UnifiedEquals(verifiedInstalledRelease.Repository, candidate.Repository));
                     if (installedPreviewOnly ? !archiveProof && !dllProof :
-                        (!name || !exactAuthor) && !archiveProof && !dllProof) continue;
+                        (!name || !exactAuthor) && !archiveProof && !dllProof && !verifiedSource) continue;
                 }
                 if (selected.UnifiedId != null && selected.UnifiedId != candidate.UnifiedId)
                     return default;

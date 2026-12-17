@@ -28,12 +28,32 @@ namespace TldModManager
             public string Variant { get; init; } = null;
             [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
             public string ResourceRoot { get; init; } = null;
+            [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+            public PackageSourceReceipt Source { get; init; } = null;
+        }
+
+        internal sealed class PackageSourceReceipt
+        {
+            public string Repository { get; init; }
+            public string Tag { get; init; }
+            public string Asset { get; init; }
+            public string Digest { get; init; }
+            public string CatalogId { get; init; }
+            public long RepositoryId { get; init; }
+            public long ReleaseId { get; init; }
+            public long AssetId { get; init; }
+            public bool Experimental { get; init; }
+
+            internal bool SameRelease(PackageSourceReceipt other) => RepositoryId == other.RepositoryId &&
+                ReleaseId == other.ReleaseId && AssetId == other.AssetId && CatalogId == other.CatalogId &&
+                Experimental == other.Experimental && Tag == other.Tag && Asset == other.Asset && Digest == other.Digest;
         }
 
         internal readonly record struct ManagedPackageMember(string Target, string Role, long Size, string Hash);
 
         private static ManagedPackageManifest DescribeInstall(string file, string staged, string digest,
-            PackageIdentity identity, ArchiveLayout archive, string existingId = null, string publishedTag = null)
+            PackageIdentity identity, ArchiveLayout archive, string existingId = null, string publishedTag = null,
+            PackageSourceReceipt source = null)
         {
             // These fields are taken from the verified DLL, independent of its path and release version.
             // The ID identifies the declared mod; it is not proof of publisher or file ownership.
@@ -59,7 +79,8 @@ namespace TldModManager
                 Plugin = identity.Plugin,
                 Content = archive?.Content,
                 Variant = archive?.Variant,
-                ResourceRoot = archive?.ResourceRoot
+                ResourceRoot = archive?.ResourceRoot,
+                Source = source
             };
         }
 
@@ -214,7 +235,8 @@ namespace TldModManager
             var manifest = replacement.Content == null ? DescribeReplacement(row, original, staged, digest, replacement.Version, previous, replacement) :
                 DescribeInstall(row.File, staged, digest, replacement.Content.Identity(replacement.Version), replacement,
                     FlatReceiptId(Path.Combine(Root, "PackageInventory", "flat-" + row.File + ".json")), options.PublishedTag);
-            manifest = manifest with { PublishedTag = options.PublishedTag ?? replacement.PublishedTag };
+            manifest = manifest with { PublishedTag = options.PublishedTag ?? replacement.PublishedTag,
+                Source = options.PackageSource };
             return new object[]
             {
                 FlatRemoveOperation(row),
@@ -255,7 +277,8 @@ namespace TldModManager
                 GeneratedRemoveOperation(row),
                 new { Kind = "Install", Destination = row.Path, Staged = staged, Hash = digest,
                     options.Repository, ReleaseAsset = options.Asset, options.TagPrefix, options.Prereleases, options.AliasTag, options.PublishedTag,
-                    Manifest = DescribeReplacement(row, original, staged, digest, version, publishedTag: options.PublishedTag) }
+                    Manifest = DescribeReplacement(row, original, staged, digest, version,
+                        publishedTag: options.PublishedTag, source: options.PackageSource) }
             };
         }
 
@@ -311,8 +334,13 @@ namespace TldModManager
         private static string PackageRecordPrefix(string target, string digest) =>
             Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(target.ToUpperInvariant() + "\n" + digest)));
 
-        private static string ReadPackageLineage(string file, string digest, ArchiveLayout archive, bool plugin = false)
+        private static string ReadPackageLineage(string file, string digest, ArchiveLayout archive, bool plugin = false) =>
+            ReadPackageLineage(file, digest, archive, plugin, null, out _);
+
+        private static string ReadPackageLineage(string file, string digest, ArchiveLayout archive, bool plugin,
+            string repository, out PackageSourceReceipt source)
         {
+            source = null;
             string store = Path.Combine(Root, "PackageStore");
             if (!Directory.Exists(store)) return null;
             if ((File.GetAttributes(store) & FileAttributes.ReparsePoint) != 0)
@@ -320,6 +348,7 @@ namespace TldModManager
             string target = archive == null || archive.Flat ? file : archive.Folder + "/" + archive.Main;
             string prefix = PackageRecordPrefix(target, digest);
             string id = null;
+            bool conflictingSource = false;
             foreach (string path in Directory.EnumerateFiles(store, prefix + "-*.json"))
             {
                 var info = new FileInfo(path);
@@ -339,9 +368,37 @@ namespace TldModManager
                 if (!HasMember(record, target, digest) || (archive == null && record.Members.Count != 1)) continue;
                 if (id != null && id != record.PackageId)
                     throw new IOException("Installed package history matches more than one package identity.");
+                if (repository != null && record.Source != null &&
+                    string.Equals(repository, record.Source.Repository, StringComparison.OrdinalIgnoreCase) &&
+                    ValidStoredSource(record.Source, record.PublishedTag, archive?.ArchiveHash ?? digest))
+                {
+                    conflictingSource |= source != null && !source.SameRelease(record.Source);
+                    source = record.Source;
+                }
                 id = record.PackageId;
             }
+            if (conflictingSource) source = null;
             return id;
+        }
+
+        private static bool ValidStoredSource(PackageSourceReceipt source, string tag, string digest) =>
+            source.RepositoryId > 0 && source.ReleaseId > 0 && source.AssetId > 0 &&
+            !string.IsNullOrEmpty(source.CatalogId) && SafeArchiveSegment(source.Asset) &&
+            !string.IsNullOrEmpty(tag) && tag == source.Tag && IsPackageHash(source.Digest) &&
+            string.Equals(source.Digest, digest, StringComparison.OrdinalIgnoreCase) &&
+            ReleaseChecks.Repository("https://github.com/" + source.Repository) == source.Repository;
+
+        internal static PackageSourceReceipt ReadVerifiedPackageSource(ModRow row, string digest, string repository)
+        {
+            try
+            {
+                var archive = OwnedArchive(row) ?? ReadInstalledFlat(row);
+                if (archive == null && !SupportsStandaloneLocation(row) && !row.ManagedPlugin) return null;
+                ReadPackageLineage(row.File, digest, archive, row.ManagedPlugin, repository, out var source);
+                return source != null && (archive == null || VerifyOwnedArchiveMembers(row, archive, CancellationToken.None))
+                    ? source : null;
+            }
+            catch (Exception error) when (IsOwnershipReadError(error)) { return null; }
         }
 
         internal static bool HasPluginHistory(string file, string digest) =>
@@ -380,10 +437,11 @@ namespace TldModManager
         }
 
         private static ManagedPackageManifest DescribeReplacement(ModRow row, string original, string staged, string digest,
-            string version, ArchiveLayout oldArchive = null, ArchiveLayout newArchive = null, string publishedTag = null) =>
+            string version, ArchiveLayout oldArchive = null, ArchiveLayout newArchive = null, string publishedTag = null,
+            PackageSourceReceipt source = null) =>
             DescribeInstall(row.File, staged, digest,
                 InstalledPackageIdentity(row, version),
-                newArchive, ReadPackageLineage(row.File, original, oldArchive, row.ManagedPlugin), publishedTag);
+                newArchive, ReadPackageLineage(row.File, original, oldArchive, row.ManagedPlugin), publishedTag, source);
 
         private static PackageIdentity InstalledPackageIdentity(ModRow row, string version) =>
             new(row.Name, row.RepositoryIdentity?.Author, version,

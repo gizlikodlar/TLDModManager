@@ -425,10 +425,17 @@ namespace TldModManager
                         break;
                 }
                 if (releaseResultIndex < report.Releases.Length) return;
-                if (!report.CatalogHttp.Stale) ReportLauncherCompletion("Update check completed.");
+                if (!report.CatalogHttp.Stale && report.CatalogHttp.RequestIssue == null)
+                    ReportLauncherCompletion("Update check completed.");
             }
             else if (releaseCheck.IsFaulted)
-                LoggerInstance.Warning(releaseCheck.Exception.GetBaseException().Message);
+            {
+                var error = releaseCheck.Exception.GetBaseException();
+                string message = error is System.IO.IOException or UnauthorizedAccessException or System.Text.Json.JsonException
+                    ? FileAccessIssue(error, "local update data", "read") : "Could not check for updates.";
+                PublishNotification("catalog:unified", "Update check failed", message, NotificationLevel.Warning);
+                LoggerInstance.Warning(error.Message);
+            }
             LoggerInstance.Msg($"Release metadata check complete: {CheckedReleaseCount}/{rows.Count} checked, {AvailableUpdateCount()} updates.");
             releaseCheck = null;
             releaseCancellation.Dispose();
@@ -442,9 +449,11 @@ namespace TldModManager
         {
             if (stats.Unified)
             {
-                PublishNotification("catalog:unified", "Unified Catalog",
-                    stats.Stale ? "Unified Catalog is unavailable. New update offers will wait for a current snapshot." : null,
-                    NotificationLevel.Warning);
+                string message = stats.Stale
+                    ? (stats.RequestIssue ?? "The unified catalog is unavailable.") + " Updates require a current snapshot."
+                    : stats.RequestIssue == null ? null : stats.RequestIssue + " The last verified catalog is still in use.";
+                if (stats.CacheIssue != null) message = message == null ? stats.CacheIssue : message + " " + stats.CacheIssue;
+                PublishNotification("catalog:unified", "Unified Catalog", message, NotificationLevel.Warning);
                 LoggerInstance.Msg($"Unified Catalog: {stats.ExtendedRequests} direct JSON requests, cache hit {stats.CacheHit}, stale {stats.Stale}.");
                 return;
             }
@@ -1050,8 +1059,12 @@ namespace TldModManager
                     ReleaseChecks.ChecksOff => ("Checks off", Muted),
                     ReleaseChecks.DisabledCheck => ("Disabled mod not checked", Muted),
                     ReleaseChecks.CheckDeferred => ("Check deferred", Muted),
-                    ReleaseChecks.DiscoveryVersionUnavailable or ReleaseChecks.InstalledVersionUnsupported =>
-                        ("Version unknown", Muted),
+                    ReleaseChecks.InstalledVersionUnsupported when string.IsNullOrWhiteSpace(row.Version) ||
+                        SameName(row.Version, "Unknown") => ("Version unknown", Muted),
+                    ReleaseChecks.InstalledVersionUnsupported or ReleaseChecks.DiscoveryVersionUnavailable or
+                        ReleaseChecks.DiscoverySourceUnverified or ReleaseChecks.DiscoveryChecksumUnavailable or
+                        ReleaseChecks.DiscoveryMismatch or ReleaseChecks.NoDiscoverySource =>
+                        ("Update source unverified", Pending),
                     _ when reason.StartsWith(ReleaseChecks.QuotaDeferredPrefix, StringComparison.Ordinal) =>
                         ("GitHub rate limit", Muted),
                     _ when reason.StartsWith("Newer GitHub release ", StringComparison.Ordinal) =>
@@ -1067,7 +1080,7 @@ namespace TldModManager
                 if (source.CatalogVersion != null)
                 {
                     var catalog = ModVersion.Parse(source.CatalogVersion);
-                    if (catalog == null) return ("Version unknown", Muted);
+                    if (catalog == null) return ("Update source unverified", Pending);
                     if (release?.Status == ReleaseStatus.Available && catalog > installed)
                         return ("Update available", UpdateBlue);
                     if (source.GitHubConfirmsCurrent) return ("Up to date", SuccessColor);

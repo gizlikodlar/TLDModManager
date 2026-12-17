@@ -10,12 +10,15 @@ namespace TldModManager
         internal const string DiscoveryMismatch = "Catalog identity does not match the installed DLL metadata.";
         internal const string DiscoveryConflict = "Catalog sources disagree on the repository or release asset.";
         internal const string DiscoveryVersionUnavailable = "The catalog has no usable release version.";
+        internal const string DiscoverySourceUnverified = "The catalog could not verify this package's update source.";
+        internal const string DiscoveryChecksumUnavailable = "The catalog has no verified SHA-256 for this package.";
         internal const string DiscoveryCatalogUnavailable = "A current catalog snapshot is unavailable.";
         internal const string DiscoveryPackageUnsupported = "This package has no supported verification path.";
         internal const string InstalledVersionUnsupported = "Installed version cannot be compared safely.";
 
         internal static bool IsDiscoveryStatus(string reason) => reason is NoDiscoverySource or DiscoveryMismatch or
-            DiscoveryConflict or DiscoveryVersionUnavailable or DiscoveryCatalogUnavailable or DiscoveryPackageUnsupported or
+            DiscoveryConflict or DiscoveryVersionUnavailable or DiscoverySourceUnverified or DiscoveryChecksumUnavailable or
+            DiscoveryCatalogUnavailable or DiscoveryPackageUnsupported or
             InstalledVersionUnsupported or DisabledCheck or ChecksOff or CheckDeferred;
 
         private readonly record struct DiscoveredSource(Entry Entry, string Version, string VersionSource, string Error);

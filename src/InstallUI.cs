@@ -35,6 +35,7 @@ namespace TldModManager
             internal ModRow ReplacedDependency { get; init; } = null;
             internal string OriginalDependencyHash { get; init; } = null;
             internal string CanonicalDependencyId { get; init; } = null;
+            internal DllPackage.PackageSourceReceipt PackageSource { get; init; } = null;
         }
         private readonly record struct RemovedPackage(string File, string Path, string Hash, string Name, string Version, DateTime Archived, DllPackage.ArchiveLayout Package = null, string AliasTag = null);
         private AddPage addPage;
