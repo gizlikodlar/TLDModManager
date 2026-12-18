@@ -340,6 +340,12 @@ See [TESTING.md](TESTING.md) for verification scope and remaining limitations.
 
 ## Troubleshooting
 
+Mod Manager reports successful initialization, gameplay entry, main-menu restoration and normal shutdown in the MelonLoader console.
+
+<img src="docs/images/v1.4.5/lifecycle-messages.png" width="720" alt="MelonLoader lifecycle messages with successful initialization and shutdown in light green, and gameplay entry and main-menu restoration in light blue">
+
+*Selected lifecycle messages from a verified gameplay session.*
+
 - **The Mods button is missing.** Wait for the main menu to finish loading. Confirm that MelonLoader starts and that there is one Manager DLL directly under `Mods`. Check `MelonLoader/Latest.log`.
 - **A change is pending.** Review **View Pending Changes** and quit normally or choose **Restart Game** to apply the queue. Use **Cancel** beside the operation to keep the current state.
 - **An installation is blocked or requires manual installation.** Read **Technical details**. Check the publisher's game, DLC, dependency and package requirements and follow the installation instructions.
