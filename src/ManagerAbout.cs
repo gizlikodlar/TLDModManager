@@ -51,7 +51,9 @@ namespace TldModManager
             float bodyTop = headingTop + aboutHeadingHeight + paragraphGap;
             float bodyEnd = bodyTop;
             foreach (float height in aboutParagraphHeights) bodyEnd += height + paragraphGap;
-            bodyEnd += aboutPhilosophyHeight + paragraphGap;
+            float philosophyRuleTop = bodyEnd;
+            float philosophyTop = philosophyRuleTop + paragraphGap;
+            bodyEnd = philosophyTop + aboutPhilosophyHeight + paragraphGap;
             float mottoTop = bodyEnd + 22;
             float linkTop = mottoTop + aboutMottoHeight + 37;
             float affiliationTop = linkTop + 39;
@@ -72,7 +74,8 @@ namespace TldModManager
                     Note(new Rect(inset, bodyTop, width, height), AboutParagraphs[index], Ink);
                     bodyTop += height + paragraphGap;
                 }
-                Note(new Rect(inset, bodyTop, width, aboutPhilosophyHeight), AboutPhilosophy, Ink, aboutPhilosophyStyle);
+                Rule(inset, philosophyRuleTop, width);
+                Note(new Rect(inset, philosophyTop, width, aboutPhilosophyHeight), AboutPhilosophy, Ink, aboutPhilosophyStyle);
                 Rule(inset, bodyEnd, width);
                 Note(new Rect(inset, mottoTop, width, aboutMottoHeight), AboutMotto, Ink, aboutMottoStyle);
                 Rule(inset, linkTop - 18, width);
