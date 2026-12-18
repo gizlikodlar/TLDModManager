@@ -680,3 +680,47 @@ Canlı Steam oturumunda 42 modla ilk açılış doğrulandı. Architect **Prerel
 **Doğrulama.** Steam’de gerçek Refresh ve reddedilen geçersiz yerel dosya ile beyazdan yeşile ve kırmızıya geçiş kaydedildi. Nokta sayısı değişirken başlangıç metninin yatay hizası korundu. 17 izole kontrol geçmiş, hızlı tamamlanma ve 450 ms zamanlamasını kapsadı. [Önceki aday ve kanıtlar](FINAL-REGRESSION-v1.4.4.md#önceki-aday--sabit-nokta-genişliği-ve-ortak-geçmiş)
 
 **Son düzenleme.** Her başlangıç işlemi kendi satırına bağlandı. Başarı, aynı satırın üç noktasının yanına yeşil tik ekliyor. Uyarı ve hata metinleri kendi satırlarında kalıyor. Eşzamanlı işler aynı metni kullansa bile tamamlanma doğru satıra uygulanıyor. Steam’de Refresh sırasında doğrulama, güncelleme ve bağımlılık kontrolünün aynı satırda işaretlendiği görüldü. 21 izole kontrol aynı karede biten işlemleri, birbiriyle çakışan sonuçları, eski işlemin geç bitmesini ve 450 ms geçişi kapsadı. [Final aday](FINAL-REGRESSION-v1.4.4.md#onaya-sunulan-final-aday--aynı-satırda-başarı-tiki)
+
+## v1.4.5 bakım dalı — bağımlılık taraması ve yaşam döngüsü logları
+
+Referans: yayımlanmış v1.4.4 (c28dfce), DLL SHA-256 `CC3803F6EBD058FF5A93FC80B3981187342625CFF3763F9F4F55F19591290908`. Bakım dalı, son README commit'ini de koruyarak oluşturuldu. Bu aşamada sürüm etiketi ve release hazırlanmadı.
+
+### Low · Gereksiz ikinci bağımlılık taraması — düzeltildi
+
+**Kök neden.** Envanter yenilemesi ve katalog listesinin yeni referansla yayımlanması ayrı invalidasyonlar oluşturuyordu. Aynı içeriğin yeniden ayrıştırılması, önceki iş tamamlandıktan sonra ikinci tarama başlatabiliyordu. Ayrıca biten taramanın sonuçları katalog değişimi değerlendirilmeden işlenebiliyordu.
+
+**Düzeltme.** Ortak bağımlılık zamanlayıcısı, devam eden envanter ve katalog yenilemelerini, bekleyen hedefli kontrolleri ve repository bağlantı işlemlerini bekliyor. Katalog liste referansı değiştiğinde kayıtların bağımlılık kanıtı değer olarak karşılaştırılıyor. Canonical ID, alias, repository/release/asset kanıtları, hash, kanal, sürüm, zorunlu/isteğe bağlı bağımlılık, assembly sürümü ve içerik sağlayıcıları korunuyor. Görsel alanlar değiştiği için yeni iş yaratılmıyor. Çözümleyicinin sıra duyarlı eşleşme davranışı nedeniyle kayıt sırası korunuyor. Güncel birleşik snapshot ve varsa onun Community Mods projeksiyonu kullanılıyor. Önceki katalog nesillerinin tekrar eklenmesi engelleniyor. Gerçek envanter yenilemesi ve Disconnect gibi sağlayıcı kanıtı değişiklikleri tarama istiyor. Tamamlanan sonuç güncel girdilere ait değilse bildirim ve paket doğrulama sonuçlarına aktarılmıyor. Başarısız envanter yenilemesi eski sonucu güncel olarak onaylayamıyor. Mevcut grafik çözümleyicisi, iş kimlikleri, 450 ms animasyon ve başarı tiki değişmedi.
+
+**Canlı oyun doğrulaması.** Kullanıcının gerçek Steam profilinden kopyalanmış The Long Dark 2.61 / MelonLoader 0.7.2 üzerinde, gerçek oyun çalıştırıldı. Bir yerel QA gözlemcisi tarama başlangıçlarını ölçtü. Orijinal profil 42 kurulu satır, 38 etkin DLL; gözlemci ayrı test satırı olarak bulundu. Son birleşik DLL SHA-256 `4579AE49F4661CE95A164D90395BC895959641B079D9536F57EA0AA25163AADD`.
+
+| Senaryo | Yayındaki v1.4.4 | Son aday |
+| --- | --- | --- |
+| İlk açılış | 1, yavaş katalogda 2 olabiliyordu | 1; 33,7 ms, cache hit (0 JSON / 0 REST) |
+| Manuel Refresh 1 | 2; 16,9 + 13,8 ms | 1; 15,8 ms, 1 JSON / 0 REST |
+| Manuel Refresh 2, aynı katalog SHA-256 | 2; 22,7 + 13,8 ms | 1; 14,8 ms, 1 JSON / 0 REST |
+| Verify Packages | 1; 14,1 ms | 1; 15,5 ms, yeni istek yok |
+| Browse sonrasında aynı katalog yeni nesne | Referans değişimi yeniden iş isteyebiliyordu | 0 ilave tarama |
+| Kontrollü yeni zorunlu bağımlılık | — | 1 tarama, 1 eksik bağımlılık |
+| Eski kanıtın geri alınması | — | 1 tarama, 0 sorun |
+| Tarama sırasında yeni katalog nesli | Eski sonuç işlenebilirdi | Eski worker tamamlandı, sonucu uygulanmadı; yeni worker 1 sorunu kaydetti |
+
+İlk iki bakım adayında gerçek ağdan yapılan soğuk açılış 1 JSON / 0 REST ile tek tarama yaptı. Son birleşik adayın açılışında cache geçerliydi. Refresh ve Verify Packages gerçek Mods ekranındaki düğmelerden kullanıldı. Aynı katalog SHA-256: `C2AA5E6BAA41BC881665A8EA15735C36B57A09BD20A1CE4A9CFD6588C7383E7F`. Katalog değişimi ve yarış testi yalnız yalıtılmış oyun belleğinde, gerçek katalogdaki Smart Radial Menu kaydına kontrollü bir eksik zorunlu bağımlılık eklenerek yapıldı. Canlı merkezi katalog değiştirilmedi. Testte eski tarama 8 tamamlandığında 0 sorun buldu, bu sonuç bildirimlere aktarılmadı. Yeni tarama 9 tek eksik bağımlılığı kaydetti, özgün snapshot geri gelince tarama 10 sıfır sorunu doğruladı. Gerçek envanter yenilemeleri ve önceki ayrı test oturumunda kullanıcının test kopyasında yaptığı kuyruk değişiklikleri gerekli taramaları tetikledi.
+
+**Ölçüm.** 42 kurulu satır, 38 etkin DLL ve 675 katalog girdisiyle gerçek paketlerin izole yöntem ölçümü. Isınmış tarama başına (20 tekrar) v1.4.4: 14,8–18,8 ms süreç CPU, 3.755.110 managed bayt, 68 mantıksal okuma, 8.717 okunan bayt. Son aday: 16,4–22,7 ms süreç CPU, 3.735.934–3.737.165 managed bayt, aynı 68 okuma ve 8.717 bayt. Katalog eşdeğerlik karşılaştırması (200 tekrar): 0,733 ms wall, 0,859 ms CPU, 24,84 managed bayt (reflection ölçüm maliyeti dahil), 0 okuma veya fiziksel dosya işlemi. Aynı katalogla Refresh'te iki yerine bir tarama yapılması yaklaşık 3,58 MiB managed tahsisi ve 68 mantıksal okuma işlemini önlüyor. CPU değerleri izole süreç ortalamalarıdır; bütün oyunun CPU/GPU veya fiziksel disk tüketimi olarak yorumlanmamalıdır. Normal ağ bütçesi korunuyor.
+
+**Regresyon.** Son birleşik derleme başarılı. Repository/bağımlılık ve katalog eşdeğerliği 196/196, Browse 19/19, compatibility 23/23, launcher geçişi 21/21. Toplam 259 kontrol geçti. 345 katalog kaydında 459 bağımlılık gereksinimi incelendi (458 benzersiz canonical eşleşme, AHandyToolbox için mevcut tek eşleşmeyen metadata, 0 belirsiz eşleşme). Güvenlik ve paket doğrulama kuralları değiştirilmedi. Yeni bir ağ kesintisi veya Windows erişim hatası canlı oyunda zorlanmadı.
+
+### Low · Başarılı başlatma ve kapanış konsol logları
+
+**Düzeltme.** Manager'ın mevcut initialization callback'i başarılı tamamlanınca `Initialization completed successfully.` ve deinitialization callback'inin kaynak temizliği başarılı tamamlanınca `Shutdown completed successfully.` mevcut MelonLoader logger üzerinden bir kez yazılıyor. Menü hook'u, ayar okuma veya ModSettings kaydı sırasında yakalanmış hata halinde initialization başarı mesajı yazılmıyor. Kapanış sırasında quit guard temizliği veya mevcut NotificationStore kaydı başarısızsa shutdown başarı mesajı yazılmıyor. Yakalanmamış cleanup hatası da tamamlanma satırına ulaşamaz. Paketin transaction helper tarafından uygulanması ve Manager'ın kapanması ayrı yaşam döngüsü sonuçlarıdır. Yeni dosya işlemi, bekleme, ağ isteği veya oyun içi mesaj eklenmedi.
+
+**Canlı doğrulama.** Son birleşik aday, 22:53:40.923'te initialization ve 22:54:49.368'de normal Quit sonrası shutdown mesajını tam birer kez yazdı. Gerçek oyun süreci kapandı. Ayrı yapay cleanup arızası veya ikinci callback canlı oyunda zorlanmadı; hata dalları kaynak kod üzerinden incelendi.
+
+### Açık performans bakım maddeleri
+
+- İlk görünür Manager arayüz karesindeki font, ikon ve stil/texture hazırlama yükü.
+- Busy ring için Unity ana iş parçacığında hazırlanan 96 adet 64×64 texture.
+- Yeni sürüm bulunduğunda `RecordSource → DiscoveryDigest` yolundaki cache miss durumunda ana iş parçacığında SHA-256 hesaplama riski.
+
+Bu üç madde mevcut denetimde değiştirilmedi. Önceki performans raporu ve ölçümler yerel `a144/lifecycle-perf/PERFORMANCE-AUDIT.md` içerisinde, bu bakımın ham oyun ve yöntem ölçümleri yerel `a145` altında saklanıyor. Test araçları ve test profilleri kaynak commit'ine dahil edilmedi.
+**Kullanıcı profili.** Yalıtılmış test kopyaları kapatıldı. Gerçek Steam DLL'si yayımlanmış v1.4.4 SHA-256 değeriyle aynı kaldı. Başlangıç ve bitişte 4.471 dosya karşılaştırıldı. Yalnız normal oyun açılış/kapanışına ait MainMenuReady, UpdateCheckHistory, Player.log, Player-prev.log ve ShaderRuntimeInfoEvent değişti. Modlar, plugin'ler, kullanıcı ayarları, kaynak bağlantıları, yedekler ve save dosyalarının içerikleri korundu. Test kopyasındaki kullanıcının deneme kurulum ve kaldırma işlemleri gerçek Steam profiline aktarılmadı.

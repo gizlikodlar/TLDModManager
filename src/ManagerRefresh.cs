@@ -218,6 +218,9 @@ namespace TldModManager
 
         private void InventoryFailed(Exception error)
         {
+            // A failed refresh cannot certify the previous inventory as current.
+            dependencyInventory = null;
+            dependencyScanRequested = true;
             inventoryError = FileAccessIssue(error, "installed mod files", "read");
             FinishLauncherActivity(inventoryActivityId, false);
             ReportLauncherMessage(inventoryError, MessageKind.Error);

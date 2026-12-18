@@ -73,13 +73,27 @@ namespace TldModManager
             }
         }
 
-        private void UpdateNotifications()
+        private void UpdateDependencyScan()
         {
-            if (Time.unscaledTime < nextNotificationTick) return;
-            nextNotificationTick = Time.unscaledTime + 1;
+            // Refresh publishes inventory and catalog in separate stages. Wait for both
+            // before starting a scan or accepting a previously completed result.
+            if (inventoryRefresh != null || menuPackageVerificationQueued || pendingCheckReason != null ||
+                pendingMenuEntry != null || releaseCheck != null || changedReleaseRows.Count != 0 ||
+                loadingSources.Count != 0 || connections != 0 || CatalogRequests.ContainsKey(UnifiedCatalogUrl))
+                return;
+
+            var cached = DependencyEntries;
+            if (!ReferenceEquals(cached, dependencyCatalog))
+            {
+                if (!ReleaseChecks.SameDependencyCatalog(dependencyCatalog, cached))
+                    dependencyScanRequested = true;
+                dependencyCatalog = cached;
+            }
+
             if (dependencyScan != null && dependencyScan.IsCompleted)
             {
-                bool current = ReferenceEquals(scannedDependencyInventory, dependencyInventory);
+                bool current = !dependencyScanRequested &&
+                    ReferenceEquals(scannedDependencyInventory, dependencyInventory);
                 FinishLauncherActivity(dependencyActivityId, current && dependencyScan.IsCompletedSuccessfully);
                 if (dependencyScan.IsCompletedSuccessfully && current)
                 {
@@ -103,12 +117,6 @@ namespace TldModManager
                 }
                 dependencyScan = null;
             }
-            var cached = DependencyEntries;
-            if (!ReferenceEquals(cached, dependencyCatalog))
-            {
-                dependencyCatalog = cached;
-                dependencyScanRequested = true;
-            }
             if (dependencyScanRequested && dependencyInventory != null && dependencyScan == null)
             {
                 dependencyScanRequested = false;
@@ -128,6 +136,13 @@ namespace TldModManager
                         clock.Elapsed.TotalMilliseconds);
                 }, token);
             }
+        }
+
+        private void UpdateNotifications()
+        {
+            if (Time.unscaledTime < nextNotificationTick) return;
+            nextNotificationTick = Time.unscaledTime + 1;
+            UpdateDependencyScan();
             UpdateTransactionNotices();
             var updates = new List<string>();
             var updateTargets = new HashSet<string>(StringComparer.Ordinal);
@@ -327,11 +342,14 @@ namespace TldModManager
             });
         }
 
-        private void SaveNotifications()
+        private bool SaveNotifications()
         {
-            try { notificationStore?.Save(); }
+            try { notificationStore?.Save(); return true; }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-            { LoggerInstance.Warning("Could not save notifications: " + error.Message); }
+            {
+                LoggerInstance.Warning("Could not save notifications: " + error.Message);
+                return false;
+            }
         }
 
         private void DrawNotificationBell(Rect area, bool enabled)

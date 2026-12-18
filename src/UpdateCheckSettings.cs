@@ -17,20 +17,34 @@ namespace TldModManager
         private bool automaticUpdateChecks = true;
         private AutomaticCheckInterval automaticInterval = UpdatePreferences.DefaultInterval;
         private bool includeDisabledMods = UpdatePreferences.DefaultIncludeDisabled;
+        private bool initializationCompleted;
 
         public override void OnInitializeMelon()
         {
             menuTransitionOwner = this;
             EnsureMenuTransitionHooks();
+            bool succeeded = !menuHooksFailed;
             try { AcceptPreferences(UpdatePreferences.Load()); }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException)
-            { LoggerInstance.Warning("Could not read Mod Manager settings: " + error.Message); }
+            {
+                succeeded = false;
+                LoggerInstance.Warning("Could not read Mod Manager settings: " + error.Message);
+            }
             foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())
             {
                 if (assembly.GetName().Name != "ModSettings") continue;
                 try { RegisterUpdateSettings(); }
-                catch (Exception error) { LoggerInstance.Warning("Mod Settings registration failed: " + error.Message); }
+                catch (Exception error)
+                {
+                    succeeded = false;
+                    LoggerInstance.Warning("Mod Settings registration failed: " + error.Message);
+                }
                 break;
+            }
+            if (succeeded && !initializationCompleted)
+            {
+                initializationCompleted = true;
+                LoggerInstance.Msg("Initialization completed successfully.");
             }
         }
 

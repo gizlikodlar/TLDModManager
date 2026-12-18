@@ -684,6 +684,8 @@ namespace TldModManager
             try
             {
                 ReleaseChecks.Disconnect(row, displayedOptions);
+                dependencyScanRequested = true;
+                InvalidateDependencyDetails();
                 displayedOptions = ReleaseChecks.Options(row);
                 checkedWithoutSource.Add(row);
                 if (sources.Remove(row)) installedSourcesChanged = true;
@@ -836,7 +838,11 @@ namespace TldModManager
                         connections--;
                         FinishLauncherActivity(activityId, ReleaseChecks.IsCurrent(result) && (result.Error == null || result.CatalogIdentity.HasValue));
                         if (entries.Exists(entry => entry.CatalogError == null) && compatibilityEntries.Count == 0)
+                        {
                             compatibilityEntries = entries;
+                            compatibilityEntriesSource = ReleaseChecks.SameDependencyCatalog(entries, unified.Entries)
+                                ? UnifiedCatalogUrl : null;
+                        }
                             InvalidateExitPlan();
                         if (review.HasValue)
                         {

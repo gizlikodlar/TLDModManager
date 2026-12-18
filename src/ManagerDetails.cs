@@ -18,6 +18,7 @@ namespace TldModManager
             string.IsNullOrWhiteSpace(value) ? "Not specified" : DisplayMelonLoaderVersion(value);
 
         private List<ReleaseChecks.Entry> compatibilityEntries = new();
+        private string compatibilityEntriesSource;
 
         private string Present(string value) => string.IsNullOrWhiteSpace(value) ? "Unknown" : value;
 

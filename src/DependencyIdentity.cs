@@ -15,6 +15,69 @@ namespace TldModManager
 
     internal static partial class ReleaseChecks
     {
+        // Catalog entries are value records, but their parsed arrays and dictionaries
+        // have reference equality. Compare their contents when a snapshot is replaced.
+        internal static bool SameDependencyCatalog(List<Entry> previous, List<Entry> current)
+        {
+            if (ReferenceEquals(previous, current)) return true;
+            if (previous == null || current == null || previous.Count != current.Count) return false;
+            for (int i = 0; i < current.Count; i++)
+            {
+                var left = previous[i];
+                var right = current[i];
+                if (DependencyFields(left) != DependencyFields(right) ||
+                    !SameItems(left.Dependencies, right.Dependencies) ||
+                    !SameItems(left.OptionalDependencies, right.OptionalDependencies) ||
+                    !SameItems(left.IdentityAliases, right.IdentityAliases) ||
+                    !SameItems(left.CatalogAliases, right.CatalogAliases) ||
+                    !SameItems(left.VerifiedContentMembers, right.VerifiedContentMembers) ||
+                    !SameItems(left.VerifiedPredecessors, right.VerifiedPredecessors) ||
+                    !SameAssemblyRequirements(left.RequiredAssemblyVersions, right.RequiredAssemblyVersions) ||
+                    !SameLoaderRequirements(left.LoaderRequirements, right.LoaderRequirements))
+                    return false;
+            }
+            return true;
+        }
+
+        private static Entry DependencyFields(Entry entry) => entry with
+        {
+            Dependencies = null, OptionalDependencies = null, IdentityAliases = null, CatalogAliases = null,
+            VerifiedContentMembers = null, VerifiedPredecessors = null, RequiredAssemblyVersions = null,
+            LoaderRequirements = null,
+            // Display metadata and alternative game-version packages are not inputs
+            // to the installed dependency graph. Eligibility and source evidence are retained.
+            Updated = null, Categories = null, Description = null, Website = null,
+            Status = null, Game = null, CatalogGame = null, RecordedTestStatus = null, GameVariants = null,
+            UnifiedReleaseAsset = entry.UnifiedReleaseAsset with { VariantNotes = null, TestedLoader = null }
+        };
+
+        private static bool SameItems<T>(T[] left, T[] right)
+        {
+            if (ReferenceEquals(left, right)) return true;
+            if (left == null || right == null || left.Length != right.Length) return false;
+            for (int i = 0; i < left.Length; i++)
+                if (!EqualityComparer<T>.Default.Equals(left[i], right[i])) return false;
+            return true;
+        }
+
+        private static bool SameAssemblyRequirements(Dictionary<string, Version> left, Dictionary<string, Version> right)
+        {
+            if (ReferenceEquals(left, right)) return true;
+            if (left == null || right == null || left.Count != right.Count) return false;
+            foreach (var requirement in left)
+                if (!right.TryGetValue(requirement.Key, out var version) || version != requirement.Value) return false;
+            return true;
+        }
+
+        private static bool SameLoaderRequirements(LoaderVersionRequirement[] left, LoaderVersionRequirement[] right)
+        {
+            if (ReferenceEquals(left, right)) return true;
+            if (left == null || right == null || left.Length != right.Length) return false;
+            for (int i = 0; i < left.Length; i++)
+                if (left[i].Exact != right[i].Exact || left[i].Version != right[i].Version) return false;
+            return true;
+        }
+
         internal static bool MatchesDependencyName(Entry entry, DependencyRequirement requirement)
         {
             if (requirement.ContentMember)

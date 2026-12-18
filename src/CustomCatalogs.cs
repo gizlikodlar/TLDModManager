@@ -61,12 +61,18 @@ namespace TldModManager
             {
                 if (!CatalogMemory.TryGetValue(UnifiedCatalogUrl, out var unified) || unified.Entries.Count == 0)
                     return compatibilityEntries;
+                // Use the projections from the same published snapshot. An older
+                // Browse or release-check list must not reintroduce superseded providers.
+                var legacy = compatibilityEntriesSource == UnifiedCatalogUrl ? unified.Entries :
+                    compatibilityEntriesSource == ExtendedCommunityUrl && unified.EmbeddedBrowse != null
+                        ? unified.EmbeddedBrowse.Community : compatibilityEntries;
                 if (!ReferenceEquals(dependencyUnifiedEntries, unified.Entries) ||
-                    !ReferenceEquals(dependencyLegacyEntries, compatibilityEntries))
+                    !ReferenceEquals(dependencyLegacyEntries, legacy))
                 {
                     dependencyUnifiedEntries = unified.Entries;
-                    dependencyLegacyEntries = compatibilityEntries;
-                    combinedDependencyEntries = CombineDependencyEntries(compatibilityEntries);
+                    dependencyLegacyEntries = legacy;
+                    combinedDependencyEntries = ReleaseChecks.SameDependencyCatalog(legacy, unified.Entries)
+                        ? unified.Entries : CombineDependencyEntries(legacy, unified.Entries);
                     InvalidateDependencyDetails();
                 }
                 return combinedDependencyEntries;
@@ -75,9 +81,15 @@ namespace TldModManager
 
         private static List<ReleaseChecks.Entry> CombineDependencyEntries(List<ReleaseChecks.Entry> legacy)
         {
-            if (!CatalogMemory.TryGetValue(UnifiedCatalogUrl, out var unified) || unified.Entries.Count == 0 ||
-                ReferenceEquals(legacy, unified.Entries)) return legacy;
-            var entries = new List<ReleaseChecks.Entry>(unified.Entries);
+            return CatalogMemory.TryGetValue(UnifiedCatalogUrl, out var unified)
+                ? CombineDependencyEntries(legacy, unified.Entries) : legacy;
+        }
+
+        private static List<ReleaseChecks.Entry> CombineDependencyEntries(List<ReleaseChecks.Entry> legacy,
+            List<ReleaseChecks.Entry> unified)
+        {
+            if (unified.Count == 0 || ReferenceEquals(legacy, unified)) return legacy;
+            var entries = new List<ReleaseChecks.Entry>(unified);
             entries.AddRange(legacy);
             return entries;
         }
@@ -105,7 +117,10 @@ namespace TldModManager
             }
             selectedSource = key;
             if (key == ExtendedCommunityUrl && sourceResults.TryGetValue(key, out var current))
+            {
                 compatibilityEntries = current.Entries;
+                compatibilityEntriesSource = key;
+            }
             LoadBrowseSource(key == CollectionUrl ? Collection : ExtendedCommunity);
             RebuildBrowseSources();
         }
@@ -160,6 +175,7 @@ namespace TldModManager
                     if (selectedSource == ExtendedCommunityUrl && source.Url == ExtendedCommunityUrl)
                     {
                         compatibilityEntries = result.Entries;
+                        compatibilityEntriesSource = source.Url;
                         InvalidateDependencyDetails();
                     }
                     var browse = CanonicalBrowseEntries(result.BrowseEntries ?? result.Entries);

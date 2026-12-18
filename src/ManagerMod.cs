@@ -184,6 +184,7 @@ namespace TldModManager
         private static ManagerMod escapeOwner;
         private bool escapeHookAttempted;
         private bool menuHooksAttempted;
+        private bool menuHooksFailed;
 
         private void EnsureEscapeCapture()
         {
@@ -226,7 +227,11 @@ namespace TldModManager
                     var target = HarmonyLib.AccessTools.Method(owner, method, parameters);
                     HarmonyInstance.Patch(target, prefix: new HarmonyLib.HarmonyMethod(typeof(ManagerMod), prefix));
                 }
-                catch (Exception error) { LoggerInstance.Warning($"Menu transition hook {method} unavailable: {error.Message}"); }
+                catch (Exception error)
+                {
+                    menuHooksFailed = true;
+                    LoggerInstance.Warning($"Menu transition hook {method} unavailable: {error.Message}");
+                }
             }
         }
 
@@ -407,6 +412,7 @@ namespace TldModManager
                         report.Catalog.Exists(entry => entry.CatalogError == null))
                     {
                         compatibilityEntries = report.Catalog;
+                        compatibilityEntriesSource = report.CatalogHttp.Unified ? UnifiedCatalogUrl : ExtendedCommunityUrl;
                         InvalidateExitPlan();
                         InvalidateDependencyDetails();
                     }
@@ -585,12 +591,19 @@ namespace TldModManager
             LoggerInstance.Msg($"Opened overlay with {rows.Count - PendingNewInstallCount} installed entries.");
         }
 
+        private bool shutdownCompleted;
+
         public override void OnDeinitializeMelon()
         {
+            bool succeeded = true;
             try { if (quitGuard != null) Application.wantsToQuit -= quitGuard; }
-            catch (Exception error) { LoggerInstance.Warning("Quit guard cleanup: " + error.Message); }
+            catch (Exception error)
+            {
+                succeeded = false;
+                LoggerInstance.Warning("Quit guard cleanup: " + error.Message);
+            }
             ApplyOnExit();
-            SaveNotifications();
+            succeeded &= SaveNotifications();
             if (ReferenceEquals(escapeOwner, this)) escapeOwner = null;
             if (ReferenceEquals(menuTransitionOwner, this)) menuTransitionOwner = null;
             shutdown.Cancel();
@@ -624,6 +637,14 @@ namespace TldModManager
             if (scrollTrack != null) UnityEngine.Object.Destroy(scrollTrack.normal.background);
             if (scrollThumb != null) UnityEngine.Object.Destroy(scrollThumb.normal.background);
             DestroyThemePickerTextures();
+            // The transaction helper has its own outcome after exit. This message
+            // describes completion of the Manager's in-process cleanup only.
+            if (succeeded && !shutdownCompleted)
+            {
+                shutdownCompleted = true;
+                try { LoggerInstance?.Msg("Shutdown completed successfully."); }
+                catch (Exception error) { LogExitWarning("Could not log shutdown completion: " + error.Message); }
+            }
         }
 
         private string hoverExplanation;

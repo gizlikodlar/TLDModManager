@@ -108,7 +108,11 @@ internal static class RepositoryConnectionTests
             VerifyStandaloneOwnershipRecheck(folder);
             VerifyContentArchives(folder);
             VerifyRetainedVariant(folder, asset);
-            if (args.Length > 1) AuditCatalogDependencies(args[1]);
+            if (args.Length > 1)
+            {
+                AuditCatalogDependencies(args[1]);
+                VerifyDependencyCatalogComparison(args[1]);
+            }
         }
         finally
         {
@@ -483,6 +487,47 @@ internal static class RepositoryConnectionTests
             "recovery finds the remaining plan after the first is archived");
         File.Delete(remaining);
         File.Delete(archived);
+    }
+
+    private static void VerifyDependencyCatalogComparison(string snapshotPath)
+    {
+        string json = File.ReadAllText(snapshotPath);
+        using var original = JsonDocument.Parse(json);
+        using var refreshed = JsonDocument.Parse(json);
+        var before = ReleaseChecks.ReadUnifiedEntries(original.RootElement);
+        var after = ReleaseChecks.ReadUnifiedEntries(refreshed.RootElement);
+        Check(!ReferenceEquals(before, after) && ReleaseChecks.SameDependencyCatalog(before, after),
+            "independent parses of the actual catalog have equivalent dependency evidence");
+        int index = after.FindIndex(entry => entry.UnifiedId != null && entry.InspectedAssetAssembly != null);
+        Check(index >= 0, "actual catalog contains an inspected package");
+        var entry = after[index];
+        after[index] = entry with { Description = "Presentation changed", Updated = DateTime.UtcNow };
+        Check(ReleaseChecks.SameDependencyCatalog(before, after), "presentation changes alone do not invalidate dependencies");
+        Changed(entry with { Dependencies = new[] { "DifferentRequiredDependency" } }, "required dependency");
+        Changed(entry with { OptionalDependencies = new[] { "DifferentOptionalDependency" } }, "optional dependency");
+        Changed(entry with { Version = "999.0.0" }, "release version");
+        Changed(entry with { UnifiedId = "different-id" }, "canonical provider identity");
+        Changed(entry with { Repository = "example/different" }, "repository identity");
+        Changed(entry with { Tag = "different-tag" }, "release tag");
+        Changed(entry with { VerifiedContentMembers = new[] { "Different.modcomponent" } }, "content provider");
+        Changed(entry with { CatalogAliases = new[] { "Different alias" } }, "provider alias");
+        Changed(entry with { Plugin = !entry.Plugin }, "provider target");
+        Changed(entry with { Blocked = !entry.Blocked }, "provider eligibility");
+        Changed(entry with { UnifiedReleaseAsset = entry.UnifiedReleaseAsset with { Digest = new string('A', 64) } },
+            "published digest");
+        Changed(entry with { RequiredAssemblyVersions = new() { ["DifferentAssembly"] = new Version(99, 0) } },
+            "minimum assembly version");
+        Changed(entry with { LoaderRequirements = new[] { LoaderVersionRequirement.Parse("99.0.0", true) } },
+            "loader requirement");
+        after[index] = entry;
+        after.RemoveAt(index);
+        Check(!ReleaseChecks.SameDependencyCatalog(before, after), "removed provider invalidates dependencies");
+
+        void Changed(ReleaseChecks.Entry replacement, string field)
+        {
+            after[index] = replacement;
+            Check(!ReleaseChecks.SameDependencyCatalog(before, after), field + " invalidates dependencies");
+        }
     }
 
     private static void VerifyStartupDependencySelection(string folder)
