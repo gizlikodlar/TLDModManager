@@ -351,11 +351,11 @@ See [TESTING.md](TESTING.md) for verification scope and remaining limitations.
 
 ## Special Thanks
 
-A special thank you to **TotallyNotThatAnnoyingZioGuy** for the extensive testing, detailed feedback, and valuable suggestions that helped improve TLD Mod Manager v1.4.4.
+A special thank you to **TotallyNotThatAnnoyingZioGuy** for the extensive testing, detailed feedback, valuable suggestions, and support throughout the development of TLD Mod Manager.
 
-Your time, patience, and contribution to the reliability and usability of this project are greatly appreciated.
+Your contributions have helped improve the reliability, usability, and overall quality of the project.
 
-Thank you for your support!
+Thank you for being a part of this journey!
 
 ## Build and license
 
