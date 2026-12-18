@@ -1,3 +1,8 @@
+# TLD Mod Manager v1.4.6 Hotfix
+
+- Move failed manual dependency installation notices into history and migrate obsolete notices from previous sessions. Clearing history persists across game restarts.
+- Resolve obsolete notifications when dependencies are corrected or their mods are removed. Preserve active dependency and recovery warnings, including while recovery inspection is in progress.
+
 # TLD Mod Manager v1.4.5
 
 - Avoid redundant dependency checks when refreshed catalog and installed mod information have not changed. Necessary checks still run when requirements, installed versions, or providers change.

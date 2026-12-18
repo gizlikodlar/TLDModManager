@@ -1,5 +1,20 @@
 {
     "Current": {
+        "Version": "v1.4.6",
+        "Title": "What's New in v1.4.6",
+        "Items": [
+            {
+                "Title": "Fixed persistent notifications",
+                "Body": "Failed dependency installation attempts appear in history. Obsolete notices from earlier sessions can be cleared and stay cleared after restarting the game."
+            },
+            {
+                "Title": "Reliable active warnings",
+                "Body": "Obsolete warnings are updated when mods are removed or dependencies are resolved. Active dependency and recovery warnings remain available."
+            }
+        ]
+    },
+    "Previous":  [
+    {
         "Version": "v1.4.5",
         "Title": "What's New in v1.4.5",
         "Items": [
@@ -17,7 +32,6 @@
             }
         ]
     },
-    "Previous":  [
     {
         "Version": "v1.4.4",
         "Title": "What's New in v1.4.4",

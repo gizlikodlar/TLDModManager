@@ -1,10 +1,9 @@
-# TLD Mod Manager v1.4.5
+# TLD Mod Manager v1.4.6 Hotfix
 
-This maintenance release improves dependency-check efficiency and provides clearer lifecycle diagnostics.
+This hotfix corrects persistent notifications from earlier failed mod installation attempts.
 
-- **Dependency checks.** Avoid redundant scans when catalog and installed mod information have not changed. Required checks still run when dependencies or installed providers change.
-- **Lifecycle messages.** The MelonLoader console reports successful initialization and shutdown, gameplay entry, and the return to the main menu.
-- **About.** Global Settings includes a refined statement of the project's philosophy.
+- **Notification history.** Failed manual dependency installation attempts are dismissible, and obsolete notices from previous sessions are migrated automatically. Cleared history stays cleared after restarting the game.
+- **Active warnings.** Ongoing dependency problems and recovery warnings remain visible. Notices related to removed mods or resolved dependency problems are updated automatically.
 
 ## Install or update
 

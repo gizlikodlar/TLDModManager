@@ -1,8 +1,8 @@
 # TLD Mod Manager
 
-[![Version](docs/badges/version.svg)](https://github.com/gizlikodlar/TLDModManager/releases/tag/v1.4.5)
+[![Version](docs/badges/version.svg)](https://github.com/gizlikodlar/TLDModManager/releases/tag/v1.4.6)
 [![Total Downloads](https://img.shields.io/github/downloads/gizlikodlar/TLDModManager/TldModManager.dll?label=Total%20Downloads&displayAssetName=false&color=18743a)](https://github.com/gizlikodlar/TLDModManager/releases)
-[![Latest Downloads](https://img.shields.io/github/downloads/gizlikodlar/TLDModManager/v1.4.5/TldModManager.dll?label=Latest%20Downloads&displayAssetName=false&color=28679b)](https://github.com/gizlikodlar/TLDModManager/releases/tag/v1.4.5)
+[![Latest Downloads](https://img.shields.io/github/downloads/gizlikodlar/TLDModManager/v1.4.6/TldModManager.dll?label=Latest%20Downloads&displayAssetName=false&color=28679b)](https://github.com/gizlikodlar/TLDModManager/releases/tag/v1.4.6)
 [![Stars](https://img.shields.io/github/stars/gizlikodlar/TLDModManager.svg?style=flat&label=Stars&labelColor=41454a&color=925c00)](https://github.com/gizlikodlar/TLDModManager/stargazers)
 [![Watchers](https://img.shields.io/github/watchers/gizlikodlar/TLDModManager.svg?style=flat&label=Watchers&labelColor=41454a&color=6741a6)](https://github.com/gizlikodlar/TLDModManager/watchers)
 
@@ -164,7 +164,7 @@ The **Mods** launcher shows separate counts for available updates, changes await
 
 ### Review notifications and toasts
 
-Open the bell to review updates, dependency warnings, package issues and transaction outcomes. Use **View Pending Changes**, **View Verification**, or **View Recovery** when available. **Mark All as Read** clears the unread count. **Resolved** notices can be dismissed individually or removed with **Clear Resolved**. Open a toast for details or dismiss it and find the notice later in **Notifications**.
+Open the bell to review updates, dependency warnings, package issues and transaction outcomes. Use **View Pending Changes**, **View Verification**, or **View Recovery** when available. **Mark All as Read** clears the unread count. Failed manual dependency installation attempts appear in **History**, including obsolete notices from earlier sessions. **Dismiss**, **Clear Resolved**, and **Clear All** remove eligible history. Active dependency and recovery warnings remain available until the underlying issues are addressed. Open a toast for details or dismiss it and find the notice later in **Notifications**.
 
 <img src="docs/images/v1.4.4/notifications.png" width="620" alt="Notifications showing an update batch, file application, and completed Steam restart">
 
