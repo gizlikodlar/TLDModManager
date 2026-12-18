@@ -722,5 +722,9 @@ Referans: yayımlanmış v1.4.4 (c28dfce), DLL SHA-256 `CC3803F6EBD058FF5A93FC80
 - Busy ring için Unity ana iş parçacığında hazırlanan 96 adet 64×64 texture.
 - Yeni sürüm bulunduğunda `RecordSource → DiscoveryDigest` yolundaki cache miss durumunda ana iş parçacığında SHA-256 hesaplama riski.
 
+### v1.4.5 final aday doğrulaması
+
+Kabul edilen `8fd0032` üzerinden yalnızca yayın sürümü ve dokümantasyon tamamlandı. Son v1.4.5 DLL'siyle 259 otomatik kontrol, 26 About yerleşim kontrolü ve izole gerçek oyun açılışı/kapanışı başarılı. Temiz katalog cache'inde bir JSON ve sıfır REST isteği, manuel Refresh ve Verify Packages işlemlerinde birer bağımlılık taraması ölçüldü. 15 saniyelik kararlı gameplay aralığında gereksiz Manager işi, managed HTTP isteği veya GC tahsisi görülmedi. Alt+Tab duraklamasının tarihsel kök nedeni açık; bu konuda üretim kodu değiştirilmedi. Yayımlanmış v1.4.4'ten yeni sürüme kullanıcı tarafından yapılacak gerçek self-update uygulaması yayın sonrası ayrı doğrulanacaktır. Ayrıntılar [FINAL-REGRESSION-v1.4.5.md](FINAL-REGRESSION-v1.4.5.md) dosyasında.
+
 Bu üç madde mevcut denetimde değiştirilmedi. Önceki performans raporu ve ölçümler yerel `a144/lifecycle-perf/PERFORMANCE-AUDIT.md` içerisinde, bu bakımın ham oyun ve yöntem ölçümleri yerel `a145` altında saklanıyor. Test araçları ve test profilleri kaynak commit'ine dahil edilmedi.
 **Kullanıcı profili.** Yalıtılmış test kopyaları kapatıldı. Gerçek Steam DLL'si yayımlanmış v1.4.4 SHA-256 değeriyle aynı kaldı. Başlangıç ve bitişte 4.471 dosya karşılaştırıldı. Yalnız normal oyun açılış/kapanışına ait MainMenuReady, UpdateCheckHistory, Player.log, Player-prev.log ve ShaderRuntimeInfoEvent değişti. Modlar, plugin'ler, kullanıcı ayarları, kaynak bağlantıları, yedekler ve save dosyalarının içerikleri korundu. Test kopyasındaki kullanıcının deneme kurulum ve kaldırma işlemleri gerçek Steam profiline aktarılmadı.

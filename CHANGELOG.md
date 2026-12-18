@@ -1,3 +1,9 @@
+# TLD Mod Manager v1.4.5
+
+- Avoid redundant dependency checks when refreshed catalog and installed mod information have not changed. Necessary checks still run when requirements, installed versions, or providers change.
+- Report successful initialization and shutdown in the MelonLoader console, along with gameplay entry and the return to the main menu.
+- Refine the About page in Global Settings with a new project philosophy paragraph.
+
 # TLD Mod Manager v1.4.4
 
 - Improve package and dependency matching for verified DLLs, plugins, and content packages. Reuse compatible dependencies already installed, and keep experimental releases out of automatic dependency updates.

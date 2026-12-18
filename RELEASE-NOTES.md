@@ -1,10 +1,10 @@
-# TLD Mod Manager v1.4.4
+# TLD Mod Manager v1.4.5
 
-- **Package and dependency reliability.** Improved matching for verified DLLs, plugins, and content packages. Compatible installed dependencies are reused, while experimental releases still require an explicit choice.
-- **Clearer catalog and update status.** Installed Mods shows version and connection status. Manage Mod explains missing verification evidence and offers review for eligible updates. Verified release history supports updates from older managed packages.
-- **Settings, recovery, and restart.** Existing user settings are preserved in supported installs. Recovery can open another retained plan, and restart reports file application and game startup separately. Long installation paths are supported by the file helper.
-- **Installation and interface.** Confirmed installs show download and verification progress. Search supports Backspace and dismissible notices can be cleared individually. Launcher activities transition smoothly and gain a green check when successful.
-- **About.** Global Settings shows the running version, project background, and official repository.
+This maintenance release improves dependency-check efficiency and provides clearer lifecycle diagnostics.
+
+- **Dependency checks.** Avoid redundant scans when catalog and installed mod information have not changed. Required checks still run when dependencies or installed providers change.
+- **Lifecycle messages.** The MelonLoader console reports successful initialization and shutdown, gameplay entry, and the return to the main menu.
+- **About.** Global Settings includes a refined statement of the project's philosophy.
 
 ## Install or update
 

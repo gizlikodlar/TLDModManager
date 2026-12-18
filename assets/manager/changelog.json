@@ -1,5 +1,24 @@
 {
     "Current": {
+        "Version": "v1.4.5",
+        "Title": "What's New in v1.4.5",
+        "Items": [
+            {
+                "Title": "More efficient dependency checks",
+                "Body": "Avoid redundant scans when catalog and installed mod information have not changed. Required checks still run when dependencies or installed providers change."
+            },
+            {
+                "Title": "Lifecycle messages",
+                "Body": "The MelonLoader console reports successful initialization and shutdown, gameplay entry, and the return to the main menu."
+            },
+            {
+                "Title": "About",
+                "Body": "Read the refined statement of the project's philosophy in Global Settings."
+            }
+        ]
+    },
+    "Previous":  [
+    {
         "Version": "v1.4.4",
         "Title": "What's New in v1.4.4",
         "Items": [
@@ -25,7 +44,6 @@
             }
         ]
     },
-    "Previous":  [
                 {
                     "Version": "v1.4.3",
                     "Title": "What's New in v1.4.3",
