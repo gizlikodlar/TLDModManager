@@ -31,6 +31,7 @@ namespace TldModManager
     internal sealed class NotificationStore
     {
         internal const string DeferredExitKey = "exit-deferred";
+        internal const string ManualDependencyPrefix = "manual-dependency:";
         private const int HistoryLimit = 60;
         private const int FileLimit = 4 * 1024 * 1024;
         private readonly string path;
@@ -64,6 +65,8 @@ namespace TldModManager
                         if (!item.Resolved && IsAttemptHistoryKey(item.Key))
                         {
                             item.Resolved = true;
+                            // A previous session's terminal failure should not announce itself again.
+                            item.ToastPending = false;
                             Dirty = true;
                         }
                         if (item.Resolved && item.Key.StartsWith("transaction:", StringComparison.Ordinal)) continue;
@@ -75,14 +78,31 @@ namespace TldModManager
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException) { }
         }
 
-        private static bool IsAttemptHistoryKey(string key) =>
-            key == DeferredExitKey || key.StartsWith("install:", StringComparison.Ordinal);
+        internal static bool IsAttemptHistoryKey(string key) =>
+            key == DeferredExitKey || key.StartsWith("install:", StringComparison.Ordinal) ||
+            key.StartsWith(ManualDependencyPrefix, StringComparison.Ordinal);
 
         private static bool IsOperationFailure(string key) =>
             key.StartsWith("failure:", StringComparison.Ordinal) || key.StartsWith("file-update:", StringComparison.Ordinal);
 
         internal static bool CanDismiss(ManagerNotification item) => item.Resolved || item.Action != "recovery" &&
             (IsOperationFailure(item.Key) || item.Key.StartsWith("catalog:", StringComparison.Ordinal));
+
+        internal static bool CanOpenAction(ManagerNotification item) => !item.Resolved ||
+            item.Action == "dependency-releases" && item.Key.StartsWith(ManualDependencyPrefix, StringComparison.Ordinal);
+
+        internal void ReconcileRemovedOperationFailures(List<ModRow> inventory)
+        {
+            foreach (var item in Items.ToArray())
+            {
+                if (item.Resolved || !IsOperationFailure(item.Key)) continue;
+                string file = item.Key.Substring(item.Key.IndexOf(':') + 1);
+                if (inventory.Exists(row => string.Equals(row.File, file, StringComparison.OrdinalIgnoreCase)))
+                    continue;
+                Set(item.Key, null, null, default);
+                SuppressToast(item.Key);
+            }
+        }
 
         internal bool Set(string key, string title, string detail, NotificationLevel level, string mod = null, string action = null,
             HashSet<string> targets = null, ManualDependencyNotice? dependency = null)

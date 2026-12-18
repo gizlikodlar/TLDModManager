@@ -11,8 +11,7 @@ namespace TldModManager
         private NotificationStore notificationStore;
         private Texture2D bellIcon;
         private Vector2 notificationScroll;
-        private Task<(List<DllPackage.DependencyNotice> Issues,
-            List<(string Key, ManualDependencyNotice Dependency)> Resolved, PackageVerificationReport Verification,
+        private Task<(List<DllPackage.DependencyNotice> Issues, PackageVerificationReport Verification,
             double Milliseconds)> dependencyScan;
         private List<ModRow> scannedDependencyInventory;
         private List<ModRow> dependencyInventory;
@@ -44,7 +43,7 @@ namespace TldModManager
             Notifications.Set(key, title, detail, level, mod, action, targets, dependency);
         }
 
-        private void ReconcileDependencyNotices(List<DllPackage.DependencyNotice> issues)
+        internal static void ReconcileDependencyNotices(NotificationStore notifications, List<DllPackage.DependencyNotice> issues)
         {
             var groups = new Dictionary<string, List<DllPackage.DependencyNotice>>(StringComparer.Ordinal);
             foreach (var issue in issues)
@@ -54,11 +53,15 @@ namespace TldModManager
                 if (!groups.TryGetValue(key, out var group)) groups[key] = group = new();
                 group.Add(issue);
             }
-            foreach (var item in new List<ManagerNotification>(Notifications.Items))
+            foreach (var item in new List<ManagerNotification>(notifications.Items))
                 if (item.Key.StartsWith("dependency:", StringComparison.Ordinal) && !groups.ContainsKey(item.Key))
                 {
-                    if (item.Key.EndsWith("|" + DllPackage.MissingDependency, StringComparison.Ordinal)) Notifications.Remove(item.Key);
-                    else Notifications.Set(item.Key, null, null, default);
+                    if (item.Key.EndsWith("|" + DllPackage.MissingDependency, StringComparison.Ordinal)) notifications.Remove(item.Key);
+                    else
+                    {
+                        notifications.Set(item.Key, null, null, default);
+                        notifications.SuppressToast(item.Key);
+                    }
                 }
             foreach (var item in groups)
             {
@@ -68,7 +71,7 @@ namespace TldModManager
                     " (assembly reference: " + issue.Version + (issue.InstalledVersion == null ? "" :
                     ", installed: " + issue.InstalledVersion) + ")"));
                 lines.Sort(StringComparer.OrdinalIgnoreCase);
-                PublishNotification(item.Key, first.Name + " - " + first.State, "Required by " + string.Join(", ", lines),
+                notifications.Set(item.Key, first.Name + " - " + first.State, "Required by " + string.Join(", ", lines),
                     NotificationLevel.Warning, first.Consumer, "manage");
             }
         }
@@ -99,10 +102,9 @@ namespace TldModManager
                 {
                     var result = dependencyScan.Result;
                     var clock = System.Diagnostics.Stopwatch.StartNew();
-                    ReconcileDependencyNotices(result.Issues);
-                    foreach (var resolved in result.Resolved)
-                        if (Notifications.Items.Exists(item => item.Key == resolved.Key && item.Dependency == resolved.Dependency))
-                            Notifications.Set(resolved.Key, null, null, default);
+                    ReconcileDependencyNotices(Notifications, result.Issues);
+                    if (!result.Verification.Summary.Deferred)
+                        Notifications.ReconcileRemovedOperationFailures(scannedDependencyInventory);
                     ApplyPackageVerificationReport(result.Verification);
                     LoggerInstance.Msg($"Local dependency check: {result.Issues.Count} issues, scan {result.Milliseconds:F1} ms, notification update {clock.Elapsed.TotalMilliseconds:F1} ms.");
                 }
@@ -123,16 +125,13 @@ namespace TldModManager
                 var inventory = scannedDependencyInventory = dependencyInventory;
                 var verification = dependencyVerification;
                 var pending = dependencyPendingPaths;
-                var manual = Notifications.Items.FindAll(item => !item.Resolved && item.Dependency != null)
-                    .ConvertAll(item => (item.Key, Dependency: item.Dependency.Value));
                 var token = shutdown.Token;
                 dependencyActivityId = StartLauncherActivity(DependencyActivity);
                 dependencyScan = Task.Run(() =>
                 {
                     var clock = System.Diagnostics.Stopwatch.StartNew();
                     var issues = DllPackage.InspectActiveDependencies(inventory, cached, token);
-                    var resolved = manual.FindAll(item => inventory.Exists(row => SatisfiesManualDependency(row, item.Dependency)));
-                    return (issues, resolved, PackageVerificationReport.Create(verification, inventory, pending, issues),
+                    return (issues, PackageVerificationReport.Create(verification, inventory, pending, issues),
                         clock.Elapsed.TotalMilliseconds);
                 }, token);
             }
@@ -183,8 +182,8 @@ namespace TldModManager
             else PublishNotification("pending", "Restart required",
                 $"{changes.Count} pending {(changes.Count == 1 ? "change requires" : "changes require")} a game restart. " +
                 string.Join("; ", changes), NotificationLevel.Information, action: "pending");
-            PublishNotification("recovery", RecoveryTitle, !HasPendingRecovery ||
-                recoveryInspection != null || recoveryReport?.Status == "Completed"
+            if (recoveryChecked && recoveryInspection == null)
+                PublishNotification("recovery", RecoveryTitle, !HasPendingRecovery || recoveryReport?.Status == "Completed"
                 ? null : recoveryReport?.Status == "PreflightFailed"
                     ? "Validation stopped before any mod files were applied. Review the retained transaction."
                     : "Review the transaction before applying new changes.",
@@ -198,26 +197,6 @@ namespace TldModManager
                 nextNotificationSave = Time.unscaledTime + 5;
                 SaveNotifications();
             }
-        }
-
-        internal static bool SatisfiesManualDependency(ModRow row, ManualDependencyNotice dependency)
-        {
-            if (row.State != ModState.Enabled || !row.RegisteredAtScan || !row.LoadedModule.HasValue || !File.Exists(row.Path) ||
-                string.IsNullOrWhiteSpace(dependency.Name) ||
-                Inventory.IsPluginPath(row.Path) != dependency.Plugin ||
-                (!string.Equals(row.Name, dependency.Name, StringComparison.OrdinalIgnoreCase) &&
-                 !string.Equals(row.RepositoryIdentity?.Assembly, dependency.Name, StringComparison.OrdinalIgnoreCase)))
-                return false;
-            if (dependency.File?.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) == true &&
-                !string.Equals(row.File, dependency.File, StringComparison.OrdinalIgnoreCase)) return false;
-            if (dependency.MinimumAssemblyVersion == null) return true;
-            try
-            {
-                return Version.TryParse(dependency.MinimumAssemblyVersion, out var minimum) &&
-                    System.Reflection.AssemblyName.GetAssemblyName(row.Path).Version >= minimum;
-            }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException or BadImageFormatException)
-            { return false; }
         }
 
         private void ReportRestartMenuReady()
@@ -398,7 +377,7 @@ namespace TldModManager
                     Text(new Rect(0, y, contentWidth - 8, 30), (!item.Read ? "*  " : "") + item.Title, 20, color, true);
                     Text(new Rect(0, y + 28, contentWidth, 23),
                         item.Level + "  |  " + item.Time.ToLocalTime().ToString("g") +
-                        (item.Resolved ? "  |  Resolved" : "  |  Active"), 15, Muted);
+                        (item.Resolved ? NotificationStore.IsAttemptHistoryKey(item.Key) ? "  |  History" : "  |  Resolved" : "  |  Active"), 15, Muted);
                     var text = item.Detail.Length > 255 ? item.Detail.Substring(0, 254) + "..." : item.Detail;
                     Note(new Rect(0, y + 53, contentWidth, 44), text, Ink);
                     if (!item.Read && Control(new Rect(0, y + 98, 130, 28), "Mark as read", Muted, size: 15))
@@ -413,7 +392,7 @@ namespace TldModManager
                     };
                     bool canDismiss = NotificationStore.CanDismiss(item);
                     float actionRight = canDismiss ? contentWidth - 118 : contentWidth;
-                    if (!item.Resolved && action != null && Control(new Rect(actionRight - 164, y + 98, 164, 28),
+                    if (NotificationStore.CanOpenAction(item) && action != null && Control(new Rect(actionRight - 164, y + 98, 164, 28),
                         action, Green, size: 15)) OpenNotification(item);
                     if (canDismiss && Control(new Rect(contentWidth - 110, y + 98, 110, 28), "Dismiss", Muted, size: 15))
                     {

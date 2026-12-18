@@ -1571,10 +1571,9 @@ namespace TldModManager
                 var dependency = new ManualDependencyNotice(manual.RequiredName, manual.Entry.File,
                     manual.MinimumAssemblyVersion, manual.Entry.Plugin, repo);
                 string version = manual.MinimumAssemblyVersion is string minimum ? " (assembly " + minimum + ")" : "";
-                PublishNotification("manual-dependency:" + name + "|" + manual.RequiredName, "Manual dependency installation required",
+                PublishNotification(NotificationStore.ManualDependencyPrefix + name + "|" + manual.RequiredName, "Manual dependency installation required",
                     name + " requires " + manual.RequiredName + version + ". " + manual.Message,
                     NotificationLevel.Warning, name, repo == null ? null : "dependency-releases", dependency: dependency);
-                dependencyScanRequested = true;
             }
             else if (countInstallFailure)
                 PublishNotification("install:" + name, "Mod installation blocked", FriendlyError(error),

@@ -75,6 +75,7 @@ internal static class RepositoryConnectionTests
         try
         {
             VerifyNotificationDismissal(folder);
+            VerifyPersistentNotificationLifecycle(folder);
             VerifyRetainedPlanSelection(folder);
             VerifyStartupDependencySelection(folder);
             VerifyOwnedStandaloneSuccessor(folder);
@@ -123,6 +124,8 @@ internal static class RepositoryConnectionTests
             File.Delete(Path.Combine(folder, "RequiredContent.modcomponent"));
             foreach (string name in new[] { "Fixture.modcomponent", "content.zip", "wrapped.zip", "wrapped.zip.content.stage", "variant.stage" })
                 File.Delete(Path.Combine(folder, name));
+            File.Delete(Path.Combine(folder, "dependency-notifications.json"));
+            File.Delete(Path.Combine(folder, "persistent-notifications.json"));
             Directory.Delete(folder);
         }
         Console.WriteLine($"{passed}/{passed} passed");
@@ -551,6 +554,57 @@ internal static class RepositoryConnectionTests
         var graph = DllPackage.ReadDependencies(rows, new());
         Check(graph.DependentsInRemovalOrder(enabled).Contains(consumer) && !graph.DependentsInRemovalOrder(disabled).Contains(consumer),
             "uninstall and startup resolve the same active copy");
+
+        var store = new NotificationStore(Path.Combine(folder, "dependency-notifications.json"));
+        ManagerMod.ReconcileDependencyNotices(store, notices);
+        var warning = store.Items.Find(item => item.Key.StartsWith("dependency:", StringComparison.Ordinal));
+        Check(warning != null && !warning.Resolved && !NotificationStore.CanDismiss(warning),
+            "a real installed dependency mismatch remains actionable");
+        store.Save();
+        store = new NotificationStore(Path.Combine(folder, "dependency-notifications.json"));
+        ManagerMod.ReconcileDependencyNotices(store, notices);
+        store.ClearAll();
+        Check(store.Items.Exists(item => item.Key == warning.Key && !item.Resolved),
+            "a persisted dependency mismatch survives startup reconciliation and Clear All");
+        rows[1] = Provider("AuditProvider.dll", "2.0.0.0", ModState.Enabled);
+        ManagerMod.ReconcileDependencyNotices(store, DllPackage.InspectActiveDependencies(rows, new(), CancellationToken.None));
+        Check(store.Items.Exists(item => item.Key == warning.Key && item.Resolved && !item.ToastPending),
+            "a compatible provider upgrade moves the real warning to history");
+        rows[1] = enabled;
+        ManagerMod.ReconcileDependencyNotices(store, DllPackage.InspectActiveDependencies(rows, new(), CancellationToken.None));
+        Check(store.Items.Exists(item => item.Key == warning.Key && !item.Resolved && item.ToastPending),
+            "a later genuine mismatch creates a fresh alert");
+        rows.Remove(consumer);
+        ManagerMod.ReconcileDependencyNotices(store, DllPackage.InspectActiveDependencies(rows, new(), CancellationToken.None));
+        Check(store.Items.Exists(item => item.Key == warning.Key && item.Resolved && !item.ToastPending),
+            "removing the dependent resolves the last active mismatch");
+        store.ClearAll();
+        store.Save();
+        store = new NotificationStore(Path.Combine(folder, "dependency-notifications.json"));
+        ManagerMod.ReconcileDependencyNotices(store, DllPackage.InspectActiveDependencies(rows, new(), CancellationToken.None));
+        Check(store.Items.Count == 0, "a cleared dependency warning does not return on restart after consumer removal");
+
+        rows.Clear();
+        rows.Add(consumer);
+        var missing = DllPackage.InspectActiveDependencies(rows, new(), CancellationToken.None);
+        var summary = new DllPackage.PackageVerificationSummary(0, 0, 0, false);
+        var report = PackageVerificationReport.Create(summary, rows, null, missing);
+        ManagerMod.ReconcilePackageVerificationNotification(store, report, true);
+        Check(report.MissingDependencies == 1 && store.Items.Exists(item => item.Key == "package-verification" && !item.Resolved),
+            "an actually missing installed dependency remains an active package verification warning");
+        store.Save();
+        store = new NotificationStore(Path.Combine(folder, "dependency-notifications.json"));
+        var deferred = PackageVerificationReport.Create(summary with { Deferred = true }, rows, null, null);
+        ManagerMod.ReconcilePackageVerificationNotification(store, deferred, true);
+        store.ClearAll();
+        Check(store.Items.Exists(item => item.Key == "package-verification" && !item.Resolved),
+            "deferred verification and Clear All never erase a genuine missing dependency");
+        rows.Add(Provider("AuditProvider.dll", "2.0.0.0", ModState.Enabled));
+        report = PackageVerificationReport.Create(summary, rows, null, DllPackage.InspectActiveDependencies(rows, new(), CancellationToken.None));
+        ManagerMod.ReconcilePackageVerificationNotification(store, report, false);
+        Check(report.MissingDependencies == 0 && !store.Items.Exists(item => item.Key == "package-verification"),
+            "successful dependency installation clears the aggregate warning using the real graph");
+        store.Save();
     }
 
     private static void VerifyAlternativeFolderNames()
@@ -853,6 +907,76 @@ internal static class RepositoryConnectionTests
             Check(!store.Items.Contains(failed), "dismissing resolved history removes its record");
         }
         finally { File.Delete(path); }
+    }
+
+    private static void VerifyPersistentNotificationLifecycle(string folder)
+    {
+        string path = Path.Combine(folder, "persistent-notifications.json");
+        string firstKey = NotificationStore.ManualDependencyPrefix + "Audit consumer|AssemblyProvider";
+        string secondKey = NotificationStore.ManualDependencyPrefix + "Content consumer|contentprovider";
+        var assembly = new ManualDependencyNotice("AssemblyProvider", "Provider.dll", "2.0.0.0", false, "example/provider");
+        var content = new ManualDependencyNotice("contentprovider", "Provider.zip", null, false, "example/content");
+        var originalTime = DateTimeOffset.UtcNow.AddDays(-1);
+        ManagerNotification Legacy(string key, ManualDependencyNotice dependency) => new()
+        {
+            Key = key, Title = "Manual dependency installation required", Detail = "The candidate was rejected.",
+            Level = NotificationLevel.Warning, Action = "dependency-releases", Dependency = dependency,
+            Time = originalTime, Read = false, ToastPending = true
+        };
+        File.WriteAllText(path, JsonSerializer.Serialize(new NotificationStore.Snapshot
+        {
+            Items = new() { Legacy(firstKey, assembly), Legacy(secondKey, content), new ManagerNotification
+            {
+                Key = "recovery", Title = "Recovery required", Detail = "Retained plan", Action = "recovery",
+                Level = NotificationLevel.Error, Time = originalTime, ToastPending = true
+            } }
+        }));
+
+        var store = new NotificationStore(path);
+        var historical = store.Items.FindAll(item => item.Key.StartsWith(NotificationStore.ManualDependencyPrefix, StringComparison.Ordinal));
+        Check(historical.Count == 2 && historical.TrueForAll(item => item.Resolved && !item.ToastPending && item.Time == originalTime),
+            "legacy manual assembly and content failures migrate quietly to history on startup");
+        Check(store.Dirty && historical.TrueForAll(item => NotificationStore.CanDismiss(item) && NotificationStore.CanOpenAction(item)),
+            "legacy history remains dismissible and retains the dependency release link");
+        Check(store.Items.Exists(item => item.Key == firstKey && item.Dependency == assembly) &&
+            store.Items.Exists(item => item.Key == secondKey && item.Dependency == content), "migration preserves both dependency records");
+        store.Save();
+        store = new NotificationStore(path);
+        Check(!store.Dirty && store.Items.Find(item => item.Key == firstKey).Resolved, "migration persists across another startup");
+        store.ClearAll();
+        store.Save();
+        store = new NotificationStore(path);
+        Check(store.VisibleItems.Count == 1 && store.VisibleItems[0].Key == "recovery" && !store.VisibleItems[0].Resolved,
+            "Clear All persists removal of both stale failures and retains active recovery");
+        Check(store.Set(firstKey, "Manual dependency installation required", "Candidate failed again.", NotificationLevel.Warning,
+            action: "dependency-releases", dependency: assembly), "an explicit new failed attempt creates fresh history");
+        var retry = store.Items.Find(item => item.Key == firstKey);
+        Check(retry.Resolved && !retry.Read && retry.ToastPending && NotificationStore.CanOpenAction(retry),
+            "fresh failed attempt keeps its warning and release link without becoming an active dependency condition");
+        store.ClearAll();
+        store.Save();
+        store = new NotificationStore(path);
+        Check(!store.Items.Exists(item => item.Key == firstKey), "cleared retry history does not reappear in a new session");
+
+        store.Set("failure:Removed.dll", "Mod operation failed", "Update blocked", NotificationLevel.Error, action: "details");
+        store.Set("file-update:Disabled.dll", "Mod update blocked", "Local file rejected", NotificationLevel.Error, action: "manage");
+        store.Set("catalog:unified", "Catalog unavailable", "HTTP 503", NotificationLevel.Warning);
+        store.Set("pending", "Restart required", "Pending changes", NotificationLevel.Information, action: "pending");
+        store.Save();
+        store = new NotificationStore(path);
+        store.ReconcileRemovedOperationFailures(new() { new("Installed disabled", "1.0.0", "Disabled.dll", ModState.Disabled, null) });
+        Check(store.Items.Exists(item => item.Key == "failure:Removed.dll" && item.Resolved && !item.ToastPending),
+            "a previous session's operation error resolves when its mod is no longer installed");
+        Check(store.Items.Exists(item => item.Key == "file-update:Disabled.dll" && !item.Resolved),
+            "a disabled installed mod retains its existing operation error");
+        Check(store.Items.FindAll(item => item.Key is "recovery" or "pending" or "catalog:unified").TrueForAll(item => !item.Resolved),
+            "inventory reconciliation leaves recovery, restart and catalog conditions active");
+        store.Set("file-update:Disabled.dll", null, null, default);
+        store.ClearAll();
+        store.Save();
+        store = new NotificationStore(path);
+        Check(store.Items.Count == 3 && store.Items.TrueForAll(item => !item.Resolved),
+            "successful retry and removal history stay cleared across sessions while active conditions remain");
     }
 
     private static void VerifyPublishedSourceIdentity()
