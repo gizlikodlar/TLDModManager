@@ -360,7 +360,7 @@ Mod Manager reports successful initialization, gameplay entry, main-menu restora
 - **Refresh is waiting for GitHub.** Check [GitHub API Quota](#github-api-quota) for the reset time. Cached results can remain usable, and a signed-in account has its own quota.
 - **The game stops before the main menu.** Close the game and check `MelonLoader/Latest.log`. If the issue followed a Manager update, use [Offline Recovery](RECOVERY.md).
 
-### MelonLoader does not start (Steam on Windows)
+### MelonLoader Not Loading (Steam)
 
 If The Long Dark fails to launch after installing MelonLoader, or launches without the loader, try the alternative proxy filename below. This workaround was verified with MelonLoader 0.7.2 on our Steam installation. Use it only if the standard installation fails.
 
@@ -368,8 +368,9 @@ If The Long Dark fails to launch after installing MelonLoader, or launches witho
 2. In your Steam Library, right-click **The Long Dark > Manage > Browse local files**.
 3. Find MelonLoader's `version.dll` next to `tld.exe`. Enable **File name extensions** in File Explorer if necessary.
 4. Rename `version.dll` to `winhttp.dll`. If `winhttp.dll` already exists, verify which file belongs to MelonLoader before making changes. If MelonLoader already uses `winhttp.dll`, leave it in place. Keep a single MelonLoader proxy in the game folder and preserve unrelated files.
-5. Launch the game through Steam. Check that MelonLoader initializes in its console or in the newly written `MelonLoader/Latest.log`. The **Mods** button should appear after the main menu finishes loading.
-6. If the workaround fails, close the game, restore the original filename and review the loader log for further errors.
+5. Restart The Long Dark through Steam.
+6. Check that the MelonLoader console opens and displays its startup messages. If the console is hidden, confirm initialization in the newly written `MelonLoader/Latest.log`. The **Mods** button should appear after the main menu finishes loading.
+7. If the workaround fails, close the game, restore the original filename and review the loader log for further errors.
 
 MelonLoader supports both proxy filenames on Windows, as documented in its [proxy DLL section](https://github.com/LavaGang/MelonLoader/blob/v0.7.2/README.md#proxies). The same rename was reported for The Long Dark in [MelonLoader issue #1188](https://github.com/LavaGang/MelonLoader/issues/1188).
 
