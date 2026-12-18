@@ -5,7 +5,8 @@ namespace TldModManager
     public sealed partial class ManagerMod
     {
         private const string AboutHeading = "Human Creativity Meets Artificial Intelligence";
-        private const string AboutMotto = "Driven by curiosity. Guided by human decisions. Empowered by AI.";
+        private const string AboutPhilosophy = "Innovation begins where the comfort of tradition ends. New tools do not diminish human creativity; they can amplify it, accelerate innovation, and turn imagination into reality. The refusal to explore them, however, may limit what we are capable of achieving.";
+        private const string AboutMotto = "Driven by curiosity.\nGuided by human decisions.\nEmpowered by AI.";
         private const string AboutAffiliation = "An independent community project. Not affiliated with Hinterland Studio.";
         private const string AboutRepository = "https://github.com/gizlikodlar/TLDModManager";
         private static readonly string[] AboutParagraphs =
@@ -17,9 +18,9 @@ namespace TldModManager
         };
 
         private string aboutVersionLabel;
-        private GUIStyle aboutAuthorStyle, aboutMottoStyle, aboutAffiliationStyle;
+        private GUIStyle aboutAuthorStyle, aboutPhilosophyStyle, aboutMottoStyle, aboutAffiliationStyle;
         private float measuredAboutWidth;
-        private float aboutHeadingHeight, aboutMottoHeight, aboutAffiliationHeight;
+        private float aboutHeadingHeight, aboutPhilosophyHeight, aboutMottoHeight, aboutAffiliationHeight;
         private readonly float[] aboutParagraphHeights = new float[AboutParagraphs.Length];
 
         private void DrawAbout(Rect viewport)
@@ -32,6 +33,7 @@ namespace TldModManager
             var heading = wrappedSettingTitleStyle ??=
                 new GUIStyle(LabelStyle(21, true, TextAnchor.UpperLeft)) { wordWrap = true };
             aboutAuthorStyle ??= new GUIStyle(LabelStyle(19, false, TextAnchor.MiddleCenter)) { richText = true };
+            aboutPhilosophyStyle ??= new GUIStyle(NoteStyle()) { fontStyle = FontStyle.Italic };
             aboutMottoStyle ??= new GUIStyle(LabelStyle(18, false, TextAnchor.UpperCenter))
                 { fontStyle = FontStyle.Italic, wordWrap = true };
             aboutAffiliationStyle ??= new GUIStyle(LabelStyle(16, false, TextAnchor.UpperCenter)) { wordWrap = true };
@@ -41,6 +43,7 @@ namespace TldModManager
                 aboutHeadingHeight = NoteHeight(AboutHeading, width, heading);
                 for (int index = 0; index < AboutParagraphs.Length; index++)
                     aboutParagraphHeights[index] = NoteHeight(AboutParagraphs[index], width);
+                aboutPhilosophyHeight = NoteHeight(AboutPhilosophy, width, aboutPhilosophyStyle);
                 aboutMottoHeight = NoteHeight(AboutMotto, width, aboutMottoStyle);
                 aboutAffiliationHeight = NoteHeight(AboutAffiliation, width, aboutAffiliationStyle);
             }
@@ -48,6 +51,7 @@ namespace TldModManager
             float bodyTop = headingTop + aboutHeadingHeight + paragraphGap;
             float bodyEnd = bodyTop;
             foreach (float height in aboutParagraphHeights) bodyEnd += height + paragraphGap;
+            bodyEnd += aboutPhilosophyHeight + paragraphGap;
             float mottoTop = bodyEnd + 22;
             float linkTop = mottoTop + aboutMottoHeight + 37;
             float affiliationTop = linkTop + 39;
@@ -68,6 +72,7 @@ namespace TldModManager
                     Note(new Rect(inset, bodyTop, width, height), AboutParagraphs[index], Ink);
                     bodyTop += height + paragraphGap;
                 }
+                Note(new Rect(inset, bodyTop, width, aboutPhilosophyHeight), AboutPhilosophy, Ink, aboutPhilosophyStyle);
                 Rule(inset, bodyEnd, width);
                 Note(new Rect(inset, mottoTop, width, aboutMottoHeight), AboutMotto, Ink, aboutMottoStyle);
                 Rule(inset, linkTop - 18, width);
