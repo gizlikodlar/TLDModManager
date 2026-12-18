@@ -18,9 +18,9 @@ The previous maintenance candidate completed 280 automated checks, including 21 
 | Artifact | SHA-256 |
 | --- | --- |
 | TldModManager.dll | 00721046dfce381a46137b8801fe3bf61468a3fb76cf159c8eb0f3123604887c |
-| TLDModManager-v1.4.6.zip | 45383d747f6a7b0d0a202a5e3910dd65ad566ff33c0ac742c0251dfc1c402431 |
-| TLDModManager-v1.4.6-offline-recovery.zip | 4f1f49b2877e5a716e26ac37eb94b78af251fda3cbc16e29d975ac4a8b476810 |
+| TLDModManager-v1.4.6.zip | df0feedbb22b970cbf4911edeb46bf79e8ba046c5715a968b01efc098373a2c0 |
+| TLDModManager-v1.4.6-offline-recovery.zip | 2f04ed9268a3b3ebfbb2f3b15f3bc2709f7d5c38605ccb62758524d871808e56 |
 
-The installed stable DLL matches the frozen distribution DLL. ZIP entries are allowlisted and individually verified. The offline recovery ZIP is byte-identical to the v1.4.5 recovery archive. Embedded SharpCompress and MelonLoader optional-dependency metadata were checked. The binary and archive contents passed a known credential, private-key and local development path pattern scan. No fixtures, temporary test catalogs, or user data are included in the release.
+The installed stable DLL matches the frozen distribution DLL. ZIP entries are allowlisted and individually verified. Both ZIPs include the updated Third-Party Rights wording in LICENSE. The offline recovery guide and script match the v1.4.5 archive byte for byte. Embedded SharpCompress and MelonLoader optional-dependency metadata were checked. The binary and archive contents passed a known credential, private-key and local development path pattern scan. No fixtures, temporary test catalogs, or user data are included in the release.
 
 The real v1.4.5 to v1.4.6 GitHub self-update and production catalog verification follow publication. Their outcomes are recorded separately when completed.
