@@ -9,6 +9,7 @@ namespace TldModManager
     public sealed partial class ManagerMod
     {
         private bool leftMainMenu;
+        private bool gameplayModeEntered;
         private bool menuEntryPreparing;
         private bool menuPackageVerificationQueued;
         private const double MenuEntryLauncherTimeoutSeconds = 30;
@@ -27,6 +28,14 @@ namespace TldModManager
 
         public override void OnSceneWasUnloaded(int buildIndex, string sceneName) => HandleMenuTransition(sceneLoad: true);
 
+        public override void OnSceneWasInitialized(int buildIndex, string sceneName)
+        {
+            if (!menuSeen || gameplayModeEntered || Il2Cpp.GameManager.IsMainMenuActive() ||
+                !Il2Cpp.GameManager.GetPlayerObject()) return;
+            gameplayModeEntered = true;
+            LoggerInstance.Msg(MelonLoader.Logging.ColorARGB.LightBlue, "Gameplay mode entered. Manager idle.");
+        }
+
         private void UpdateAutomaticRefresh()
         {
             if (!menuSeen)
@@ -39,6 +48,11 @@ namespace TldModManager
             if (leftMainMenu)
             {
                 leftMainMenu = false;
+                if (gameplayModeEntered)
+                {
+                    gameplayModeEntered = false;
+                    LoggerInstance.Msg(MelonLoader.Logging.ColorARGB.LightBlue, "Main menu restored. Manager active.");
+                }
                 StartMenuEntryRefresh("return to main menu");
             }
             CompleteInventoryRefresh();
