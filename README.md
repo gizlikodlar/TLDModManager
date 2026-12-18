@@ -349,6 +349,14 @@ See [TESTING.md](TESTING.md) for verification scope and remaining limitations.
 - **Refresh is waiting for GitHub.** Check [GitHub API Quota](#github-api-quota) for the reset time. Cached results can remain usable, and a signed-in account has its own quota.
 - **The game stops before the main menu.** Close the game and check `MelonLoader/Latest.log`. If the issue followed a Manager update, use [Offline Recovery](RECOVERY.md).
 
+## Special Thanks
+
+A special thank you to **TotallyNotThatAnnoyingZioGuy** for the extensive testing, detailed feedback, and valuable suggestions that helped improve TLD Mod Manager v1.4.4.
+
+Your time, patience, and contribution to the reliability and usability of this project are greatly appreciated.
+
+Thank you for your support!
+
 ## Build and license
 
 Use PowerShell with a local The Long Dark installation containing MelonLoader and its generated IL2CPP assemblies. Run `Build.ps1` with a .NET SDK installed. For a custom installation supply `-GameDir`, `-RuntimeDir` or `-Compiler`. Use `-ModSettingsDll` if the build reference is stored outside the default game location. Output is written to `dist/TldModManager.dll`.
