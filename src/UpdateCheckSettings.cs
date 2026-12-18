@@ -44,7 +44,7 @@ namespace TldModManager
             if (succeeded && !initializationCompleted)
             {
                 initializationCompleted = true;
-                LoggerInstance.Msg("Initialization completed successfully.");
+                LoggerInstance.Msg(MelonLoader.Logging.ColorARGB.LightGreen, "Initialization completed successfully.");
             }
         }
 

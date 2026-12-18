@@ -642,7 +642,7 @@ namespace TldModManager
             if (succeeded && !shutdownCompleted)
             {
                 shutdownCompleted = true;
-                try { LoggerInstance?.Msg("Shutdown completed successfully."); }
+                try { LoggerInstance?.Msg(MelonLoader.Logging.ColorARGB.LightGreen, "Shutdown completed successfully."); }
                 catch (Exception error) { LogExitWarning("Could not log shutdown completion: " + error.Message); }
             }
         }
