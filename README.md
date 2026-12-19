@@ -30,13 +30,13 @@ The reference setup is [The Long Dark](https://store.steampowered.com/app/305620
 
 ### Installing Mod Manager with existing mods
 
-You can keep your existing mods, plugins, settings and saves when installing Mod Manager for the first time. At the main menu, Mod Manager detects installed mods and eligible plugins, reads available version and dependency information, and checks for updates when it can reliably identify their sources.
+Mod Manager automatically detects existing mods and eligible plugins and checks for updates when their sources can be reliably identified. Existing settings and saves can be retained.
 
-Supported installations, updates, reinstalls and imports establish package ownership records when they complete successfully. Previously installed packages may appear as **Unverified or unmanaged** in **Verify Packages** if the available evidence is insufficient for full package integrity checks or repair.
+Mods consisting of a single DLL can generally be used with their existing installation. Mods that include additional files alongside their DLL may lack verified package ownership, which can affect updates, uninstall and repair operations. Packages without sufficient ownership evidence may appear as **Unverified or unmanaged** in **Verify Packages**.
 
-**Recommended for full package management.** Install supported mods through Mod Manager whenever possible, especially multi-file packages. For an existing multi-file package without verified ownership, we recommend reinstalling that specific mod through **Browse Mods** if its package is supported. Back up your settings and saves and follow the publisher's instructions to remove the previous installation safely before reinstalling.
+**Recommended.** For the best experience, reinstall your supported mods through Mod Manager, especially multi-file packages. This allows Mod Manager to record the package contents and file ownership from the beginning. Back up your settings and saves, follow the publisher's instructions to remove the previous installation safely, and reinstall through **Browse Mods**.
 
-For eligible packages, **Import into Mod Manager** or **Review ModComponent Import** provides an alternative for verifying and retaining existing files. Packages that require manual installation can continue to be maintained using the publisher's instructions.
+Eligible packages can also be imported using **Import into Mod Manager** or **Review ModComponent Import** when available. Follow the publisher's installation instructions for packages that require manual installation.
 
 ### Update an existing installation
 
