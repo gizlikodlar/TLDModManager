@@ -34,7 +34,9 @@ You can keep your existing mods, plugins, settings and saves when installing Mod
 
 Supported installations, updates, reinstalls and imports establish package ownership records when they complete successfully. Previously installed packages may appear as **Unverified or unmanaged** in **Verify Packages** if the available evidence is insufficient for full package integrity checks or repair.
 
-For eligible multi-file packages, open **Manage Mod** and select **Import into Mod Manager** when available to verify the existing files against the publisher's archive. Eligible ModComponent content may offer **Review ModComponent Import**. If import is unavailable or verification fails, full package management may require reinstalling that specific mod through **Browse Mods**, provided its package is supported. Follow the publisher's instructions to remove the previous installation safely and preserve user settings and saves before reinstalling. Packages that require manual installation can continue to be maintained using the publisher's instructions.
+**Recommended for full package management.** Install supported mods through Mod Manager whenever possible, especially multi-file packages. For an existing multi-file package without verified ownership, we recommend reinstalling that specific mod through **Browse Mods** if its package is supported. Back up your settings and saves and follow the publisher's instructions to remove the previous installation safely before reinstalling.
+
+For eligible packages, **Import into Mod Manager** or **Review ModComponent Import** provides an alternative for verifying and retaining existing files. Packages that require manual installation can continue to be maintained using the publisher's instructions.
 
 ### Update an existing installation
 
