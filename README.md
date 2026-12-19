@@ -28,6 +28,14 @@ The reference setup is [The Long Dark](https://store.steampowered.com/app/305620
 3. Compare the DLL or ZIP with `SHA256SUMS.txt` from the same release. In PowerShell, run `Get-FileHash -Algorithm SHA256 .\TldModManager.dll`. Substitute the ZIP filename to check the archive.
 4. Put one copy of the verified DLL in the game's `Mods` folder. Launch the game and select **Mods** in the lower-right corner of the main menu.
 
+### Installing Mod Manager with existing mods
+
+You can keep your existing mods, plugins, settings and saves when installing Mod Manager for the first time. At the main menu, Mod Manager detects installed mods and eligible plugins, reads available version and dependency information, and checks for updates when it can reliably identify their sources.
+
+Supported installations, updates, reinstalls and imports establish package ownership records when they complete successfully. Previously installed packages may appear as **Unverified or unmanaged** in **Verify Packages** if the available evidence is insufficient for full package integrity checks or repair.
+
+For eligible multi-file packages, open **Manage Mod** and select **Import into Mod Manager** when available to verify the existing files against the publisher's archive. Eligible ModComponent content may offer **Review ModComponent Import**. For packages whose ownership cannot be established, follow the publisher's instructions for maintenance.
+
 ### Update an existing installation
 
 **v1.4.1 and v1.4.2.** These versions can show **Update available** while leaving the **Update** button unavailable. Use the manual update steps if your version cannot queue or apply the update.
