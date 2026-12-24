@@ -357,7 +357,8 @@ namespace TldModManager
             ReadPackageLineage(file, digest, archive, plugin, false, null, out _);
 
         private static string ReadPackageLineage(string file, string digest, ArchiveLayout archive, bool plugin,
-            bool readSource, string repository, out PackageSourceReceipt source)
+            bool readSource, string repository, out PackageSourceReceipt source,
+            string requiredReceiptHash = null)
         {
             source = null;
             string store = Path.Combine(Root, "PackageStore");
@@ -368,13 +369,15 @@ namespace TldModManager
             string prefix = PackageRecordPrefix(target, digest);
             string id = null;
             bool conflictingSource = false;
+            bool matchedReceipt = requiredReceiptHash == null;
             foreach (string path in Directory.EnumerateFiles(store, prefix + "-*.json"))
             {
                 var info = new FileInfo(path);
                 if (info.Length > 256 * 1024 || (info.Attributes & FileAttributes.ReparsePoint) != 0)
                     throw new IOException("The package history record is unsafe.");
                 byte[] bytes = File.ReadAllBytes(path);
-                string expected = prefix + "-" + Convert.ToHexString(SHA256.HashData(bytes)) + ".json";
+                string recordHash = Convert.ToHexString(SHA256.HashData(bytes));
+                string expected = prefix + "-" + recordHash + ".json";
                 if (!string.Equals(info.Name, expected, StringComparison.OrdinalIgnoreCase))
                     throw new IOException("The package history record failed its integrity check.");
                 var record = JsonSerializer.Deserialize<ManagedPackageManifest>(Encoding.UTF8.GetString(bytes).TrimStart('\uFEFF'));
@@ -394,10 +397,11 @@ namespace TldModManager
                     conflictingSource |= source != null && !source.SameRelease(record.Source);
                     source = record.Source;
                 }
+                matchedReceipt |= recordHash == requiredReceiptHash;
                 id = record.PackageId;
             }
             if (conflictingSource) source = null;
-            return id;
+            return matchedReceipt ? id : null;
         }
 
         private static bool ValidStoredSource(PackageSourceReceipt source, string tag, string digest) =>
@@ -429,22 +433,30 @@ namespace TldModManager
                 row.File == null || !SafeArchiveSegment(row.File)) return false;
             try
             {
-                string path = Path.Combine(Root, "PackageInventory", "plugin-" + row.File + ".json");
-                if (!File.Exists(path)) return false;
-                CheckImportPath(path);
-                var info = new FileInfo(path);
-                if (info.Length > 256 * 1024) return false;
-                var receipt = JsonSerializer.Deserialize<ManagedPackageManifest>(File.ReadAllText(path).TrimStart('\uFEFF'));
-                string digest = DiscoveryDigest(row.Path);
-                return receipt.SchemaVersion == 1 && receipt.Plugin && receipt.PackageId?.Length == 64 &&
-                    receipt.Members?.Count == 1 &&
-                    receipt.Members[0].Role == "EntryPoint" &&
-                    string.Equals(receipt.Members[0].Target, row.File, StringComparison.OrdinalIgnoreCase) &&
-                    receipt.Members[0].Hash == digest && receipt.Version == row.Version &&
-                    ReadPackageLineage(row.File, digest, null, plugin: true) == receipt.PackageId;
+                ReadActivePluginManifest(row);
+                return true;
             }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or ArgumentException)
-            { return false; }
+            catch (Exception error) when (IsOwnershipReadError(error)) { return false; }
+        }
+
+        private static ManagedPackageManifest ReadActivePluginManifest(ModRow row, string digest = null)
+        {
+            if (!SafeArchiveSegment(row.File)) throw new IOException("Invalid plugin filename.");
+            var directories = PackageDirectories.Current;
+            string path = Path.Combine(directories.Ownership, "plugin-" + row.File + ".json");
+            if (!File.Exists(path)) throw new IOException("The plugin installation record is missing. Refresh the mod list before retrying.");
+            CheckImportPath(path);
+            var owned = ReadInstalledPackageReceipt(directories, path, out var manifest);
+            digest ??= DiscoveryDigest(row.Path);
+            // Several releases can contain identical DLL bytes. Use the complete active receipt,
+            // including Source, because the helper verifies the hash of the entire original manifest.
+            if (!owned.Plugin || owned.Layout.Version != row.Version || owned.Members[0].Hash != digest ||
+                owned.Members[0].Size != new FileInfo(row.Path).Length ||
+                !string.Equals(owned.Members[0].Target, row.File, StringComparison.OrdinalIgnoreCase) ||
+                (manifest.Source != null && !ValidStoredSource(manifest.Source, manifest.PublishedTag, digest)) ||
+                ReadPackageLineage(row.File, digest, null, true, false, null, out _, owned.ReceiptHash) != owned.PackageId)
+                throw new IOException("The plugin DLL or its installation record changed. Refresh the mod list and verify the original package before retrying.");
+            return manifest;
         }
 
         private static bool HasMember(ManagedPackageManifest manifest, string target, string hash)
@@ -477,17 +489,9 @@ namespace TldModManager
             if (!string.Equals(root, MelonEnvironment.ModsDirectory, StringComparison.OrdinalIgnoreCase) &&
                 !string.Equals(root, disabled, StringComparison.OrdinalIgnoreCase) &&
                 !(archive == null && row.ManagedPlugin && IsPluginLocation(path))) return null;
-            string id = ReadPackageLineage(row.File, digest, archive, row.ManagedPlugin);
-            if (row.ManagedPlugin && id == null) throw new IOException("The installed plugin's ownership could not be verified.");
+            if (row.ManagedPlugin) return ReadActivePluginManifest(row, digest);
+            string id = ReadPackageLineage(row.File, digest, archive);
             string publishedTag = archive?.PublishedTag;
-            if (row.ManagedPlugin)
-            {
-                var directories = PackageDirectories.Current;
-                var owned = ReadInstalledPackageReceipt(directories, Path.Combine(directories.Ownership, "plugin-" + row.File + ".json"));
-                if (owned.PackageId != id || owned.Members[0].Hash != digest)
-                    throw new IOException("The installed plugin's source receipt changed.");
-                publishedTag = owned.Layout.PublishedTag;
-            }
             if (archive != null)
             {
                 var files = new List<ArchiveFile>();

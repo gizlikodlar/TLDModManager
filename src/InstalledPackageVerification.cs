@@ -142,7 +142,11 @@ namespace TldModManager
         private static bool IsOwnershipReadError(Exception error) =>
             error is IOException or UnauthorizedAccessException or JsonException or ArgumentException or System.Security.SecurityException;
 
-        private static InstalledPackage ReadInstalledPackageReceipt(PackageDirectories directories, string receipt)
+        private static InstalledPackage ReadInstalledPackageReceipt(PackageDirectories directories, string receipt) =>
+            ReadInstalledPackageReceipt(directories, receipt, out _);
+
+        private static InstalledPackage ReadInstalledPackageReceipt(PackageDirectories directories, string receipt,
+            out ManagedPackageManifest manifest)
         {
             string name = Path.GetFileNameWithoutExtension(receipt);
             VerifiedPackagePath(directories.Ownership, Path.GetFileName(receipt));
@@ -154,11 +158,12 @@ namespace TldModManager
             using var document = JsonDocument.Parse(json);
             ArchiveLayout layout;
             IReadOnlyList<ManagedPackageMember> members;
+            manifest = default;
             bool plugin = false;
             string id = null;
             if (document.RootElement.TryGetProperty("Members", out _))
             {
-                var manifest = JsonSerializer.Deserialize<ManagedPackageManifest>(json);
+                manifest = JsonSerializer.Deserialize<ManagedPackageManifest>(json);
                 if (manifest.SchemaVersion != 1 || !IsPackageHash(manifest.PackageId) || manifest.Members == null ||
                     manifest.Members.Count is < 1 or > 128) throw new IOException("Invalid managed package ownership.");
                 id = manifest.PackageId;

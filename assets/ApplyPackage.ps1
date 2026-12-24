@@ -148,10 +148,10 @@ function StandaloneRoots([string]$Mods, $manifest, [string]$Source, [string]$Has
             RequireChild $record (Join-Path $root 'PackageStore')
             $owner = PluginOwnershipPath $manifest
             if (!(Test-Path -LiteralPath (FileSystemPath $record)) -or (Digest $record) -ne [IO.Path]::GetFileNameWithoutExtension($record).Split('-')[1]) {
-                throw 'Plugin ownership could not be verified.'
+                throw ("The verified installation record for {0} is missing or damaged. Cancel Operation, close the game, then check the original package and its backup before retrying." -f $manifest.Members[0].Target)
             }
             if (!(Test-Path -LiteralPath (FileSystemPath $owner)) -or (Digest $owner) -ne (Digest $record)) {
-                throw 'Active plugin ownership could not be verified.'
+                throw ("The active installation record for {0} is missing or differs from the verified plugin history. Cancel Operation, close the game, then check the plugin files and installation record before retrying." -f $manifest.Members[0].Target)
             }
         }
     }

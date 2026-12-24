@@ -1,9 +1,9 @@
-# TLD Mod Manager v1.4.6 Hotfix
+# TLD Mod Manager v1.4.7
 
-This hotfix corrects persistent notifications from earlier failed mod installation attempts.
+This maintenance release fixes a plugin management error that could stop changes before any files were applied.
 
-- **Notification history.** Failed manual dependency installation attempts are dismissible, and obsolete notices from previous sessions are migrated automatically. Cleared history stays cleared after restarting the game.
-- **Active warnings.** Ongoing dependency problems and recovery warnings remain visible. Notices related to removed mods or resolved dependency problems are updated automatically.
+- **Managed plugins.** Uninstalling, enabling, disabling and replacing a plugin now use its complete, verified installation record. This fixes the "Active plugin ownership could not be verified" error when multiple releases contain the same DLL.
+- **Clearer recovery guidance.** If a record is missing or inconsistent, the message identifies the affected file and explains what to check. Manually installed plugins remain under manual control.
 
 ## Install or update
 

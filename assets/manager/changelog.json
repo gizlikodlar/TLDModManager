@@ -1,5 +1,20 @@
 {
     "Current": {
+        "Version": "v1.4.7",
+        "Title": "What's New in v1.4.7",
+        "Items": [
+            {
+                "Title": "Plugin management",
+                "Body": "Fixed an issue that could block uninstalling, disabling or replacing a managed plugin after a restart."
+            },
+            {
+                "Title": "Clearer installation warnings",
+                "Body": "If a plugin's installation record is missing or inconsistent, the message now identifies the affected file and explains what to check before retrying."
+            }
+        ]
+    },
+    "Previous":  [
+    {
         "Version": "v1.4.6",
         "Title": "What's New in v1.4.6",
         "Items": [
@@ -13,7 +28,6 @@
             }
         ]
     },
-    "Previous":  [
     {
         "Version": "v1.4.5",
         "Title": "What's New in v1.4.5",

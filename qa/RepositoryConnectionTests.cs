@@ -80,6 +80,7 @@ internal static class RepositoryConnectionTests
             VerifyStartupDependencySelection(folder);
             VerifyOwnedStandaloneSuccessor(folder);
             VerifyStoredSourceWithLegacyReceipt(folder);
+            VerifyActivePluginReceipt(folder, args[0]);
             VerifyCatalogDetectionWithoutPublishedHash(folder);
             var local = MakeFixture(folder, args[0], "local", "SelectingBad", "Selecting Bad", "1.1.0-test.1", "TestAuthor");
             var stable = MakeFixture(folder, args[0], "stable", "SelectingBad", "Selecting Bad", "1.1.0", "TestAuthor");
@@ -186,6 +187,85 @@ internal static class RepositoryConnectionTests
             Directory.Delete(ownership);
             Directory.Delete(DllPackage.Root);
             if (!hadUserData) Directory.Delete(userData);
+        }
+    }
+
+    private static void VerifyActivePluginReceipt(string folder, string template)
+    {
+        const string file = "ExamplePlugin.dll";
+        string root = DllPackage.Root;
+        string plugins = Path.Combine(folder, "Plugins");
+        string inventory = Path.Combine(root, "PackageInventory");
+        string store = Path.Combine(root, "PackageStore");
+        string owner = Path.Combine(inventory, "plugin-" + file + ".json");
+        bool hadUserData = Directory.Exists(Path.GetDirectoryName(root));
+        Directory.CreateDirectory(plugins);
+        Directory.CreateDirectory(inventory);
+        Directory.CreateDirectory(store);
+        string path = MakeFixture(plugins, template, Path.GetFileNameWithoutExtension(file), "ExamplePlugin",
+            "Example", "1.0.0", "Publisher", plugin: true);
+        byte[] original = File.ReadAllBytes(path);
+        string digest = DllPackage.Digest(path);
+        var row = new ModRow("Example", "1.0.0", file, ModState.Enabled, path)
+            { RepositoryIdentity = new Inventory.RepositoryIdentity("ExamplePlugin", "Publisher"), ManagedPlugin = true };
+        var source = new DllPackage.PackageSourceReceipt
+        {
+            Repository = "owner/plugin", Asset = file, Tag = "v1.0.0", Digest = digest, CatalogId = "fixture",
+            RepositoryId = 1, ReleaseId = 2, AssetId = 3, Experimental = false
+        };
+        var member = new DllPackage.ManagedPackageMember(file, "EntryPoint", new FileInfo(path).Length, digest);
+        var active = new DllPackage.ManagedPackageManifest(1, new string('C', 64), row.Version, new[] { member })
+            { PublishedTag = source.Tag, Plugin = true, Source = source };
+        string prefix = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(file.ToUpperInvariant() + "\n" + digest)));
+        string Store(DllPackage.ManagedPackageManifest manifest)
+        {
+            byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(manifest);
+            string record = Path.Combine(store, prefix + "-" + Convert.ToHexString(SHA256.HashData(bytes)) + ".json");
+            File.WriteAllBytes(record, bytes);
+            return record;
+        }
+        try
+        {
+            var legacy = active with { Source = null };
+            string previous = Store(legacy);
+            JsonElement Original(object operation) => JsonSerializer.SerializeToElement(operation).GetProperty("OriginalManifest");
+            JsonElement Current() => Original(DllPackage.RemoveOperation(row));
+            Check(!DllPackage.HasManagedPluginOwnership(row), "manual plugin cannot claim a historical installation");
+            File.Copy(previous, owner);
+            Check(!Current().TryGetProperty("Source", out _), "legacy receipt preserves its original lack of source");
+            File.WriteAllBytes(owner, JsonSerializer.SerializeToUtf8Bytes(active));
+            Reject(() => Current(), "same DLL and unrelated receipt cannot prove active ownership");
+            string record = Store(active);
+            Check(Current().GetRawText() == JsonSerializer.Serialize(active),
+                "plugin operation keeps the exact active release and asset alongside legacy history");
+            Check(DllPackage.HasManagedPluginOwnership(row), "inventory recognizes verified plugin ownership");
+            Check(Original(DllPackage.CreateOperation(row, true, false, null, null)).GetRawText() == Current().GetRawText(),
+                "plugin activation and removal use the same receipt");
+            Check(Original(DllPackage.CreateOperation(row, true, true, path, digest)).GetRawText() == Current().GetRawText(),
+                "plugin replacement preserves the original publisher evidence");
+            File.AppendAllText(path, "tampered");
+            Reject(() => Current(), "changed plugin digest rejected");
+            File.WriteAllBytes(path, original);
+            File.WriteAllText(owner, JsonSerializer.Serialize(active).Replace("owner/plugin", "other/plugin"));
+            Reject(() => Current(), "changed plugin source rejected");
+            File.WriteAllBytes(owner, JsonSerializer.SerializeToUtf8Bytes(active with { Plugin = false }));
+            Reject(() => Current(), "standalone Mods receipt cannot claim a plugin");
+            File.WriteAllBytes(owner, JsonSerializer.SerializeToUtf8Bytes(active with { Version = "2.0.0" }));
+            Reject(() => Current(), "wrong plugin version rejected");
+            File.Copy(record, owner, true);
+            File.AppendAllText(record, " ");
+            Reject(() => Current(), "corrupt plugin history rejected");
+            Store(active);
+            Store(active with { PackageId = new string('D', 64) });
+            Reject(() => Current(), "ambiguous plugin ownership rejected");
+        }
+        finally
+        {
+            File.Delete(path);
+            File.Delete(owner);
+            foreach (string record in Directory.GetFiles(store, prefix + "-*.json")) File.Delete(record);
+            foreach (string directory in new[] { plugins, inventory, store, root }) Directory.Delete(directory);
+            if (!hadUserData) Directory.Delete(Path.GetDirectoryName(root));
         }
     }
 
@@ -1194,7 +1274,7 @@ internal static class RepositoryConnectionTests
     }
 
     private static string MakeFixture(string folder, string template, string file, string assemblyName,
-        string name, string version, string author)
+        string name, string version, string author, bool plugin = false)
     {
         using var original = AssemblyDefinition.ReadAssembly(template);
         using var assembly = AssemblyDefinition.CreateAssembly(new AssemblyNameDefinition(assemblyName, new Version(1, 0)),
@@ -1202,9 +1282,16 @@ internal static class RepositoryConnectionTests
         foreach (var source in original.CustomAttributes)
         {
             if (source.AttributeType.FullName != "MelonLoader.MelonInfoAttribute") continue;
+            TypeDefinition entry = null;
+            if (plugin)
+            {
+                entry = new TypeDefinition("Fixture", "Plugin", TypeAttributes.Public,
+                    assembly.MainModule.ImportReference(typeof(MelonLoader.MelonPlugin)));
+                assembly.MainModule.Types.Add(entry);
+            }
             var attribute = new CustomAttribute(assembly.MainModule.ImportReference(source.Constructor));
             attribute.ConstructorArguments.Add(new CustomAttributeArgument(
-                assembly.MainModule.ImportReference(source.Constructor.Parameters[0].ParameterType), null));
+                assembly.MainModule.ImportReference(source.Constructor.Parameters[0].ParameterType), entry));
             foreach (string value in new[] { name, version, author, "" })
                 attribute.ConstructorArguments.Add(new CustomAttributeArgument(assembly.MainModule.TypeSystem.String, value));
             assembly.CustomAttributes.Add(attribute);
