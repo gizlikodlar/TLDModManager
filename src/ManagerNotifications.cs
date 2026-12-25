@@ -178,7 +178,7 @@ namespace TldModManager
                     changes.Add(row.Name + (QueuedRemovalDisable(row) || !PlannedEnabled(row) && !QueuedDependencyEnable(row)
                         ? " - Disable" : " - Enable"));
             }
-            if (changes.Count == 0) Notifications.Remove("pending");
+            if (changes.Count == 0 || exitPlanHandled) Notifications.Remove("pending");
             else PublishNotification("pending", "Restart required",
                 $"{changes.Count} pending {(changes.Count == 1 ? "change requires" : "changes require")} a game restart. " +
                 string.Join("; ", changes), NotificationLevel.Information, action: "pending");
@@ -203,25 +203,40 @@ namespace TldModManager
         {
             if (restartMenuReported) return;
             restartMenuReported = true;
-            _ = Task.Run(() =>
+            _ = Task.Run(async () =>
             {
                 try
                 {
                     using var game = System.Diagnostics.Process.GetCurrentProcess();
-                    string root = DllPackage.Root;
-                    Directory.CreateDirectory(root);
-                    string draft = Path.Combine(root, Guid.NewGuid().ToString("N") + ".ready.tmp");
-                    try
-                    {
-                        File.WriteAllText(draft, FormattableString.Invariant($"{game.Id}|{game.StartTime.ToUniversalTime().Ticks}"));
-                        File.Move(draft, Path.Combine(root, "MainMenuReady.txt"), overwrite: true);
-                    }
-                    finally { File.Delete(draft); }
+                    await WriteMenuReady(DllPackage.Root, FormattableString.Invariant($"{game.Id}|{game.StartTime.ToUniversalTime().Ticks}"));
                 }
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException or
                     System.ComponentModel.Win32Exception)
                 { operationEvents.Enqueue(() => LoggerInstance.Warning("Restart menu acknowledgement: " + error.Message)); }
             });
+        }
+
+        internal static async Task WriteMenuReady(string root, string session)
+        {
+            for (int attempt = 0; ; attempt++)
+            {
+                try
+                {
+                    Directory.CreateDirectory(root);
+                    string draft = Path.Combine(root, Guid.NewGuid().ToString("N") + ".ready.tmp");
+                    try
+                    {
+                        File.WriteAllText(draft, session);
+                        File.Move(draft, Path.Combine(root, "MainMenuReady.txt"), overwrite: true);
+                    }
+                    finally { File.Delete(draft); }
+                    return;
+                }
+                catch (Exception error) when (attempt < 3 && error is IOException or UnauthorizedAccessException)
+                {
+                    await Task.Delay(250 << attempt).ConfigureAwait(false);
+                }
+            }
         }
 
         internal static string TransactionOutcome(IEnumerable<string> phases, bool restart)
@@ -239,6 +254,7 @@ namespace TldModManager
                     case "RestartDelegated": restart = true; break;
                     case "GameProcessObserved": launched = true; break;
                     case "MainMenuReady" when launched: return applied ? "restart-ready" : "restart-ready-deferred";
+                    case "RestartUnconfirmed": return applied ? "restart-unconfirmed-applied" : "restart-unconfirmed";
                     case "RestartFailed": return applied ? "restart-failed-applied" : "restart-failed";
                 }
             if (!applied) return null;
@@ -264,19 +280,14 @@ namespace TldModManager
                             "restart-file-verified" => ("Files verified", "The helper verified the queued changes. Waiting for Steam to start the game.", NotificationLevel.Information),
                             "restart-ready" => ("Game restart complete", "The helper verified the files, Steam started the game, and the Manager reached the main menu.", NotificationLevel.Success),
                             "restart-ready-deferred" => ("Game restarted with changes pending", "The Manager reached the main menu. Review the retained transaction before trying to apply the changes again.", NotificationLevel.Warning),
-                            "restart-failed-applied" => ("Game restart failed", "The helper verified the files. It could not confirm that the restarted game reached the main menu.", NotificationLevel.Warning),
-                            "restart-failed" => ("Game restart failed", "The requested restart could not be confirmed. Review any retained transaction before trying again.", NotificationLevel.Warning),
+                            "restart-failed-applied" => ("Game restart failed", "The files were verified. Steam could not start the game or the game exited before the main menu.", NotificationLevel.Warning),
+                            "restart-failed" => ("Game restart failed", "Review the retained transaction before trying again.", NotificationLevel.Warning),
+                            "restart-unconfirmed-applied" => ("Restart not confirmed", "Files verified. The helper could not confirm the new game session. Check Steam before starting the game again.", NotificationLevel.Warning),
+                            "restart-unconfirmed" => ("Restart not confirmed", "The new session could not be confirmed. Check Steam and review any retained transaction.", NotificationLevel.Warning),
                             _ => ("Mod changes applied", "The helper verified the queued changes.", NotificationLevel.Success)
                         };
-                        if (result.Value is "restart-started" or "restart-file-verified")
-                        {
-                            PublishNotification(result.Key, title, detail, level);
-                            continue;
-                        }
-                        Notifications.Remove(result.Key);
-                        PublishNotification("outcome:" + result.Key, title, detail, level,
-                            action: result.Value == "success" ? "updates" : null);
-                        Notifications.Set("outcome:" + result.Key, null, null, default);
+                        Notifications.UpdateTransaction(result.Key, title, detail, level,
+                            result.Value is not ("restart-started" or "restart-file-verified"));
                     }
                 journalScan = null;
             }
@@ -309,7 +320,7 @@ namespace TldModManager
                         string outcome = TransactionOutcome(phases, item.Title is "Restart requested" or "Files verified" or "Game process started");
                         if ((outcome is "restart-started" or "restart-file-verified") && last != default &&
                             DateTimeOffset.UtcNow - last > TimeSpan.FromMinutes(4))
-                            outcome = "restart-failed-applied";
+                            outcome = "restart-unconfirmed-applied";
                         if (outcome != null) results[item.Key] = outcome;
                     }
                     catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Text.Json.JsonException)

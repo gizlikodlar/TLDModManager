@@ -76,6 +76,8 @@ internal static class RepositoryConnectionTests
         {
             VerifyNotificationDismissal(folder);
             VerifyPersistentNotificationLifecycle(folder);
+            VerifyRestartLifecycle(folder);
+            VerifyComponentCatalogs(folder);
             VerifyRetainedPlanSelection(folder);
             VerifyStartupDependencySelection(folder);
             VerifyOwnedStandaloneSuccessor(folder);
@@ -123,7 +125,8 @@ internal static class RepositoryConnectionTests
             File.Delete(Path.Combine(folder, "wrong.dll"));
             File.Delete(Path.Combine(folder, "author.dll"));
             File.Delete(Path.Combine(folder, "RequiredContent.modcomponent"));
-            foreach (string name in new[] { "Fixture.modcomponent", "content.zip", "wrapped.zip", "wrapped.zip.content.stage", "variant.stage" })
+            foreach (string name in new[] { "Fixture.modcomponent", "content.zip", "wrapped.zip", "wrapped.zip.content.stage", "variant.stage",
+                "restart-False.json", "restart-True.json", "MainMenuReady.txt", "catalog.modcomponent" })
                 File.Delete(Path.Combine(folder, name));
             File.Delete(Path.Combine(folder, "dependency-notifications.json"));
             File.Delete(Path.Combine(folder, "persistent-notifications.json"));
@@ -553,6 +556,98 @@ internal static class RepositoryConnectionTests
             "a restart with a retained plan does not report applied files");
         Check(ManagerMod.TransactionOutcome(new[] { "PreflightFailed", "RestartFailed" }, true) == "restart-failed",
             "a failed restart with a retained plan does not report applied files");
+    }
+
+    private static void VerifyRestartLifecycle(string folder)
+    {
+        foreach (bool existing in new[] { false, true })
+        {
+            string path = Path.Combine(folder, "restart-" + existing + ".json");
+            var store = new NotificationStore(path);
+            if (existing)
+            {
+                store.Set("recovery", "Retained", "Review the plan", NotificationLevel.Error, action: "recovery");
+                store.Set("outcome:transaction:previous", "Previous", "Done", NotificationLevel.Success);
+                store.Set("outcome:transaction:previous", null, null, default);
+                store.Save();
+                store = new NotificationStore(path);
+                Check(store.PendingToastCount == 1, "legacy outcome is silent and active recovery remains");
+            }
+            store.Set("pending", "Restart required", "20 changes", NotificationLevel.Information, action: "pending");
+            var original = store.Items[0];
+            string id = Guid.NewGuid().ToString("N"), key = "transaction:" + id;
+            store.BeginTransaction(id, true);
+            Check(original.Key == key && original.Read && !original.ToastPending && original.Action == null,
+                "pending notice handed off to the scheduled transaction");
+            store.Save();
+            store = new NotificationStore(path);
+            store.MarkAllRead();
+            foreach (string step in new[] { "Files verified", "Game process started" })
+                store.UpdateTransaction(key, step, "Waiting", NotificationLevel.Information, false);
+            Check(store.PendingToastCount == 0 && store.Items.FindAll(n => n.Key == key).Count == 1,
+                "intermediate states reuse a single silent notice");
+            store.UpdateTransaction(key, "Game restart complete", "Ready", NotificationLevel.Success, true);
+            store.UpdateTransaction(key, "Late scan", "Waiting", NotificationLevel.Warning, false);
+            var outcome = store.Items[0];
+            Check(outcome.Key == key && outcome.Resolved && !outcome.Read && outcome.Level == NotificationLevel.Success &&
+                store.PendingToastCount == 1, "one terminal toast, stale scan ignored");
+            store.Save();
+            store = new NotificationStore(path);
+            Check(store.Items[0].Key == key && store.PendingToastCount == 0 && !store.Items[0].Read,
+                "outcome history persists without repeated popup");
+            store.BeginTransaction(Guid.NewGuid().ToString("N"), true);
+            store.UpdateTransaction(store.Items[0].Key, "Game restart failed", "Exit", NotificationLevel.Warning, true);
+            store.MarkRead(store.Items[0]);
+            Check(store.PendingToastCount == 0 && store.Items[0].Read, "reading a failure acknowledges its popup");
+            store.ClearAll();
+            Check(store.VisibleItems.Count == (existing ? 1 : 0) && store.VisibleItems.TrueForAll(n =>
+                n.Action == "recovery" && !n.Resolved && n.Read && !n.Dismissed), "clear preserves recovery");
+        }
+        Check(ManagerMod.TransactionOutcome(new[] { "FilesVerified", "RestartUnconfirmed" }, true) ==
+            "restart-unconfirmed-applied", "missing process evidence does not mean verified files failed");
+        Check(ManagerMod.TransactionOutcome(new[] { "PreflightFailed", "RestartUnconfirmed" }, true) ==
+            "restart-unconfirmed", "inconclusive restart does not imply file success");
+        Check(ManagerMod.TransactionOutcome(new[] { "FilesVerified", "MainMenuReady" }, true) ==
+            "restart-file-verified", "unpaired ready signal cannot confirm restart");
+        string ready = Path.Combine(folder, "MainMenuReady.txt");
+        File.WriteAllText(ready, "old");
+        System.Threading.Tasks.Task attempt;
+        using (File.Open(ready, FileMode.Open, FileAccess.Read, FileShare.None))
+            attempt = ManagerMod.WriteMenuReady(folder, "123|456");
+        attempt.GetAwaiter().GetResult();
+        Check(File.ReadAllText(ready) == "123|456" && Directory.GetFiles(folder, "*.ready.tmp").Length == 0,
+            "transient menu acknowledgement lock retried atomically");
+        foreach (int width in new[] { 2560, 3440, 3840, 5120 })
+            Check(ManagerMod.InterfaceScale(width, 1440) == ManagerMod.InterfaceScale(2560, 1440),
+                "constant 1440p UI scale at width " + width);
+    }
+
+    private static void VerifyComponentCatalogs(string folder)
+    {
+        const string hash = "0123456789abcdef0123456789abcdef";
+        const string valid = "{\"m_LocatorId\":\"Example\",\"m_InternalIds\":[\"assets/demo.bundle\"]}";
+        void Inspect(string file = "bundle/catalog_example.hash", string value = hash, string json = valid)
+        {
+            string path = Path.Combine(folder, "catalog.modcomponent");
+            using (var stream = File.Create(path))
+            using (var zip = new ZipArchive(stream, ZipArchiveMode.Create))
+                foreach (var member in new[] { (file, value), ("bundle/catalog_example.json", json), ("bundle/demo.bundle", "data") })
+                {
+                    using var writer = new StreamWriter(zip.CreateEntry(member.Item1).Open());
+                    writer.Write(member.Item2);
+                }
+            DllPackage.VerifyExistingComponent(path, CancellationToken.None).GetAwaiter().GetResult();
+        }
+        Inspect();
+        Check(true, "paired catalog hash and local bundle accepted");
+        Reject(() => Inspect("catalog_example.hash"), "top-level component hash rejected");
+        Reject(() => Inspect("bundle/catalog_other.hash"), "orphan hash rejected");
+        Reject(() => Inspect("bundle/../catalog_example.hash"), "catalog traversal rejected");
+        Reject(() => Inspect(value: hash + hash), "oversized catalog hash rejected");
+        Reject(() => Inspect(value: new string('z', 32)), "non-hex catalog hash rejected");
+        Reject(() => Inspect(json: "{}"), "non-catalog JSON rejected");
+        Reject(() => Inspect(json: valid.Replace("demo.bundle", "other.bundle")), "missing local bundle rejected");
+        Reject(() => Inspect(json: valid.Replace("assets/", "https://host/")), "remote bundle rejected");
     }
 
     private static void VerifyRetainedPlanSelection(string folder)

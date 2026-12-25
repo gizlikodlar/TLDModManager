@@ -1048,7 +1048,7 @@ function Invoke-ActivationRecovery([string]$Action) {
 
 function FileOperationPhases([string[]]$phases) {
     $phases | Where-Object { $_ -cnotin @('RestartDelegated','ExplorerLauncherStarted','WaitingForSteamExit',
-        'SteamLaunchStarting','SteamLaunchRequested','GameProcessObserved','MainMenuReady','RestartFailed','ReleaseMetadataPrepared') }
+        'SteamLaunchStarting','SteamLaunchRequested','GameProcessObserved','MainMenuReady','RestartFailed','RestartUnconfirmed','ReleaseMetadataPrepared') }
 }
 
 function TestPreflightOnly([string[]]$phases) {
@@ -1087,13 +1087,117 @@ function Wait-SteamReady {
                 Select-Object -Last 1
         } catch [IO.IOException] {}
         if ($state -match 'Remove 305620 from running list' -and
-            !(Get-Process tld -ErrorAction SilentlyContinue)) { return }
+            !(Get-Process tld -ErrorAction SilentlyContinue)) { return $processLog }
         Start-Sleep -Milliseconds 750
     } while ([DateTime]::UtcNow -lt $deadline)
     throw 'Steam has not cleared the previous game session. Start the game from the Steam Library once Play is available.'
 }
 
+function SteamTrackedGame([string]$LogPath, [long]$Offset, [string]$Expected) {
+    # Only consider new Steam records for this launch. A crash handler also belongs to this AppID.
+    if ($Offset -lt 0) { return $false }
+    try {
+        $file = [IO.File]::Open((FileSystemPath $LogPath), 'Open', 'Read', 'ReadWrite,Delete')
+        try {
+            if ($file.Length -le $Offset -or $file.Length - $Offset -gt 1MB) { return $false }
+            $file.Position = $Offset
+            $reader = [IO.StreamReader]::new($file)
+            try {
+                $matched = 0
+                while ($null -ne ($line = $reader.ReadLine())) {
+                    if ($line -match 'Remove 305620 from running list') { return $false }
+                    if ($line -match 'AppID 305620 adding PID (\d+) as a tracked process "+([^"]+?\.exe)"' -and
+                        $Matches[2] -eq $Expected) {
+                        if ($matched -and $matched -ne [int]$Matches[1]) { return $false }
+                        $matched = [int]$Matches[1]
+                    }
+                    if ($line -match 'AppID 305620 no longer tracking PID (\d+),' -and $matched -eq [int]$Matches[1]) {
+                        return $false
+                    }
+                }
+                return $matched
+            } finally { $reader.Dispose() }
+        } finally { $file.Dispose() }
+    } catch [IO.IOException] { return $false }
+      catch [UnauthorizedAccessException] { return $false }
+}
+
+function RestartCandidateReason([long]$Started, [long]$Requested, [string]$Path, [string]$Expected) {
+    if (!$Started) { return 'start time unavailable' }
+    if ($Started -lt $Requested) { return 'previous session' }
+    if (!$Path) { return 'executable path unavailable' }
+    if ($Path -ne $Expected) { return 'executable path mismatch' }
+    return 'executable path matched'
+}
+
+function Wait-RestartConfirmation([string]$Expected, [long]$Requested, [string]$LogPath, [long]$Offset) {
+    $ready = Join-Path $root 'MainMenuReady.txt'
+    RequireChild $ready $root
+    $deadline = [DateTime]::UtcNow.AddSeconds(45)
+    $seen = @{}
+    $tracked = $null
+    $process = $null
+    $reason = 'no game process found'
+    do {
+        $candidates = if ($tracked) { @($process) } else { @(Get-Process -Name tld -ErrorAction SilentlyContinue) }
+        if (!$candidates.Count -and !$seen.Count) {
+            Log "Restart $id - no game process found"
+            $seen['none'] = $true
+        }
+        if (!$tracked -and !$candidates.Count) {
+            $steamPid = SteamTrackedGame $LogPath $Offset $Expected
+            if ($steamPid) { $candidates = @(Get-Process -Id $steamPid -ErrorAction SilentlyContinue) }
+        }
+        foreach ($candidate in $candidates) {
+            if ($candidate.ProcessName -ne 'tld') { continue }
+            $started = 0L
+            $path = $null
+            $diagnostic = ''
+            try { $started = $candidate.StartTime.ToUniversalTime().Ticks }
+            catch { $diagnostic = $_.Exception.Message }
+            try { $path = $candidate.Path }
+            catch { $diagnostic += $_.Exception.Message }
+            $session = "$($candidate.Id)|$started"
+            $reason = RestartCandidateReason $started $Requested $path $Expected
+            if ($seen[$session] -ne $reason) {
+                Log "Restart $id - PID=$($candidate.Id) startUtcTicks=$started path='$path' expected='$Expected' reason=$reason $diagnostic"
+                $seen[$session] = $reason
+            }
+            if ($tracked -and $tracked -ne $session) { continue }
+            if ($reason -eq 'executable path unavailable') {
+                if (!$tracked -and (SteamTrackedGame $LogPath $Offset $Expected) -ne $candidate.Id) { continue }
+            } elseif ($reason -ne 'executable path matched') { continue }
+            if (!$tracked) {
+                $tracked = $session
+                $process = $candidate
+                $deadline = [DateTime]::UtcNow.AddMinutes(3)
+                Record 'GameProcessObserved' "$($candidate.Id)" "$started" -Detail $reason
+            }
+            try {
+                if ([IO.File]::Exists((FileSystemPath $ready)) -and [IO.FileInfo]::new((FileSystemPath $ready)).Length -le 64 -and
+                    [IO.File]::ReadAllText((FileSystemPath $ready)) -ceq $tracked) {
+                    Record 'MainMenuReady' "$($candidate.Id)" "$started"
+                    return $true
+                }
+            } catch [IO.IOException] {
+                # The Manager publishes atomically. Retry a contended read.
+            }
+        }
+        if ($tracked -and $process.HasExited) {
+            Record 'RestartFailed' -Detail 'The game exited before the Manager confirmed the main menu.'
+            Log "Restart $id - session $tracked exited before main menu confirmation."
+            return $false
+        }
+        Start-Sleep -Milliseconds 500
+    } while ([DateTime]::UtcNow -lt $deadline)
+    if ($tracked) { $reason = "no matching main menu acknowledgement for $tracked" }
+    Record 'RestartUnconfirmed' -Detail $reason
+    Log "Restart $id - Steam launch not confirmed: $reason"
+    return $false
+}
+
 if ($Mode -eq 'Launch') {
+    $requested = 0L
     try {
         $worker = Get-Process -Id $WorkerPid -ErrorAction SilentlyContinue
         if ($worker -and $worker.StartTime.ToUniversalTime().Ticks -eq $WorkerStarted -and
@@ -1117,42 +1221,22 @@ if ($Mode -eq 'Launch') {
         if ($explorer.Name -ne 'explorer') { throw 'The restart process was not launched by Explorer.' }
         Record 'ExplorerLauncherStarted' "$PID" "$($explorer.Id)"
         Record 'WaitingForSteamExit'
-        Wait-SteamReady
+        $steamLog = Wait-SteamReady
+        $offset = -1L
+        try { $offset = (Get-Item -LiteralPath (FileSystemPath $steamLog) -ErrorAction Stop).Length }
+        catch { Log "Restart $id - Steam log snapshot unavailable: $_" }
         Record 'SteamLaunchStarting'
+        $beforeLaunch = [DateTime]::UtcNow.Ticks
         Start-Process 'steam://rungameid/305620' -ErrorAction Stop
+        $requested = $beforeLaunch
         Record 'SteamLaunchRequested'
-        $deadline = [DateTime]::UtcNow.AddSeconds(45)
-        do {
-            $restarted = Get-Process tld -ErrorAction SilentlyContinue | Where-Object Path -eq $GameExe
-            if (!$restarted) { Start-Sleep -Milliseconds 500 }
-        } until ($restarted -or [DateTime]::UtcNow -ge $deadline)
-        if (!$restarted) { throw 'Steam launch was requested, but the game process was not observed.' }
-        $session = "$($restarted.Id)|$($restarted.StartTime.ToUniversalTime().Ticks)"
-        Record 'GameProcessObserved' "$($restarted.Id)"
-        $ready = Join-Path $root 'MainMenuReady.txt'
-        RequireChild $ready $root
-        $deadline = [DateTime]::UtcNow.AddMinutes(3)
-        do {
-            $readySession = $null
-            try {
-                if (Test-Path -LiteralPath (FileSystemPath $ready) -PathType Leaf) {
-                    $readySession = Get-Content -LiteralPath (FileSystemPath $ready) -Raw
-                }
-            } catch [IO.IOException] {
-                # The Manager publishes the acknowledgment atomically. Retry a contended read.
-            }
-            if ($readySession -ceq $session) {
-                Record 'MainMenuReady' "$($restarted.Id)"
-                exit 0
-            }
-            if ($restarted.HasExited) { throw 'The game exited before the Manager reached the main menu.' }
-            Start-Sleep -Milliseconds 500
-        } while ([DateTime]::UtcNow -lt $deadline)
-        throw 'The Manager did not confirm that the restarted game reached the main menu.'
+        if (Wait-RestartConfirmation $GameExe $requested $steamLog $offset) { exit 0 }
+        exit 2
     } catch {
         if ($script:journalFailed) { throw }
-        Record 'RestartFailed' -Detail $_.Exception.Message
-        Log "Steam restart failed: $_"
+        $result = if ($requested) { 'RestartUnconfirmed' } else { 'RestartFailed' }
+        Record $result -Detail $_.Exception.Message
+        Log "Restart $id - $result - $_"
         exit 2
     }
 }

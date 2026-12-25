@@ -8,10 +8,10 @@ using MelonLoader;
 using UnityEngine;
 
 [assembly: MelonPriority(-100)]
-[assembly: AssemblyVersion("1.4.7.0")]
-[assembly: AssemblyFileVersion("1.4.7.0")]
-[assembly: AssemblyInformationalVersion("1.4.7")]
-[assembly: MelonInfo(typeof(TldModManager.ManagerMod), "TLD Mod Manager", "1.4.7", "gizlikodlar")]
+[assembly: AssemblyVersion("1.4.8.0")]
+[assembly: AssemblyFileVersion("1.4.8.0")]
+[assembly: AssemblyInformationalVersion("1.4.8")]
+[assembly: MelonInfo(typeof(TldModManager.ManagerMod), "TLD Mod Manager", "1.4.8", "gizlikodlar")]
 [assembly: MelonGame("Hinterland", "TheLongDark")]
 
 namespace TldModManager
@@ -105,7 +105,7 @@ namespace TldModManager
         private Font regularFont;
         private Font mediumFont;
         private Font semiboldFont;
-        private readonly Dictionary<(int, bool, TextAnchor, bool), GUIStyle> labels = new();
+        private readonly Dictionary<(int, bool, TextAnchor, bool?), GUIStyle> labels = new();
         private readonly List<UICamera> suspendedCameras = new();
         private readonly List<UICamera> suspendedKeyboards = new();
         private readonly List<(Rect Bounds, Action Draw)> overlayLayers = new();
@@ -115,7 +115,10 @@ namespace TldModManager
         private const float ReferenceWidth = 1165;
         private const float RowPitch = 100;
         private const float Inset = 24;
-        private static float Scale => Mathf.Min(Screen.width * PanelWidthRatio / ReferenceWidth, Screen.height / 1250f);
+        // Keep the existing 16:9 size and right anchor on wider displays.
+        internal static float InterfaceScale(int width, int height) =>
+            Math.Min(width, height * (16f / 9f)) * PanelWidthRatio / ReferenceWidth;
+        private static float Scale => InterfaceScale(Screen.width, Screen.height);
         private const float LauncherScale = 1.20f;
         private Rect LauncherRect
         {
@@ -743,7 +746,7 @@ namespace TldModManager
                 var (updates, pending, failures) = LauncherNotifications();
                 if (activity.BlocksLauncher) updates = pending = failures = 0;
                 float iconWidth = 22 * z, titleGap = 16 * z, badgeGap = 10 * z;
-                float titleWidth = LabelStyle(29, true, TextAnchor.MiddleLeft).CalcSize(launcherTitle).x;
+                float titleWidth = LabelStyle(29, true, TextAnchor.MiddleLeft, wordWrap: false).CalcSize(launcherTitle).x;
                 float center = launcher.center.y;
                 float statusWidth = LauncherBadgeWidth(updates, z) + LauncherBadgeWidth(pending, z) +
                     LauncherBadgeWidth(failures, z);
@@ -754,7 +757,7 @@ namespace TldModManager
                 else Icon(stackIcon, menuIcon, Muted);
 
                 float titleX = x + iconWidth + titleGap;
-                DrawLauncherLabel(titleX, center + 17, titleWidth, "Mods", 29, activity.BlocksLauncher ? Muted : Ink, true);
+                DrawLauncherLabel(titleX, center, titleWidth, "Mods", 29, activity.BlocksLauncher ? Muted : Ink, true);
                 if (Event.current.type == EventType.Repaint)
                 {
                     float statusLeft = Mathf.Max(12, launcher.x - 400);
@@ -948,13 +951,13 @@ namespace TldModManager
         private int AvailableUpdateCount() => LauncherNotifications().Updates;
 
         private float LauncherBadgeWidth(int count, float scale) => count <= 0 ? 0 :
-            26 * scale + LabelStyle(22, false, TextAnchor.MiddleLeft).CalcSize(new GUIContent(count.ToString())).x;
+            26 * scale + LabelStyle(22, false, TextAnchor.MiddleLeft, wordWrap: false).CalcSize(new GUIContent(count.ToString())).x;
 
         private void DrawLauncherLabel(float x, float center, float width, string label, int size, Color color, bool bold = false)
         {
-            // Leave room for the font ascenders in both launcher label styles.
+            // A measured single line can round down by a pixel under GUI.matrix.
             const float labelHeight = 76 * LauncherScale;
-            Text(new Rect(x, center - labelHeight / 2, width, labelHeight), label, size, color, bold);
+            Text(new Rect(x, center - labelHeight / 2, width, labelHeight), label, size, color, bold, wordWrap: false);
         }
 
         private void DrawLauncherBadge(float x, float center, float scale, Texture2D icon, int count, Color color, string hint)
@@ -1547,7 +1550,7 @@ namespace TldModManager
 
         private static bool Click(Rect rect, string tooltip) => GUI.Button(rect, new GUIContent("", tooltip), GUIStyle.none);
 
-        private GUIStyle LabelStyle(int size, bool bold, TextAnchor alignment, bool wordWrap = false)
+        private GUIStyle LabelStyle(int size, bool bold, TextAnchor alignment, bool? wordWrap = null)
         {
             if (labels.TryGetValue((size, bold, alignment, wordWrap), out var style)) return style;
             var font = bold ? semiboldFont : regularFont;
@@ -1558,14 +1561,15 @@ namespace TldModManager
                 alignment = alignment, clipping = TextClipping.Clip,
                 padding = new RectOffset(0, 0, 0, 0)
             };
-            if (wordWrap) style.wordWrap = true;
+            if (wordWrap.HasValue) style.wordWrap = wordWrap.Value;
             labels.Add((size, bold, alignment, wordWrap), style);
             return style;
         }
 
-        private void Text(Rect rect, string value, int size, Color color, bool bold = false, TextAnchor alignment = TextAnchor.MiddleLeft)
+        private void Text(Rect rect, string value, int size, Color color, bool bold = false, TextAnchor alignment = TextAnchor.MiddleLeft,
+            bool? wordWrap = null)
         {
-            var style = LabelStyle(size, bold, alignment);
+            var style = LabelStyle(size, bold, alignment, wordWrap);
             style.normal.textColor = color;
             GUI.Label(rect, value, style);
         }

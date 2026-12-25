@@ -1,11 +1,13 @@
-# TLD Mod Manager v1.4.7
+# TLD Mod Manager v1.4.8
 
-This maintenance release fixes a plugin management error that could stop changes before any files were applied.
-
-- **Managed plugins.** Uninstalling, enabling, disabling and replacing a plugin now use its complete, verified installation record. This fixes the "Active plugin ownership could not be verified" error when multiple releases contain the same DLL.
-- **Clearer recovery guidance.** If a record is missing or inconsistent, the message identifies the affected file and explains what to check. Manually installed plugins remain under manual control.
+- **Steam restarts.** Mod Manager now distinguishes a failed launch from a restart it couldn't confirm. You can check whether your files were applied even if the game didn't reopen.
+- **Notifications.** Restart progress and the final result now share one notification. Old results no longer trigger repeated pop-ups.
+- **ModComponent packages.** Packages such as Candlelight v2.0.0 can now install when a Unity catalog includes a matching hash file. The installer still validates the catalog and its local bundles.
+- **Mods button.** The label and counters stay on one line, and the button scales more consistently on wide screens.
 
 ## Install or update
+
+**Steam for Windows only.** Keep your existing settings, receipts and backups when updating. There is no need to delete UserData.
 
 If you use v1.4.1 or v1.4.2 and the in-game update is unavailable or cannot be queued, follow the [manual update steps](https://github.com/gizlikodlar/TLDModManager#update-an-existing-installation).
 

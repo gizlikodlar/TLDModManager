@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.IO.Compression;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -161,13 +162,26 @@ namespace TldModManager
                 }
                 string extension = Path.GetExtension(entry.FullName).ToLowerInvariant();
                 bool rarityData = extension == ".ir";
-                if (!PackageResourceExtension(extension) && !rarityData)
+                bool catalogHash = extension == ".hash";
+                if (catalogHash)
+                {
+                    // Addressables cache metadata stays inside the component. It is not a package digest.
+                    if (entry.Length != 32 || !entry.FullName.StartsWith("bundle/catalog", StringComparison.Ordinal) ||
+                        entry.FullName.IndexOf('/', 7) >= 0 || !entry.FullName.EndsWith(".hash", StringComparison.Ordinal) ||
+                        archive.GetEntry(entry.FullName[..^5] + ".json") == null)
+                        throw UnsupportedPackage("Unsupported or unpaired Addressables hash: " + entry.FullName);
+                }
+                else if (!PackageResourceExtension(extension) && !rarityData)
                     throw UnsupportedPackage("The ModComponent contains unsupported content: " + entry.FullName);
                 if (entry.Length <= 0 || entry.Length > expansionBudget - expanded)
                     throw new IOException("The ModComponent exceeds the remaining archive expansion budget or contains an empty file.");
                 if (rarityData && entry.Length > 64 * 1024)
                     throw UnsupportedPackage("Item rarity data exceeds the 64 KiB limit: " + entry.FullName);
                 expanded += entry.Length;
+                bool paired = extension == ".json" && archive.GetEntry(entry.FullName[..^5] + ".hash") != null;
+                if (paired && entry.Length > 1024 * 1024)
+                    throw UnsupportedPackage("The Addressables catalog exceeds the 1 MiB inspection limit.");
+                using var catalog = paired ? new MemoryStream((int)entry.Length) : null;
                 using var stream = entry.Open();
                 long read = 0;
                 uint crc = uint.MaxValue;
@@ -176,6 +190,11 @@ namespace TldModManager
                 {
                     read += count;
                     if (read > entry.Length) throw new IOException("A ModComponent entry expands beyond its declared size.");
+                    if (catalogHash)
+                        for (int i = 0; i < count; i++)
+                            if (!Uri.IsHexDigit((char)buffer[i]))
+                                throw UnsupportedPackage("Invalid Addressables catalog hash: " + entry.FullName);
+                    catalog?.Write(buffer, 0, count);
                     if (rarityData)
                         for (int i = 0; i < count; i++)
                             if (buffer[i] is not (9 or 10 or 13 or >= 32 and <= 126))
@@ -184,9 +203,41 @@ namespace TldModManager
                 }
                 if (read != entry.Length || ~crc != entry.Crc32)
                     throw new IOException("A ModComponent entry failed its CRC-32 integrity check.");
+                if (paired) ValidateAddressablesCatalog(archive, catalog);
             }
             if (expanded == 0) throw new IOException("The ModComponent contains no resources.");
             return expanded;
+        }
+
+        private static void ValidateAddressablesCatalog(ZipArchive archive, MemoryStream catalog)
+        {
+            try
+            {
+                catalog.Position = 0;
+                using var document = JsonDocument.Parse(catalog);
+                var root = document.RootElement;
+                if (root.ValueKind == JsonValueKind.Object &&
+                    root.TryGetProperty("m_LocatorId", out var locator) && locator.ValueKind == JsonValueKind.String &&
+                    !string.IsNullOrWhiteSpace(locator.GetString()) &&
+                    root.TryGetProperty("m_InternalIds", out var ids) && ids.ValueKind == JsonValueKind.Array)
+                {
+                    bool found = false;
+                    foreach (var id in ids.EnumerateArray())
+                    {
+                        if (id.ValueKind != JsonValueKind.String) throw UnsupportedPackage("Invalid Addressables resource ID.");
+                        string path = id.GetString().Replace('\\', '/');
+                        if (!path.EndsWith(".bundle", StringComparison.OrdinalIgnoreCase)) continue;
+                        if (path.Contains(':') || path.StartsWith("//", StringComparison.Ordinal) ||
+                            path.Contains("/../", StringComparison.Ordinal) || path.StartsWith("../", StringComparison.Ordinal) ||
+                            archive.GetEntry("bundle/" + Path.GetFileName(path)) == null)
+                            throw UnsupportedPackage("The Addressables catalog requires a non-local or missing bundle.");
+                        found = true;
+                    }
+                    if (found) return;
+                }
+            }
+            catch (JsonException) { throw UnsupportedPackage("The Addressables catalog is not valid JSON."); }
+            throw UnsupportedPackage("The Addressables catalog does not identify local bundles.");
         }
 
         private static IOException ArchivePathError(string name, string reason)

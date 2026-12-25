@@ -1,5 +1,28 @@
 {
     "Current": {
+        "Version": "v1.4.8",
+        "Title": "What's New in v1.4.8",
+        "Items": [
+            {
+                "Title": "Clearer Steam restart results",
+                "Body": "See whether your files were applied and whether the game reached the main menu. A restart that couldn't be confirmed is reported separately from a failed launch."
+            },
+            {
+                "Title": "Fewer repeat notifications",
+                "Body": "Restart progress and the final result share one notification. Old results stay in history without repeated pop-ups."
+            },
+            {
+                "Title": "ModComponent packages",
+                "Body": "You can now install packages such as Candlelight v2.0.0 that include a matching Unity catalog hash file."
+            },
+            {
+                "Title": "Mods button",
+                "Body": "The label and counters stay on one line, with more consistent sizing on wide screens."
+            }
+        ]
+    },
+    "Previous":  [
+    {
         "Version": "v1.4.7",
         "Title": "What's New in v1.4.7",
         "Items": [
@@ -13,7 +36,6 @@
             }
         ]
     },
-    "Previous":  [
     {
         "Version": "v1.4.6",
         "Title": "What's New in v1.4.6",

@@ -69,8 +69,13 @@ namespace TldModManager
                             item.ToastPending = false;
                             Dirty = true;
                         }
-                        if (item.Resolved && item.Key.StartsWith("transaction:", StringComparison.Ordinal)) continue;
                         if (item.Dismissed && !CanDismiss(item)) item.Dismissed = false;
+                        if (item.ToastPending && (!Toasts || item.Resolved || item.Read || item.Dismissed ||
+                            item.Key.StartsWith("transaction:", StringComparison.Ordinal)))
+                        {
+                            item.ToastPending = false;
+                            Dirty = true;
+                        }
                         Items.Add(item);
                     }
                 TrimHistory();
@@ -153,10 +158,41 @@ namespace TldModManager
             return fresh;
         }
 
+        internal void BeginTransaction(string id, bool restart)
+        {
+            string key = "transaction:" + id;
+            var pending = Items.Find(item => item.Key == "pending");
+            if (pending != null) pending.Key = key;
+            Set(key, restart ? "Restart requested" : "Mod changes queued",
+                "Waiting for the transaction helper to verify the approved changes.", NotificationLevel.Information);
+            MarkRead(Items.Find(item => item.Key == key));
+        }
+
+        internal void UpdateTransaction(string key, string title, string detail, NotificationLevel level, bool terminal)
+        {
+            var item = Items.Find(entry => entry.Key == key);
+            if (item == null || item.Resolved) return;
+            Set(key, title, detail, level);
+            if (!terminal)
+            {
+                MarkRead(item);
+                return;
+            }
+            item.Resolved = true;
+            item.Time = DateTimeOffset.UtcNow;
+            item.Read = false;
+            item.ToastPending = Toasts;
+            Items.Remove(item);
+            Items.Insert(0, item);
+            ItemsChanged();
+            TrimHistory();
+        }
+
         internal void MarkRead(ManagerNotification item)
         {
-            if (item.Read) return;
+            if (item.Read && !item.ToastPending) return;
             item.Read = true;
+            item.ToastPending = false;
             Dirty = true;
         }
 

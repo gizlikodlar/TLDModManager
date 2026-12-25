@@ -1864,8 +1864,7 @@ namespace TldModManager
             {
                 if (restart || operations?.Count > 0)
                 {
-                    Notifications.Set("transaction:" + transaction, restart ? "Restart requested" : "Mod changes queued",
-                        "Waiting for the transaction helper to verify the approved changes.", NotificationLevel.Information);
+                    Notifications.BeginTransaction(transaction, restart);
                     SaveNotifications();
                 }
                 LoggerInstance?.Msg($"{operations?.Count ?? 0} package operations scheduled for after game exit.");
